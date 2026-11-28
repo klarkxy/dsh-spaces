@@ -1044,7 +1044,7 @@ test("jobs.submit is idempotent and maintenance preview is delegated", async () 
   assert.deepEqual(delegated, ["snapshot.create"]);
 });
 
-test("web stop does not force-kill and keeps the instance record", async () => {
+test("web stop escalates to owned-tree termination after a cooperative timeout", async () => {
   const home = tempHome();
   writeSpace(home, "alpha", { name: "space-alpha" }, { dshVersion: "0.2.0-rc.2" });
   const kinds: string[] = [];
@@ -1084,7 +1084,7 @@ test("web stop does not force-kill and keeps the instance record", async () => {
   const job = await api(handle.origin, cookie, "job", { id: "stop-noforce" });
   const value = job.body.value as { status: string; error?: { message?: string } };
   assert.equal(value.status, "failed");
-  assert.deepEqual(kinds, ["term"]);
+  assert.deepEqual(kinds.slice(0, 2), ["term", "kill"]);
   const state = await api(handle.origin, cookie, "state");
   const alpha = (state.body.value as { spaces: Array<{ id: string; status: string }> }).spaces.find((row) => row.id === "space-alpha");
   assert.ok(alpha);
@@ -1430,8 +1430,10 @@ test("recovery resume does not settle jobs or start the manager when pending rec
   assert.equal(readFileSync(join(home, ".dsh-spaces-control", "plugin-mutation.json"), "utf8"), mutation);
 });
 
-test("a dead transaction lock stays in place and recovery.resume is unsupported", async () => {
-  for (const pid of [2147483647, process.pid]) {
+test("a dead transaction lock is reclaimed while a live one still blocks", async () => {
+  const deadChild = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+  await new Promise<void>((resolve) => deadChild.once("exit", () => resolve()));
+  for (const [pid, liveOwner] of [[deadChild.pid!, false], [process.pid, true]] as const) {
     const home = tempHome();
     await new HomeLease(home).ensureManager();
     const lockDir = join(home, HOME_LOCK_DIR_NAME);
@@ -1439,16 +1441,18 @@ test("a dead transaction lock stays in place and recovery.resume is unsupported"
     const owner = JSON.stringify({ pid, nonce: "a".repeat(32), startedAt: new Date().toISOString(), label: "interrupted-restore" });
     writeFileSync(join(lockDir, HOME_LOCK_OWNER_FILE), owner);
     const handle = await startSupervisor(home, { createMaintenance: () => fakeMaintenance() });
-    const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
-    assert.equal((await handle.runtime.state()).writable, true);
-    await assertRecoveryResumeUnsupported(
-      handle.origin,
-      cookie,
-      [join(lockDir, HOME_LOCK_OWNER_FILE)],
-      `resume-lock-${pid}`,
-    );
-    assert.equal(existsSync(lockDir), true);
+    await handle.runtime.state();
+    assert.equal(existsSync(lockDir), liveOwner);
     assert.equal(existsSync(join(home, ".dsh-spaces-reclaim")), false);
+    if (liveOwner) {
+      const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
+      await assertRecoveryResumeUnsupported(
+        handle.origin,
+        cookie,
+        [join(lockDir, HOME_LOCK_OWNER_FILE)],
+        `resume-lock-${pid}`,
+      );
+    }
   }
 });
 
@@ -1720,9 +1724,12 @@ test("ROOT: failed child shutdown preserves exclusive run rights", async () => {
 });
 
 for (const timeout of [false, true]) {
-  test(`service shutdown ${timeout ? "keeps its failed job and lease after late exit" : "waits beyond five seconds for its manager"}`, async () => {
+  test(timeout
+    ? "service shutdown terminates an unresponsive manager, skips the ledger, and exits normally"
+    : "service shutdown waits beyond five seconds for its manager", async () => {
     const home = tempHome();
     let requests = 0;
+    const kinds: string[] = [];
     let normalExit = false;
     const handle = await startSupervisor(home, {
       onNormalExit: () => { normalExit = true; },
@@ -1732,7 +1739,8 @@ for (const timeout of [false, true]) {
         ...(timeout ? { gracefulWaitMs: 20 } : {}),
         readyTimeoutMs: 8_000,
         kill: async (pid, kind) => {
-          assert.equal(kind, "term");
+          kinds.push(kind);
+          if (kind === "kill") return;
           requests++;
           const child = live.find(row => row.pid === pid)!;
           await new Promise<void>((resolve, reject) => child.send(
@@ -1746,22 +1754,49 @@ for (const timeout of [false, true]) {
     const context = { serviceEpoch: state.serviceEpoch, expectedRevision: state.revision };
     const plan = await handle.runtime.preview({ kind: "service.shutdown" }, context);
     await handle.runtime.submit({ kind: "plan.execute", planId: plan.id }, "slow-shutdown", context);
-    const jobFile = join(home, ".dsh-spaces-control", "jobs", "slow-shutdown.json");
-    await waitUntil(() => jobStatus(home, "slow-shutdown") === (timeout ? "failed" : "succeeded"), "durable shutdown result");
-    const saved = readFileSync(jobFile, "utf8");
-    if (timeout) {
-      await waitUntil(async () => (await handle.runtime.state()).spaces.find(row => row.id === state.managerId)?.status === "stopped", "late manager exit");
-      assert.equal(readFileSync(jobFile, "utf8"), saved);
-      assert.equal(new HomeLease(home).inspect().held, true);
-      assert.equal(normalExit, false);
-      await assert.rejects(() => handle.runtime.preview({ kind: "service.shutdown" }, context), /Stop failed/);
-    } else {
-      await waitUntil(() => normalExit, "normal exit");
-      assert.equal(new HomeLease(home).inspect().held, false);
-    }
+    await waitUntil(() => jobStatus(home, "slow-shutdown") === "succeeded", "durable shutdown result");
+    await waitUntil(() => normalExit, "normal exit");
+    assert.equal(new HomeLease(home).inspect().held, false);
     assert.equal(requests, 1);
+    if (timeout) {
+      assert.deepEqual(kinds, ["term", "kill"]);
+      assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), false);
+    } else {
+      assert.deepEqual(kinds, ["term"]);
+      assert.equal(readCleanStopLedger(home)?.reason, "service-shutdown");
+    }
   });
 }
+
+test("service shutdown stop failure invokes the fatal-exit hook without a ledger or release", async () => {
+  const home = tempHome();
+  let normalExit = false;
+  let fatal: unknown;
+  const handle = await startSupervisor(home, {
+    onNormalExit: () => { normalExit = true; },
+    onFatalExit: (error) => { fatal = error; },
+    processRuntime: {
+      spawn: (args, options) => spawnFixture("ok")(args, { ...options, stdio: ["ignore", "pipe", "pipe", "ipc"] }),
+      prepareHome: async () => undefined,
+      gracefulWaitMs: 20,
+      forceWaitMs: 20,
+      readyTimeoutMs: 8_000,
+      kill: async (_pid, kind) => {
+        if (kind === "kill") throw new Error("force-stop refused");
+      },
+    },
+  });
+  const state = await handle.runtime.state();
+  const context = { serviceEpoch: state.serviceEpoch, expectedRevision: state.revision };
+  const plan = await handle.runtime.preview({ kind: "service.shutdown" }, context);
+  await handle.runtime.submit({ kind: "plan.execute", planId: plan.id }, "fatal-shutdown", context);
+  await waitUntil(() => jobStatus(home, "fatal-shutdown") === "failed", "failed shutdown result");
+  await waitUntil(() => fatal !== undefined, "fatal exit hook");
+  assert.match(String(fatal), /force-stop refused|Owned processes could not be stopped/);
+  assert.equal(normalExit, false);
+  assert.equal(new HomeLease(home).inspect().held, true);
+  assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), false);
+});
 
 test("submit without context is rejected and old epoch cannot mutate", async () => {
   const home = tempHome();
@@ -3036,7 +3071,7 @@ test("a preseeded clean-stop ledger resumes registered running spaces once and i
   assert.equal(state.jobs.some((job) => job.requestId.startsWith("auto-resume-")), true);
 });
 
-test("restoreRunningSpacesOnLaunch false ignores but consumes the clean-stop ledger", async () => {
+test("restoreRunningSpacesOnLaunch false keeps the ledger and preserves its untried spaces", async () => {
   const home = tempHome();
   const alpha = writeSpace(home, "setting-alpha", { name: "space-setting-alpha" }, { dshVersion: "0.2.0-rc.2" });
   seedCleanStopLedger(home, [alpha]);
@@ -3045,17 +3080,45 @@ test("restoreRunningSpacesOnLaunch false ignores but consumes the clean-stop led
   const handle = await startSupervisor(home);
   const state = await handle.runtime.state();
   assert.equal(state.spaces.find((space) => space.id === alpha)?.status, "stopped");
-  assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), false);
+  assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), true);
+  await handle.close();
+  assert.deepEqual(readCleanStopLedger(home)?.runningSpaceIds, [alpha]);
 });
 
-test("resume mode none starts nothing and consumes the clean-stop ledger", async () => {
+test("resume mode none keeps the ledger and preserves its untried spaces", async () => {
   const home = tempHome();
   const alpha = writeSpace(home, "none-alpha", { name: "space-none-alpha" }, { dshVersion: "0.2.0-rc.2" });
   seedCleanStopLedger(home, [alpha]);
   const handle = await startSupervisor(home, { resumeMode: "none" });
   const state = await handle.runtime.state();
   assert.equal(state.spaces.find((space) => space.id === alpha)?.status, "stopped");
-  assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), false);
+  assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), true);
+  await handle.close();
+  assert.deepEqual(readCleanStopLedger(home)?.runningSpaceIds, [alpha]);
+});
+
+test("a space manually started and stopped in none mode is no longer untried", async () => {
+  const home = tempHome();
+  const alpha = writeSpace(home, "manual-alpha", { name: "space-manual-alpha" }, { dshVersion: "0.2.0-rc.2" });
+  seedCleanStopLedger(home, [alpha]);
+  const handle = await startSupervisor(home, { resumeMode: "none" });
+  const state = await handle.runtime.state();
+  const context = { serviceEpoch: state.serviceEpoch, expectedRevision: state.revision };
+  await handle.runtime.submit({ kind: "space.start", spaceId: alpha }, "manual-start", context);
+  await waitUntil(async () => (await handle.runtime.job("manual-start")).status === "succeeded", "manual start");
+  const stoppedState = await handle.runtime.state();
+  const stopPlan = await handle.runtime.preview(
+    { kind: "space.stop", spaceId: alpha },
+    { serviceEpoch: stoppedState.serviceEpoch, expectedRevision: stoppedState.revision },
+  );
+  await handle.runtime.submit(
+    { kind: "plan.execute", planId: stopPlan.id },
+    "manual-stop",
+    { serviceEpoch: stoppedState.serviceEpoch, expectedRevision: stoppedState.revision },
+  );
+  await waitUntil(async () => (await handle.runtime.job("manual-stop")).status === "succeeded", "manual stop");
+  await handle.close();
+  assert.deepEqual(readCleanStopLedger(home)?.runningSpaceIds, []);
 });
 
 test("running-and-policy dedupes startup targets in registry order and records one failure", async () => {
@@ -3122,7 +3185,64 @@ test("a corrupt clean-stop ledger is preserved and reported without ledger resum
   assert.ok(error.indexOf("JSON is invalid") < error.indexOf("restoreRunningSpacesOnLaunch is invalid"), "the ledger rejection stays before the settings failure");
 });
 
-test("maintenance evidence leaves the clean-stop ledger completely untouched", async () => {
+test("an interrupted plugin mutation journal is archived at startup without blocking Home", async () => {
+  const home = tempHome();
+  const alpha = writeSpace(home, "interrupted-alpha", { name: "space-interrupted-alpha" }, { dshVersion: "0.2.0-rc.2" });
+  const controlDir = join(home, ".dsh-spaces-control");
+  mkdirSync(controlDir, { recursive: true });
+  writeFileSync(join(controlDir, "plugin-mutation.json"), `${JSON.stringify({
+    schemaVersion: 1,
+    phase: "mutating",
+    planId: "plan-interrupted",
+    spaceIds: [alpha],
+    expected: [{ spaceId: alpha, action: "install", packageName: "dsh-outline" }],
+    startedAt: "2026-01-01T00:00:00.000Z",
+  }, null, 2)}
+`);
+  const handle = await startSupervisor(home);
+  const state = await handle.runtime.state();
+  assert.equal(state.availability, "ready");
+  assert.equal(existsSync(join(controlDir, "plugin-mutation.json")), false);
+  const failures = join(controlDir, "failures");
+  const archived = readdirSync(failures).filter((name) => name.startsWith("plugin-mutation-"));
+  assert.equal(archived.length, 1);
+  const journal = JSON.parse(readFileSync(join(failures, archived[0], "plugin-mutation.json"), "utf8"));
+  assert.equal(journal.phase, "failed");
+  assert.deepEqual(journal.spaceIds, [alpha]);
+  assert.equal(state.reasons.some((reason) => reason.includes("Plugin change for") && reason.includes(archived[0])), true);
+});
+
+test("a live Home operation lock keeps interrupted plugin mutation evidence in place", async () => {
+  const home = tempHome();
+  const alpha = writeSpace(home, "locked-alpha", { name: "space-locked-alpha" }, { dshVersion: "0.2.0-rc.2" });
+  const controlDir = join(home, ".dsh-spaces-control");
+  mkdirSync(controlDir, { recursive: true });
+  const journalPath = join(controlDir, "plugin-mutation.json");
+  writeFileSync(journalPath, `${JSON.stringify({
+    schemaVersion: 1,
+    phase: "mutating",
+    planId: "plan-locked",
+    spaceIds: [alpha],
+    expected: [{ spaceId: alpha, action: "install", packageName: "dsh-outline" }],
+    startedAt: "2026-01-01T00:00:00.000Z",
+  }, null, 2)}
+`);
+  const lockDir = join(home, HOME_LOCK_DIR_NAME);
+  mkdirSync(lockDir);
+  writeFileSync(join(lockDir, HOME_LOCK_OWNER_FILE), JSON.stringify({
+    pid: process.pid,
+    nonce: "b".repeat(32),
+    startedAt: new Date().toISOString(),
+    label: "live-maintenance",
+  }));
+  const handle = await startSupervisor(home, { createMaintenance: () => fakeMaintenance() });
+  const state = await handle.runtime.state();
+  assert.equal(state.availability, "limited");
+  assert.equal(existsSync(journalPath), true);
+  assert.equal(existsSync(join(controlDir, "failures")), false);
+});
+
+test("a space-scoped leftover leaves Home writable and the clean-stop ledger untouched", async () => {
   const home = tempHome();
   const alpha = writeSpace(home, "maintenance-alpha", { name: "space-maintenance-alpha" }, { dshVersion: "0.2.0-rc.2" });
   const instances = join(home, ".dsh-spaces-control", "instances");
@@ -3139,10 +3259,10 @@ test("maintenance evidence leaves the clean-stop ledger completely untouched", a
   seedCleanStopLedger(home, [alpha]);
   const path = join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE);
   const before = readFileSync(path, "utf8");
-  const handle = await startSupervisor(home);
+  const handle = await startSupervisor(home, { resumeMode: "none" });
   const state = await handle.runtime.state();
-  assert.equal(state.availability, "limited");
-  assert.equal(state.reasons.some((reason) => reason.includes("Leftover processes")), true);
+  assert.equal(state.availability, "ready");
+  assert.equal(state.reasons.some((reason) => reason.includes(`Leftover process for ${alpha}`)), true);
   assert.equal(readFileSync(path, "utf8"), before);
   assert.equal(state.spaces.find((space) => space.id === alpha)?.status, "unknown");
 });

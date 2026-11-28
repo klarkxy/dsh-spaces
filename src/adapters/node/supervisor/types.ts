@@ -47,6 +47,8 @@ export interface WorkbenchSupervisorOptions {
   devCheckoutRoot?: string;
   /** CLI-only: process may exit after a durable shutdown. */
   onNormalExit?: () => void | Promise<void>;
+  /** CLI-only: a fatal shutdown failure exits non-zero after evidence is written. */
+  onFatalExit?: (error: unknown) => void | Promise<void>;
   /** Test seam forwarded to WorkbenchJobStore. */
   jobsInject?: WorkbenchJobsInject;
   runtimeRoot?: string;

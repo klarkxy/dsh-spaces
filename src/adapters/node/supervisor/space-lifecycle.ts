@@ -12,7 +12,7 @@ import { cliLoadError, unmetProfileDshRequirements } from "../payload/component-
 import type { SpacesComponent } from "../payload/dev-checkout";
 import { alignProfileComponents } from "../profile/profile-component-alignment";
 import type { ProcessManager } from "../runtime/process-manager";
-import { STOP_KEPT_REASON, STOP_NOT_FORCED, WorkbenchPublicError } from "./errors";
+import { STOP_KEPT_REASON, WorkbenchPublicError } from "./errors";
 import type { SupervisorInstanceRecords } from "./instance-records";
 import type { SupervisorLifecycle } from "./lifecycle";
 import type { SpaceRunRegistry } from "./space-runs";
@@ -43,6 +43,8 @@ export interface SupervisorSpaceLifecycleHost {
   readDump: (profile: string) => Promise<string | undefined>;
   pinnedDshVersion: (spaceId: string) => string | undefined;
   resolveSpaceRuntime: (spaceId: string) => { bin: string; version: string };
+  forgetCleanStopUntried: (spaceId: string) => void;
+  releaseDeadLeftover: (spaceId: string) => boolean;
 }
 
 /**
@@ -57,11 +59,12 @@ export class SupervisorSpaceLifecycle {
     ctx.phase("start");
     ctx.cancellable(true);
     const id = this.host.requireSpace(spaceId);
+    this.host.forgetCleanStopUntried(id);
     if (id === this.host.managerId() && this.host.lifecycle.managerStartFailure) {
       throw new WorkbenchPublicError("workbench/unavailable", this.host.lifecycle.managerStartFailure);
     }
     if (id === "web" || id === "desktop") throw new WorkbenchPublicError("workbench/protected");
-    if (this.host.runs.unmanaged.has(id)) throw new WorkbenchPublicError("workbench/unmanaged");
+    if (this.host.runs.unmanaged.has(id) && !this.host.releaseDeadLeftover(id)) throw new WorkbenchPublicError("workbench/unmanaged");
     if (this.host.statusOf(id) === "running") {
       if (!this.host.runs.views.has(id)) throw new WorkbenchPublicError("workbench/unavailable");
       return { spaceId: id, view: await this.host.view(id) };
@@ -158,6 +161,7 @@ export class SupervisorSpaceLifecycle {
   }
 
   async stopOwned(spaceId: string): Promise<void> {
+    this.host.forgetCleanStopUntried(spaceId);
     if (!this.host.processes()) return;
     if (this.host.runs.unmanaged.has(spaceId)) return;
     await this.host.processes()!.stop(spaceId);
@@ -166,19 +170,37 @@ export class SupervisorSpaceLifecycle {
     this.host.instances().removeInstanceRecord(spaceId);
   }
 
-  async stopOwnedAll(): Promise<void> {
-    if (!this.host.processes()) return;
+  async stopOwnedAll(): Promise<{ terminated: string[] }> {
+    const processes = this.host.processes();
+    if (!processes) return { terminated: [] };
+    const manager = this.host.managerId();
+    // Terminations belong to this shutdown batch; discard names recorded by an
+    // earlier single-space stop before the batch starts.
+    processes.takeTerminated();
     const names = [...new Set([...this.host.runs.spawned.keys(), ...this.host.runs.views.keys()])]
       .filter((id) => !this.host.runs.unmanaged.has(id));
-    for (const name of names) {
+    const ordinary = names.filter((id) => id !== manager);
+    const failures: Array<{ spaceId: string; error: unknown }> = [];
+    const results = await Promise.allSettled(ordinary.map((spaceId) => this.stopOwned(spaceId)));
+    results.forEach((result, index) => {
+      if (result.status === "rejected") failures.push({ spaceId: ordinary[index]!, error: result.reason });
+    });
+    if (manager && names.includes(manager)) {
       try {
-        await this.stopOwned(name);
+        await this.stopOwned(manager);
       } catch (error) {
-        if (!this.host.lifecycle.reasons.some((row) => row.includes("could not be stopped"))) {
-          this.host.lifecycle.reasons.push(STOP_KEPT_REASON);
-        }
-        throw error instanceof Error ? error : new Error(STOP_NOT_FORCED);
+        failures.push({ spaceId: manager, error });
       }
     }
+    if (failures.length) {
+      if (!this.host.lifecycle.reasons.some((row) => row.includes("could not be stopped"))) {
+        this.host.lifecycle.reasons.push(STOP_KEPT_REASON);
+      }
+      const detail = failures.map(({ spaceId, error }) =>
+        `${spaceId}: ${error instanceof Error ? error.message : String(error)}`,
+      ).join("; ");
+      throw new Error(`Owned processes could not be stopped. ${detail}`);
+    }
+    return { terminated: processes.takeTerminated() };
   }
 }

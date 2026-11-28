@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -335,13 +335,15 @@ test("a CLI that cannot load the selected target rejects before alignment writes
   assert.deepEqual(f.calls, []); assert.equal(existsSync(f.marker), false);
 });
 
-test("a target host denying the aligned scoped settings row leaves failure evidence and prevents replay", async () => {
+test("a target host denying the aligned scoped settings row archives evidence and recomputes", async () => {
   const f = fixture(); const dump = f.input.dump;
   f.input.dump = async () => JSON.stringify(JSON.parse(await dump()).map((row: Row) => row.id === "dsh-spaces-settings" && f.calls.length ? { ...row, disabled: true } : row));
   await assert.rejects(alignProfileComponents(f.input), /scoped settings/);
   assert.equal(JSON.parse(readFileSync(f.marker, "utf8")).target, officialVersion);
-  await assert.rejects(alignProfileComponents(f.input), /Interrupted component alignment/);
+  await assert.rejects(alignProfileComponents(f.input), /scoped settings/);
   assert.deepEqual(f.calls, ["view-bridge"]);
+  const failures = join(f.home, ".dsh-spaces-control", "failures");
+  assert.equal(readdirSync(failures).some((name) => name.startsWith(`component-alignment-${f.input.profileId}-`)), true);
 });
 
 test("a target dump disabled parent does not make its aligned scoped settings look active", async () => {

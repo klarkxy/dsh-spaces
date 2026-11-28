@@ -317,7 +317,6 @@ export class MaintenancePluginBatch extends MaintenanceCore {
         await this.startRequired(running);
         throw error;
       }
-      this.failPluginMutation();
       const failedItem = error instanceof PluginBatchItemError ? error : undefined;
       const row = failedItem
         ? expected.find((item) => item.spaceId === failedItem.spaceId) ?? {
@@ -327,6 +326,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
           }
         : expected[0];
       const reason = error instanceof Error ? error.message : String(error);
+      const spaceScoped = this.archivePluginMutation(reason);
       const stage = failedItem?.stage
         ?? (row?.action === "remove" ? "remove" : row?.action === "install" ? "install" : "plugin");
       const packageName = failedItem?.packageName ?? row?.packageName;
@@ -345,7 +345,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
         stage,
         packageName,
         pluginAttribution: packageName ? "known" : "unknown",
-      });
+      }, { spaceScoped });
     }
     await this.startRequired(running);
   }
@@ -480,7 +480,6 @@ export class MaintenancePluginBatch extends MaintenanceCore {
         this.clearPluginMutation();
         throw error;
       }
-      this.failPluginMutation();
       const failedItem = error instanceof PluginBatchItemError ? error : undefined;
       const row = failedItem
         ? expected.find((item) => item.spaceId === failedItem.spaceId) ?? {
@@ -490,6 +489,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
           }
         : expected[0];
       const reason = error instanceof Error ? error.message : String(error);
+      const spaceScoped = this.archivePluginMutation(reason);
       const stage = failedItem?.stage
         ?? (row?.action === "remove" ? "remove" : row?.action === "install" ? "install" : "plugin");
       const packageName = failedItem?.packageName ?? row?.packageName;
@@ -508,7 +508,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
         stage,
         packageName,
         pluginAttribution: "known",
-      });
+      }, { spaceScoped });
     }
   }
 }

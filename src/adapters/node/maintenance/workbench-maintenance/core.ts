@@ -8,6 +8,7 @@ import type { SnapshotMeta } from "../../../../shared/snapshots";
 import type { WorkbenchPlan, WorkbenchPlugin } from "../../../../shared/workbench";
 import { atomicWrite } from "../../atomic";
 import { assertNotRealHome } from "../../home/home-guard";
+import { archivePluginMutationEvidence, inspectPluginMutationEvidence } from "../../home/control-residue";
 import { CATALOG_CACHE_FILE, lookupCatalogEntry, parseAnyCatalog, seedCatalog } from "../../products/plugin-catalog";
 import {
   archiveAbsPath,
@@ -531,15 +532,16 @@ export class MaintenanceCore {
     atomicWrite(this.pluginMutationPath(), `${JSON.stringify(journal, null, 2)}\n`);
   }
 
-  protected failPluginMutation(): void {
-    const path = this.pluginMutationPath();
-    if (!existsSync(path)) return;
+  /** True only when the evidence moved into failures/ and the fault can stay space-scoped. */
+  protected archivePluginMutation(reason: string): boolean {
+    const inspected = inspectPluginMutationEvidence(this.ports.home);
+    if (inspected.kind !== "record") return false;
     try {
-      const journal = JSON.parse(readFileSync(path, "utf8")) as PluginMutationJournal;
-      journal.phase = "failed";
-      atomicWrite(path, `${JSON.stringify(journal, null, 2)}\n`);
+      archivePluginMutationEvidence(this.ports.home, inspected.record, reason, this.now);
+      return true;
     } catch (error) {
-      this.log("failPluginMutation", error);
+      this.log("archivePluginMutation", error);
+      return false;
     }
   }
 

@@ -23,14 +23,23 @@ Desktop launch record, Supervisor snapshot, and manager space are ready/running,
 replacing only the failed frontend controller without starting or stopping Supervisor
 or any space). Clean-stop resume (authorized 2026-11-27): only a normal shutdown in which
 every owned space stopped successfully writes `.dsh-spaces-control/clean-stop-spaces.json`;
-the next launch outside maintenance reads and deletes it once and, unless the resume mode
-or the `restoreRunningSpacesOnLaunch` Home setting excludes it, starts each listed space
-once. Crashes, kills and failed shutdowns never write it; a damaged ledger is kept and reported.
+the next launch outside maintenance reads it; only a launch whose resume mode is
+`running-and-policy` deletes it and starts each listed space once; other modes keep it until
+the next normal shutdown overwrites it. Crashes, kills and failed shutdowns never write it; a damaged ledger is kept and reported.
 Creator reclaim (authorized 2026-11-27): a new main host may replace the epoch's Creator
 registration only after the old host's loopback identity listener refuses the connection or
 fails a fresh nonce proof; a timeout or a valid proof keeps `creator/conflict`.
-Do not replay tasks or restart child spaces outside these one-shot starts. Failed shutdown, ambiguous ownership
-and interrupted maintenance remain protected; never force-kill or clear evidence.
+Do not replay tasks or restart child spaces outside these one-shot starts.
+Fault scope and resource release (authorized 2026-11-28, see `docs/let-it-crash.md`):
+(1) a single space's plugin mutation failure/interruption, component-alignment interruption or
+live leftover process affects only that space; its evidence moves to `.dsh-spaces-control/failures/`
+and the rest of the Home keeps working; Home-level uncertainty still blocks writes.
+(2) after the one 30 s cooperative stop, the Supervisor may terminate the process tree of a child it
+spawned itself in this run and still holds a handle to; never foreign, leftover or ambiguous processes.
+(3) a failed Supervisor shutdown records the failure and exits non-zero instead of staying alive and blocked.
+(4) a `.dsh-spaces-lock` whose owner process is proven dead may be released by a new launch or by the
+Supervisor after acquiring run rights; live, incomplete or ambiguous locks stay. Children exit on IPC disconnect.
+Ambiguous ownership and Home-level interrupted maintenance remain protected; never clear evidence.
 Keep authentication, isolation, single-writer constraints and atomic writes.
 Opening the application is a new user-requested launch. That launch may retire
 the exact, provably dead Supervisor lease and its matching endpoint under the

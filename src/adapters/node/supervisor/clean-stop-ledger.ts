@@ -24,7 +24,7 @@ export function writeCleanStopSpaces(controlDir: string, record: CleanStopSpaces
   atomicWrite(join(controlDir, CLEAN_STOP_SPACES_FILE), `${JSON.stringify(record)}\n`);
 }
 
-export function consumeCleanStopSpaces(controlDir: string): CleanStopSpacesRecord | null {
+export function readCleanStopSpaces(controlDir: string): CleanStopSpacesRecord | null {
   const path = join(controlDir, CLEAN_STOP_SPACES_FILE);
   let stat;
   try {
@@ -45,9 +45,15 @@ export function consumeCleanStopSpaces(controlDir: string): CleanStopSpacesRecor
   } catch {
     throw new Error("The clean-stop ledger JSON is invalid. Original bytes were left unchanged.");
   }
-  const record = validateCleanStopRecord(parsed);
-  unlinkSync(path);
-  return record;
+  return validateCleanStopRecord(parsed);
+}
+
+export function deleteCleanStopSpaces(controlDir: string): void {
+  try {
+    unlinkSync(join(controlDir, CLEAN_STOP_SPACES_FILE));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
 }
 
 function validateCleanStopRecord(value: unknown): CleanStopSpacesRecord {

@@ -47,7 +47,7 @@ export interface SupervisorPlansHost {
   statusOf: (id: string) => ProfileStatus;
   ownedSpaceIds: () => string[];
   stopOwned: (spaceId: string) => Promise<void>;
-  stopOwnedAll: () => Promise<void>;
+  stopOwnedAll: () => Promise<{ terminated: string[] }>;
   captureCleanStop: () => string[];
   writeCleanStop: (reason: "service-shutdown", runningSpaceIds: string[]) => void;
   startSpace: (spaceId: string, ctx: WorkbenchJobContext) => Promise<WorkbenchJob["result"]>;
@@ -80,6 +80,8 @@ export class SupervisorPlans {
   readonly plans = new Map<string, StoredPlan>();
   private stoppedShutdownJobId: string | null = null;
   private pendingCleanStopIds: string[] | null = null;
+  private pendingCleanStopTerminated: string[] | null = null;
+  private shutdownStopFailure: unknown;
 
   constructor(private readonly host: SupervisorPlansHost) {}
 
@@ -178,6 +180,8 @@ export class SupervisorPlans {
         this.host.lifecycle.relinquishJobId = this.host.lifecycle.activeJobId;
         this.stoppedShutdownJobId = null;
         this.pendingCleanStopIds = null;
+        this.pendingCleanStopTerminated = null;
+        this.shutdownStopFailure = undefined;
       }
       return this.executeLocal(stored, ctx);
     }
@@ -312,10 +316,9 @@ export class SupervisorPlans {
         let cleanStopIds: string[] = [];
         try {
           cleanStopIds = this.host.captureCleanStop();
-          await this.host.stopOwnedAll();
+          this.pendingCleanStopTerminated = (await this.host.stopOwnedAll()).terminated;
         } catch (error) {
-          this.host.lifecycle.sealing = false;
-          this.host.lifecycle.endRelinquish();
+          this.shutdownStopFailure = error;
           this.host.lifecycle.maintenanceBlocked = true;
           throw error;
         }
@@ -354,8 +357,14 @@ export class SupervisorPlans {
     this.host.lifecycle.endRelinquish();
     this.host.messageBus.close();
     if (kind === "service.shutdown") {
-      this.host.writeCleanStop("service-shutdown", this.pendingCleanStopIds ?? []);
+      const terminated = this.pendingCleanStopTerminated ?? [];
+      if (terminated.length) {
+        this.host.diagnosticLog.info("clean-stop.skipped", "The clean-stop ledger was not written because an owned process tree was terminated.", { spaces: terminated.join(",") });
+      } else {
+        this.host.writeCleanStop("service-shutdown", this.pendingCleanStopIds ?? []);
+      }
       this.pendingCleanStopIds = null;
+      this.pendingCleanStopTerminated = null;
     }
     this.host.dropWritable();
     if (kind === "service.shutdown") {
@@ -373,13 +382,48 @@ export class SupervisorPlans {
         this.host.lifecycle.maintenanceBlocked = true;
         this.host.lifecycle.blocked = true;
         const stopped = this.stoppedShutdownJobId === jobId;
-        this.host.lifecycle.shutdownFailure = stopped ? "final-save" : "before-stop";
-        this.host.lifecycle.reasons.push(stopped
-          ? "Shutdown completion could not be saved. Owned processes stopped; run rights were kept."
-          : "Shutdown failed before owned-process stopping began; run rights were kept.");
+        const stopFailed = this.shutdownStopFailure !== undefined;
+        const stage = stopFailed ? "stop" : stopped ? "final-save" : "before-stop";
+        this.host.lifecycle.shutdownFailure = stage;
+        const reason = stopFailed
+          ? "Owned processes could not be stopped. Shutdown failed; the supervisor exits."
+          : stopped
+            ? "Shutdown completion could not be saved. Owned processes stopped; the supervisor exits."
+            : "Shutdown failed before owned-process stopping began; the supervisor exits.";
+        this.host.lifecycle.reasons.push(reason);
+        const error = stopFailed ? this.shutdownStopFailure : this.jobError(jobId) ?? new Error(reason);
+        this.host.diagnosticLog.fault(
+          "supervisor.shutdown-failed",
+          "Supervisor shutdown failed; the process exits non-zero without releasing run rights.",
+          error,
+          { stage },
+        );
+        this.invokeFatalExit(error);
         return;
       }
       await this.finishRelinquish();
+    }
+  }
+
+  private invokeFatalExit(error: unknown): void {
+    try {
+      const result = this.host.options.onFatalExit?.(error);
+      if (result) {
+        Promise.resolve(result).catch((cause: unknown) => {
+          this.host.diagnosticLog.error("supervisor.fatal-exit-failed", "The fatal-exit hook itself failed.", cause);
+        });
+      }
+    } catch (cause) {
+      this.host.diagnosticLog.error("supervisor.fatal-exit-failed", "The fatal-exit hook itself failed.", cause);
+    }
+  }
+
+  private jobError(jobId: string): Error | undefined {
+    try {
+      const error = this.host.jobs()?.job(jobId).error;
+      return error ? new Error(error.message) : undefined;
+    } catch {
+      return undefined;
     }
   }
 

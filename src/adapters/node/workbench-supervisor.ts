@@ -77,6 +77,7 @@ import {
   type PidAliveFn,
 } from "./home/home-lease";
 import { HomeOperationLock, canonicalHome } from "./home/home-operation-lock";
+import { archivePluginMutationEvidence, inspectPluginMutationEvidence } from "./home/control-residue";
 import {
   WorkbenchJobStore,
   type WorkbenchJobContext,
@@ -117,7 +118,7 @@ import {
 } from "./supervisor/payload";
 import { inspectManagerInstall, publicPluginVersion } from "./supervisor/profile-probe";
 import { SupervisorPlans } from "./supervisor/plans";
-import { consumeCleanStopSpaces, writeCleanStopSpaces, type CleanStopSpacesRecord } from "./supervisor/clean-stop-ledger";
+import { deleteCleanStopSpaces, readCleanStopSpaces, writeCleanStopSpaces, type CleanStopSpacesRecord } from "./supervisor/clean-stop-ledger";
 import { SupervisorSpaceCommands } from "./supervisor/space-commands";
 import { SupervisorSpaceLifecycle } from "./supervisor/space-lifecycle";
 import { SpaceRunRegistry } from "./supervisor/space-runs";
@@ -304,6 +305,8 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       readDump: (profile) => this.toolchain.readDump(profile),
       pinnedDshVersion: (spaceId) => this.toolchain.pinnedDshVersion(spaceId),
       resolveSpaceRuntime: (spaceId) => this.toolchain.resolveSpaceRuntime(spaceId),
+      forgetCleanStopUntried: (spaceId) => { this.cleanStopUntriedSpaceIds.delete(spaceId); },
+      releaseDeadLeftover: (spaceId) => this.instances.releaseDeadLeftover(spaceId),
     });
     this.bases = new SpaceBaseCreation({ diagnosticLog: this.diagnosticLog, home: this.home, nodeExe: this.nodeExe, options: this.options, cli: () => this.cli, runtimes: () => this.runtimeStore });
     this.spaceCommands = new SupervisorSpaceCommands({
@@ -729,6 +732,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     this.diagnosticLog.info("supervisor.stopping", "Supervisor shutdown began.");
     this.lifecycle.sealing = true;
     let cleanStopIds: string[] = [];
+    let terminated: string[] = [];
     try {
       await this.creator.close();
       await this.control.close();
@@ -737,7 +741,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       await this.uiAutomation.closeAll();
       if (this.jobs) await this.jobs.whenIdle();
       cleanStopIds = this.captureCleanStopSpaces();
-      await this.spaceLifecycle.stopOwnedAll();
+      terminated = (await this.spaceLifecycle.stopOwnedAll()).terminated;
       this.messageBus.close();
     } catch (error) {
       this.lifecycle.maintenanceBlocked = true;
@@ -746,7 +750,11 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       this.diagnosticLog.fault("supervisor.stop-failed", "Supervisor shutdown failed; run rights and failure evidence are preserved.", error);
       throw error instanceof Error ? error : new Error(STOP_NOT_FORCED);
     }
-    this.writeCleanStopLedger(reason, cleanStopIds);
+    if (terminated.length) {
+      this.diagnosticLog.info("clean-stop.skipped", "The clean-stop ledger was not written because an owned process tree was terminated.", { spaces: terminated.join(",") });
+    } else {
+      this.writeCleanStopLedger(reason, cleanStopIds);
+    }
     this.dropWritable();
     this.lifecycle.closed = true;
     await this.httpClose?.();
@@ -1125,14 +1133,24 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     this.diagnosticLog.debug("manager.process-runtime", "Manager process runtime created.");
     this.bindProductService();
     this.instances.reconcileInstanceRecords();
-    if (this.maintenanceGate.hasMaintenanceEvidence() || this.lock.inspect().held || this.runs.unmanaged.size) {
+    const deadLock = this.lock.unlockDead();
+    if (deadLock.unlocked) {
+      this.diagnosticLog.info(
+        "home-lock.reclaimed-dead",
+        "A Home operation lock held by an exited process was released.",
+        { pid: deadLock.owner.pid, label: deadLock.owner.label, startedAt: deadLock.owner.startedAt },
+      );
+      this.lifecycle.addReason("A Home operation lock held by an exited process was released.");
+    }
+    if (!this.lock.inspect().held) this.archiveInterruptedPluginMutation();
+    if (this.maintenanceGate.hasMaintenanceEvidence() || this.lock.inspect().held || this.runs.unmanaged.has("unknown-records")) {
       this.maintenance = this.maintenanceGate.createMaintenance();
       this.stateModel.refreshAvailability();
       const reasons = [
         ...(this.maintenanceGate.hasMaintenanceEvidence() || this.lock.inspect().held
           ? ["Unfinished Home maintenance journal is present."]
           : []),
-        ...(this.runs.unmanaged.size ? ["Leftover processes were not adopted."] : []),
+        ...(this.runs.unmanaged.has("unknown-records") ? ["Leftover processes were not adopted."] : []),
       ];
       this.startup.fail(reasons[0] ?? "The start failed.", "maintenance", { reasons });
       return;
@@ -1302,11 +1320,36 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     projection.active = false;
   }
 
+  private archiveInterruptedPluginMutation(): void {
+    const inspected = inspectPluginMutationEvidence(this.home);
+    if (inspected.kind !== "record") return;
+    const ids = inspected.record.spaceIds.join(", ");
+    try {
+      const archived = archivePluginMutationEvidence(
+        this.home,
+        inspected.record,
+        `Plugin change for ${ids} was interrupted before completion.`,
+        this.now,
+      );
+      const reason = `Plugin change for ${ids} was interrupted; its evidence was moved to .dsh-spaces-control/failures/${archived.directory}.`;
+      this.lifecycle.addReason(reason);
+      this.diagnosticLog.error("plugin-mutation.interrupted", reason, undefined, { spaces: inspected.record.spaceIds.join(",") });
+    } catch (error) {
+      const reason = "An interrupted plugin change journal could not be moved to failures. Home writes remain blocked.";
+      this.lifecycle.blocked = true;
+      this.lifecycle.addReason(reason);
+      this.diagnosticLog.error("plugin-mutation.archive-failed", reason, error, { spaces: inspected.record.spaceIds.join(",") });
+    }
+  }
+
   private prepareCleanStopResume(): void {
     const errors: string[] = [];
+    let ledger: CleanStopSpacesRecord | null = null;
     try {
-      this.cleanStopResumeRecord = consumeCleanStopSpaces(this.controlDir);
+      ledger = readCleanStopSpaces(this.controlDir);
+      this.cleanStopResumeRecord = ledger;
     } catch (error) {
+      this.cleanStopResumeRecord = null;
       const raw = error instanceof Error ? error.message : String(error);
       errors.push(redactPublicReason(sanitizeLogText(raw), 240) || "The clean-stop ledger could not be read.");
       this.diagnosticLog.error("auto-resume.ledger-rejected", "The clean-stop ledger was rejected and left unchanged.", error);
@@ -1324,9 +1367,19 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         this.diagnosticLog.error("auto-resume.settings-failed", "Home settings could not be read for automatic resume.", error);
       }
     }
+    if (this.resumeMode === "running-and-policy" && ledger) {
+      try {
+        deleteCleanStopSpaces(this.controlDir);
+      } catch (error) {
+        this.cleanStopResumeRecord = null;
+        const raw = error instanceof Error ? error.message : String(error);
+        errors.push(redactPublicReason(sanitizeLogText(raw), 240) || "The clean-stop ledger could not be deleted.");
+        this.diagnosticLog.error("auto-resume.ledger-delete-failed", "The clean-stop ledger could not be deleted; it was not used for automatic resume.", error);
+      }
+    }
     this.cleanStopUntriedSpaceIds.clear();
-    if (this.resumeMode === "running-and-policy" && this.cleanStopResumeRecord) {
-      for (const id of this.cleanStopResumeRecord.runningSpaceIds) this.cleanStopUntriedSpaceIds.add(id);
+    if (ledger) {
+      for (const id of ledger.runningSpaceIds) this.cleanStopUntriedSpaceIds.add(id);
     }
     if (errors.length) {
       this.autoResumeProjection = {
@@ -1536,12 +1589,15 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       fetch: injected.fetch ?? this.fetchImpl,
       base: name => profileBase(this.home, name),
       kill: async (pid: number, kind: KillKind) => {
-        if (kind === "kill") throw new Error(STOP_NOT_FORCED);
+        if (kind === "kill") {
+          if (injected.kill) return injected.kill(pid, "kill");
+          return children.terminate(pid);
+        }
         if (injected.kill) return injected.kill(pid, "term");
         await children.stop(pid);
       },
       gracefulWaitMs: injected.gracefulWaitMs ?? COOPERATIVE_STOP_WAIT_MS,
-      forceWaitMs: injected.forceWaitMs ?? 50,
+      forceWaitMs: injected.forceWaitMs ?? 5000,
     };
     const manager = new ProcessManager(
       this.home,

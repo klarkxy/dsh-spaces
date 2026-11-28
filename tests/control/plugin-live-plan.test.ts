@@ -207,7 +207,7 @@ function makeFixture(home: string, options: { running?: string[]; starting?: str
       fixture.mutable.starting.delete(id);
       fixture.mutable.stopping.delete(id);
     },
-    stopOwnedAll: async () => undefined,
+    stopOwnedAll: async () => ({ terminated: [] }),
     captureCleanStop: () => [],
     writeCleanStop: () => {},
     startSpace: async (id) => {

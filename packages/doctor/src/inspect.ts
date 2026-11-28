@@ -11,7 +11,7 @@ import {
 } from "../../../src/adapters/node/maintenance/workbench-jobs.ts";
 import { HomeOperationLock, type HomeLockInspect } from "../../../src/adapters/node/home/home-operation-lock.ts";
 import { normalizeSpacesFile } from "../../../src/core/domain/registry.ts";
-import { PROFILE_NAME_RE, type SpacesFile } from "../../../src/shared/types.ts";
+import { PROFILE_NAME_RE, SPACE_ID_RE, type SpacesFile } from "../../../src/shared/types.ts";
 import {
   CONTROL_INSTANCES_DIR,
   MUTATION_JOURNAL,
@@ -107,14 +107,16 @@ export function readPluginMutation(home: string): Json {
     }
     const phase =
       parsed.phase === "prepared" || parsed.phase === "mutating" || parsed.phase === "failed" ? parsed.phase : "unknown";
-    if (phase === "unknown") return { present: true, unreadable: true, code: "UNSUPPORTED_SCHEMA" };
+    if (phase === "unknown" || parsed.spaceIds.some((id) => typeof id !== "string" || !SPACE_ID_RE.test(id))) {
+      return { present: true, unreadable: true, code: "UNSUPPORTED_SCHEMA" };
+    }
     const files = inspectNamedDir(join(home, HOME_CONTROL_DIR_NAME, PLUGIN_MUTATION_FILES_DIR));
     return {
       present: true,
       phase,
       spaces: parsed.spaceIds.length,
       evidence: files === "ok" || files === "missing" ? files : "unreadable",
-      writeBlocked: true,
+      writeBlocked: false,
     };
   } catch {
     return { present: true, unreadable: true };

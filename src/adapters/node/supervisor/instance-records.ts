@@ -98,6 +98,29 @@ export class SupervisorInstanceRecords {
     }
   }
 
+
+  /** Re-check one named leftover at a user-requested start; only proven-dead processes release that space. */
+  releaseDeadLeftover(id: string): boolean {
+    if (!this.host.runs.unmanaged.has(id)) return true;
+    let record: { version?: number; spaceId?: string; pid?: number; startedAt?: string };
+    try {
+      const path = this.instancePath(id);
+      const stat = lstatSync(path);
+      if (!stat.isFile() || stat.isSymbolicLink()) return false;
+      record = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      return false;
+    }
+    if (record.version !== 1 || record.spaceId !== id || !Number.isInteger(record.pid) ||
+        typeof record.startedAt !== "string") return false;
+    if (this.host.pidAlive(record.pid!, record.startedAt) !== "dead") return false;
+    this.removeInstanceRecord(id);
+    this.host.runs.unmanaged.delete(id);
+    const reason = `Leftover process for ${id} was not adopted.`;
+    this.host.lifecycle.reasons = this.host.lifecycle.reasons.filter((row) => row !== reason);
+    return true;
+  }
+
   writeLifecyclePlan(stored: StoredPlan): void {
     const dir = join(this.host.controlDir, LIFECYCLE_PLANS_DIR_NAME);
     mkdirSync(dir, { recursive: true });

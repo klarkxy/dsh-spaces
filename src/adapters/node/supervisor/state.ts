@@ -104,7 +104,7 @@ export class SupervisorState {
     return this.host.lifecycle.availability({
       cli: Boolean(this.host.cli()),
       managerUsable: !(managerId && this.host.managerInstall() !== "manager"),
-      unmanaged: this.host.runs.unmanaged.size,
+      unmanaged: this.host.runs.unmanaged.has("unknown-records") ? 1 : 0,
     });
   }
 
@@ -172,7 +172,7 @@ export class SupervisorState {
     if (managerId && this.host.managerInstall() !== "manager") {
       extra.push("The manager profile cannot be used.");
     }
-    if (this.host.runs.unmanaged.size) extra.push("Leftover processes were not adopted.");
+    if (this.host.runs.unmanaged.has("unknown-records")) extra.push("Leftover processes were not adopted.");
     if (this.host.lifecycle.maintenanceBlocked && !this.host.lifecycle.shutdownFailure) extra.push(STOP_KEPT_REASON);
     this.host.lifecycle.applyDerivedReasons(extra, latchBlock);
   }

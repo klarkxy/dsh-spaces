@@ -429,8 +429,8 @@ test("doctor reports plugin mutation and missing roots without guessing app data
     `${JSON.stringify({
       schemaVersion: 1,
       phase: "failed",
-      spaceIds: ["coding"],
-      expected: [{ spaceId: "coding", action: "install", packageName: "demo" }],
+      spaceIds: ["space-coding"],
+      expected: [{ spaceId: "space-coding", action: "install", packageName: "demo" }],
       startedAt: "2026-01-01T00:00:00.000Z",
     })}\n`,
   );
@@ -443,7 +443,7 @@ test("doctor reports plugin mutation and missing roots without guessing app data
   const body = jsonOf(result.stdout);
   const plugin = (body.journals as { pluginMutation: { present: boolean; writeBlocked?: boolean } }).pluginMutation;
   assert.equal(plugin.present, true);
-  assert.equal(plugin.writeBlocked, true);
+  assert.equal(plugin.writeBlocked, false);
   const findings = body.findings as string[];
   assert.ok(findings.some((row) => /plugin mutation evidence is present/i.test(row)));
   assert.equal(findings.some((row) => /rollback|restore/i.test(row)), false);

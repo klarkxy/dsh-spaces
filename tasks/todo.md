@@ -2,6 +2,15 @@
 
 > 只列当前仍需跟踪的事项。完整日期日志和已关闭条目在 [tasks/archive](archive/README.md)，不要在这里追加长日志。
 
+## 2026-11-28 架构审查 issue #24–#30
+
+用户授权修订故障政策（故障只影响所属空间、可释放确认属于自己的资源、致命失败就退出、回收持有者已死亡的锁），执行顺序 A→B→C→D；spaces_ui_* 与 playwright-core 直接移除。#25（xp-compatibility、message-bus 有生产调用方）与 #28（`llm.apiKeyHint` 不存在）的事实更正已评论到 issue。
+
+- [ ] A：#24 永久自锁与停机账本，加 #28 Creator 失败缓存。文档已改：`AGENTS.md`、`let-it-crash.md`、`architecture.md`、CHANGELOG。代码完成，test / test:workbench / test:workbench:recovery / test:spaces / test:llm、三项 typecheck 与 build 通过（未跑 browser 组与 check:all）；真实 Desktop 待验。
+- [ ] B：#25 移除 Blueprint/Browser/在线快照，不删 xp-compatibility 和 message-bus；#26 头像缩到显示尺寸转 WebP、24MB 原图移出仓库、构建开启 minify。
+- [ ] C：#27 裁撤 spaces-hub（连同 manager-bootstrap 门禁），移除 spaces_ui_* 与 playwright-core。
+- [ ] D：#28 控制面合并、#29 侧边栏/SSE/i18n、#30 Node 版本区间（先查清 24.21 下限的原因）与源码门禁。
+
 ## 2026-11-27 正常停机恢复与 Creator 死宿主回收
 
 - [x] 按用户授权修订 `AGENTS.md`、`let-it-crash.md` 与 `architecture.md`：正常停机账本 `clean-stop-spaces.json`（全部停止成功才写、非维护启动读后即删、默认按 `restoreRunningSpacesOnLaunch` 串行各启动一次）、手动服务启动/重启三种恢复方式与忙碌告警、Creator 注册仅在旧身份端点拒绝连接或 nonce 证明失败时回收。审查补充已闭环注册退役共享清理、停机恢复竞态、公开错误脱敏和手动重启默认恢复模式；Windows 并发 reclaim 不可安全检查按 ambiguous 失败关闭。代码与隔离自动化验证完成（test、test:workbench、typecheck、build），真实 Desktop/Web 待验。
@@ -53,7 +62,7 @@
 ## 本地诊断轮换日志
 
 - [x] 2026-11-16 停止超时修正：单次协作停止窗口改为 30 秒，延迟退出按具体进程记录，保留失败作业和服务运行权；6 项新增回归、完整检查各组及最终受影响组复核通过。见 [记录](archive/stop-timeout-20261116.md)。
-- [ ] 应用上述修复后的真实重启：旧 Supervisor PID `44488` 在子空间全部退出后仍持有失败运行权，正常关闭入口已失效；待用户明确允许一次性结束此旧进程，不能绕过既定禁止强杀边界。见同一记录。
+- [ ] 应用上述修复后的真实重启：旧 Supervisor PID `44488` 在子空间全部退出后仍持有失败运行权，正常关闭入口已失效；待用户明确允许一次性结束此旧进程。2026-11-28 起停机失败会直接退出，新版本不再产生这种进程。见同一记录。
 
 - [x] 实现本地 `debug` / `info` / `error` / `fault` JSONL 日志，位于 Home 的 `.dsh-spaces-control/logs/`，按 7 天/100 MiB 轮换并清理归档，分发构建默认从 `info` 开始。不自动恢复或重启。
 - [x] 修复正式 `~/.dsh` 下诊断日志误触发真实 Home 拒绝保护：为 `RotatingDiagnosticLogger`、宿主插件/启动引导及 Supervisor CLI 入口透传 `allowRealHome`，保持未确认宿主身份不落盘与默认测试保护不变。

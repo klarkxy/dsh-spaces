@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -859,7 +860,7 @@ test("cancel is honored before mutation and ignored after the irreversible point
   assert.deepEqual(state2.started, []);
 });
 
-test("plugin mutation failure keeps diagnostic files, stops the target, and does not fake a manifest rollback", async () => {
+test("plugin mutation failure archives diagnostic files, stops the target, and does not fake a manifest rollback", async () => {
   const { home, maintenance, state } = harness({
     pluginAdd: async (dshHome, profile, spec) => {
       await addFromTarball(dshHome, profile, spec);
@@ -883,7 +884,15 @@ test("plugin mutation failure keeps diagnostic files, stops the target, and does
   assert.notDeepEqual(readManifest(home, "space-coding"), before);
   assert.equal(state.started.includes("space-coding"), false);
   assert.equal(state.status["space-coding"], "stopped");
-  assert.equal(existsSync(join(home, WORKBENCH_CONTROL_DIR_NAME, WORKBENCH_PLUGIN_MUTATION_FILE)), true);
+  assert.equal(existsSync(join(home, WORKBENCH_CONTROL_DIR_NAME, WORKBENCH_PLUGIN_MUTATION_FILE)), false);
+  const failures = join(home, WORKBENCH_CONTROL_DIR_NAME, "failures");
+  const archived = readdirSync(failures).filter((name) => name.startsWith("plugin-mutation-"));
+  assert.equal(archived.length, 1);
+  const journal = JSON.parse(readFileSync(join(failures, archived[0], WORKBENCH_PLUGIN_MUTATION_FILE), "utf8"));
+  assert.equal(journal.phase, "failed");
+  assert.equal(typeof journal.failure, "string");
+  assert.notEqual(journal.failure.length, 0);
+  assert.equal(existsSync(join(failures, archived[0], "plugin-mutation-files")), true);
 });
 
 test("plugin install failure names space, stage, and package", async () => {
@@ -915,7 +924,7 @@ test("plugin install failure names space, stage, and package", async () => {
   );
 });
 
-test("plugin lock mismatch fails verification and interrupted mutation stays open as evidence", async () => {
+test("plugin lock mismatch fails verification and archives the interrupted mutation", async () => {
   const { home, maintenance, state } = harness({
     pluginAdd: async (dshHome, profile, spec) => {
       await addFromTarball(dshHome, profile, spec);
@@ -931,7 +940,9 @@ test("plugin lock mismatch fails verification and interrupted mutation stays ope
     version: "1.2.3",
   });
   await assert.rejects(() => maintenance.execute(plan.id, jobCtx()), matchCode("workbench/failed"));
-  assert.equal(existsSync(join(home, WORKBENCH_CONTROL_DIR_NAME, WORKBENCH_PLUGIN_MUTATION_FILE)), true);
+  assert.equal(existsSync(join(home, WORKBENCH_CONTROL_DIR_NAME, WORKBENCH_PLUGIN_MUTATION_FILE)), false);
+  const failures = join(home, WORKBENCH_CONTROL_DIR_NAME, "failures");
+  assert.equal(readdirSync(failures).some((name) => name.startsWith("plugin-mutation-")), true);
   assert.equal(state.started.includes("space-coding"), false);
 });
 

@@ -77,15 +77,16 @@ test("disconnect before handle ready still stops once the handle resolves", asyn
   assert.deepEqual(exited, [0]);
 });
 
-test("disconnect with a failing close records failure without exit and never exits", async () => {
+test("disconnect with a failing close records failure and exits one", async () => {
   const channel = fakeChannel();
   const { handle } = target(async () => { throw new Error("close blew up"); });
-  const { calls, exited, deps } = fakeDeps();
+  const { calls, exited, stderr, deps } = fakeDeps();
   bindSupervisorLifetime({ handle: Promise.resolve(handle), hostChannel: channel, deps });
   channel.emitter.emit("disconnect");
   await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.deepEqual(exited, []);
-  assert.deepEqual(calls, [{ method: "recordFailure", args: { signal: "host-exit" } }]);
+  assert.deepEqual(exited, [1]);
+  assert.deepEqual(calls, [{ method: "recordFailure", args: { exit: 1, signal: "host-exit" } }]);
+  assert.match(stderr.join(""), /close blew up/);
 });
 
 test("signal with a failing close keeps the existing exit-1 behavior", async () => {

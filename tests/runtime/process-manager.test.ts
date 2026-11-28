@@ -325,7 +325,7 @@ test("start-stop-start does not reuse a cancelled start", async () => {
       assert.equal(processes.statusOf("web"), "running");
     },
     {
-      runtime: runtime("hang", {
+      runtime: runtime("ok", {
         spawn: (args, options) => {
           spawns += 1;
           return spawnMode(mode)(args, options);
@@ -585,7 +585,7 @@ test("same-space start and stop run in order", async () => {
       assert.ok(runningIndex > stopIndex);
     },
     {
-      runtime: runtime("hang", {
+      runtime: runtime("ok", {
         spawn: (args, options) => spawnMode(mode)(args, options),
       }),
     },
@@ -1009,4 +1009,44 @@ test("child stderr lines reach the diagnostic log at info with their stream", as
   } finally {
     await processes.stopAll().catch(() => undefined);
   }
+});
+
+test("an unresponsive cooperative stop terminates the owned tree and records the space", async () => {
+  const kills: string[] = [];
+  await withManager(async (processes) => {
+    await processes.start("web");
+    await processes.stop("web");
+    assert.equal(processes.statusOf("web"), "stopped");
+    assert.deepEqual(processes.takeTerminated(), ["web"]);
+    assert.deepEqual(processes.takeTerminated(), []);
+    assert.deepEqual(kills, ["term", "kill"]);
+  }, {
+    runtime: runtime("ok", {
+      kill: async (pid, kind) => {
+        kills.push(kind);
+        if (kind === "kill") await killPid(pid);
+      },
+      gracefulWaitMs: 30,
+      forceWaitMs: 1_000,
+    }),
+  });
+});
+
+test("a failed forced termination keeps the stop failed and records no terminated space", async () => {
+  const kills: string[] = [];
+  await withManager(async (processes) => {
+    await processes.start("web");
+    await assert.rejects(processes.stop("web"), /force-stop refused/);
+    assert.deepEqual(processes.takeTerminated(), []);
+    assert.deepEqual(kills, ["term", "kill"]);
+  }, {
+    runtime: runtime("ok", {
+      kill: async (_pid, kind) => {
+        kills.push(kind);
+        if (kind === "kill") throw new Error("force-stop refused");
+      },
+      gracefulWaitMs: 30,
+      forceWaitMs: 30,
+    }),
+  });
 });

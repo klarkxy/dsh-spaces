@@ -146,5 +146,21 @@ test("maintenance spawn intent is durable before attach and removed only after e
   }
 });
 
-
-
+test("IPC disconnect runs the registered SIGTERM shutdown and exits zero", async () => {
+  const children = new CooperativeChildren();
+  const child = children.spawn(["-e", `
+    setTimeout(() => process.on('SIGTERM', () => process.exit(0)), 150);
+    setInterval(() => {}, 1000);
+  `], { windowsHide: true });
+  const timeout = setTimeout(() => child.kill(), 10000);
+  try {
+    const exited = once(child, "exit");
+    child.disconnect();
+    const [code, signal] = await exited;
+    assert.equal(code, 0);
+    assert.equal(signal, null);
+  } finally {
+    clearTimeout(timeout);
+    if (child.exitCode === null) child.kill();
+  }
+});

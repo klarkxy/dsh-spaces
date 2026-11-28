@@ -35,12 +35,15 @@ export type WorkbenchJobsInject = (op: string, detail?: string) => void;
 
 export class WorkbenchJobError extends Error {
   readonly name = "WorkbenchJobError";
+  readonly spaceScoped?: boolean;
   constructor(
     readonly code: WorkbenchJobErrorCode,
     message: string = WORKBENCH_JOB_ERROR[code],
     readonly context?: WorkbenchFailureContext,
+    options?: { spaceScoped?: boolean },
   ) {
     super(visibleJobMessage(code, message));
+    this.spaceScoped = options?.spaceScoped;
   }
 }
 

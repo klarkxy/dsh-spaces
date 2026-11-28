@@ -73,6 +73,10 @@ export async function main(
       recordQuietly(diagnostics, (reporter) => reporter.recordNormalStop({ exit: 0 }));
       process.exit(0);
     },
+    onFatalExit: (error) => {
+      recordQuietly(diagnostics, (reporter) => reporter.recordFailure(error, { exit: 1 }));
+      process.exit(1);
+    },
   }, selectedPayload());
   const lifetime = bindSupervisorLifetime({
     handle: handlePromise,

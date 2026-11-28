@@ -253,6 +253,7 @@ export class ProcessManager {
   private readonly logListeners = new Set<ProcessLogListener>();
   private readonly stopping = new Set<string>();
   private readonly errors = new Map<string, string>();
+  private readonly terminated = new Set<string>();
   private homePreparation: Promise<void> | undefined;
   private readonly runtime: ProcessRuntime;
   private portStart: number;
@@ -302,6 +303,12 @@ export class ProcessManager {
 
   lastError(name: string): string | undefined {
     return this.errors.get(name);
+  }
+
+  takeTerminated(): string[] {
+    const names = [...this.terminated];
+    this.terminated.clear();
+    return names;
   }
 
   start(name: string): Promise<{ port: number }> {
@@ -653,7 +660,16 @@ export class ProcessManager {
     try {
       if (await waitForExit(child, this.runtime.gracefulWaitMs)) return;
       await this.runtime.kill(pid, "kill");
-      if (await waitForExit(child, this.runtime.forceWaitMs)) return;
+      if (await waitForExit(child, this.runtime.forceWaitMs)) {
+        this.terminated.add(instance.name);
+        this.diagnosticLog?.error(
+          "space.stop.terminated",
+          "Cooperative stop timed out; the owned process tree was terminated.",
+          undefined,
+          { space: instance.name, pid },
+        );
+        return;
+      }
       const message = t("errors.processStillRunning", { name: instance.name });
       this.errors.set(instance.name, message);
       throw new Error(message);

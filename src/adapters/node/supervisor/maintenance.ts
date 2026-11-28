@@ -51,7 +51,7 @@ export interface SupervisorMaintenanceGateHost {
   generationOf: (spaceId: string) => number;
   ownedSpaceIds: () => string[];
   stopOwned: (spaceId: string) => Promise<void>;
-  stopOwnedAll: () => Promise<void>;
+  stopOwnedAll: () => Promise<{ terminated: string[] }>;
   startSpace: (spaceId: string, ctx: WorkbenchJobContext) => Promise<WorkbenchJob["result"]>;
   pluginLive?: (
     input: MaintenanceLivePluginInput,
@@ -131,7 +131,7 @@ export class SupervisorMaintenanceGate {
       generationOf: (spaceId) => this.host.generationOf(spaceId),
       ownedSpaceIds: () => this.host.ownedSpaceIds(),
       stopSpace: (spaceId) => this.host.stopOwned(spaceId),
-      stopAll: () => this.host.stopOwnedAll(),
+      stopAll: async () => { await this.host.stopOwnedAll(); },
       startSpace: async (spaceId) => { await this.host.startSpace(spaceId, silentJobContext()); },
       pluginLive: this.host.pluginLive ? (input, ctx, options) => this.host.pluginLive!(input, ctx, options) : undefined,
       currentRuntime: () => this.host.currentRuntime(),
