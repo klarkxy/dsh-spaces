@@ -37,7 +37,7 @@ Protocol 2 mutations carry a service epoch and expected revision. Requests and p
 
 Each ordinary space calls its models with its own configuration. Choosing the main space's models copies its routes, default model and their keys once at creation; the General tab of space detail shows the saved model state and can sync again. The confirmation previews non-secret names and counts. Running spaces apply and verify the configuration through their own settings interface without stopping; the next model request uses it. Stopped or crashed spaces receive file updates; starting or stopping spaces must finish that transition first. Login-grant and expression routes are reported and skipped. Session selections and local defaults keep their own precedence. See [Model configuration](docs/architecture.md#6-模型配置).
 
-The main space's `cordis` preset also exposes the Creator four-tool set and the space-control tools (`spaces_overview`, `spaces_inspect`, `spaces_logs`, `spaces_templates`, `spaces_import_preview`, `spaces_plan`, `spaces_execute`, `spaces_control_job`, and the `spaces_ui_*` session tools). They use separate authenticated scopes; mutation plans require explicit approval and are never a management bypass for ordinary spaces.
+The main space's `cordis` preset also exposes the Creator four-tool set and the space-control tools (`spaces_overview`, `spaces_inspect`, `spaces_logs`, `spaces_templates`, `spaces_import_preview`, `spaces_plan`, `spaces_execute` and `spaces_control_job`). They use separate authenticated scopes; mutation plans require explicit approval and are never a management bypass for ordinary spaces.
 
 Failures are recorded with their actual stage and known cause, or explicitly marked unknown. Spaces does not automatically retry, restart, reconnect, roll back, restore, repair or replay interrupted work. The bounded Desktop service-start/restart exception is defined only in the [fault policy](docs/let-it-crash.md).
 
@@ -79,7 +79,7 @@ pnpm test
 pnpm run dev:web
 ```
 
-The committed [`.npmrc`](.npmrc) sets `node-linker=hoisted` so `node_modules` matches official DSH profiles and `scripts/build-spaces.mjs` can stage `playwright-core` into `ui-engine` with its transitive dependencies intact (it also retains `legacy-peer-deps=true` as fallback compatibility if an external Git consumer invokes npm against `@klarkxy/dsh-dev-index` prerelease `@deepseek-ai/*` peers).
+The committed [`.npmrc`](.npmrc) sets `node-linker=hoisted` so `node_modules` matches official DSH profiles (it also retains `legacy-peer-deps=true` as fallback compatibility if an external Git consumer invokes npm against `@klarkxy/dsh-dev-index` prerelease `@deepseek-ai/*` peers).
 
 Development uses an isolated Home. Never target the real `~/.dsh`, default `sessions/` / `storages/`, or `profiles/web/`. `pnpm run dev:link` prepares the linked development profile without starting the host. Rebuild and explicitly restart the host after changes; Supervisor changes also require a normal service shutdown and reopen.
 
@@ -125,7 +125,7 @@ MIT. See [LICENSE](LICENSE).
 
 每个普通空间用自己的配置调用模型。创建时选择主空间模型，会把主空间的路由、默认模型和对应 Key 复制一次到新空间；空间详情的“常规”页持续显示已保存的模型状态，并可再次同步。确认框展示不含凭据值的名称与数量。运行中的空间通过自身设置接口写入并保持运行，下一次模型请求使用新配置；已停止或异常退出的空间直接写入配置文件。启动中或停止中的空间需等待状态稳定后再同步。登录授权型和表达式路由会列出并跳过。会话选择和本地默认保持各自的优先级。见 [模型配置](docs/architecture.md#6-模型配置)。
 
-主空间的 `cordis` preset 还提供 Creator 四工具及空间总控工具（`spaces_overview`、`spaces_inspect`、`spaces_logs`、`spaces_templates`、`spaces_import_preview`、`spaces_plan`、`spaces_execute`、`spaces_control_job` 和 `spaces_ui_*` 会话工具）。它们使用独立认证 scope；变更计划必须显式审批，不能成为普通空间绕过管理边界的通道。
+主空间的 `cordis` preset 还提供 Creator 四工具及空间总控工具（`spaces_overview`、`spaces_inspect`、`spaces_logs`、`spaces_templates`、`spaces_import_preview`、`spaces_plan`、`spaces_execute`、`spaces_control_job`）。它们使用独立认证 scope；变更计划必须显式审批，不能成为普通空间绕过管理边界的通道。
 
 失败按真实阶段和已知原因记录，无法确定时明确未知。不自动重试、重启、重连、回滚、恢复、修复或续跑。Desktop 手动服务启动/重启例外仅以[故障政策](docs/let-it-crash.md)为准。
 
@@ -167,7 +167,7 @@ pnpm test
 pnpm run dev:web
 ```
 
-仓库提交内的 [`.npmrc`](.npmrc) 配置了 `node-linker=hoisted`，使 `node_modules` 与官方 DSH profile 保持一致的扁平布局，确保 `scripts/build-spaces.mjs` 将 `playwright-core` 及其传递依赖完整暂存到 `ui-engine`（同时保留 `legacy-peer-deps=true`，作为外部 Git 消费者万一使用 npm 解析 `@klarkxy/dsh-dev-index` 预发布 `@deepseek-ai/*` peer 时的兼容兜底）。
+仓库提交内的 [`.npmrc`](.npmrc) 配置了 `node-linker=hoisted`，使 `node_modules` 与官方 DSH profile 保持一致的扁平布局（同时保留 `legacy-peer-deps=true`，作为外部 Git 消费者万一使用 npm 解析 `@klarkxy/dsh-dev-index` 预发布 `@deepseek-ai/*` peer 时的兼容兜底）。
 
 开发使用隔离 Home，禁止指向真实 `~/.dsh`、默认 `sessions/` / `storages/` 或 `profiles/web/`。`pnpm run dev:link` 只准备链接。修改后重新构建并显式重启宿主；Supervisor 变化还需正常停止服务后重新进入。
 

@@ -230,7 +230,6 @@ function makeFixture(home: string): Fixture {
     observeChildWork: (action) => action(),
     setActiveJob: () => undefined,
     afterPlanJobSettled: () => undefined,
-    uiAutomation: () => undefined,
   };
   fixture.control = new SupervisorControl(controlPorts);
   fixture.jobs = jobs;

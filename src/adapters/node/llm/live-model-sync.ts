@@ -1,12 +1,11 @@
 import type { WorkbenchJob, WorkbenchJobStep } from "../../../shared/workbench";
 import { isDeepStrictEqual } from "node:util";
 import { ControlPublicError } from "../../../shared/control";
-import { redactPublicReason } from "../../../shared/public-reason";
+import { redactCredentials, redactPublicReason } from "../../../shared/public-reason";
 import { sanitizeLogText } from "../diagnostics/diagnostics";
 import { currentDiagnosticLogger } from "../diagnostics/operation-log";
 import type { WorkbenchJobContext } from "../maintenance/workbench-jobs";
 import type { ChildRemoteClient } from "../supervisor/child-remote";
-import { redactCredentials } from "../supervisor/ui-shared";
 import {
   DEFAULT_MODEL_ROW,
   DEEPSEEK_ROW,

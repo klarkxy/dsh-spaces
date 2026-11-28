@@ -32,7 +32,6 @@ const LIVE_REFUSAL_JOB_CODES: Partial<Record<ControlErrorCode, WorkbenchJobError
   "control/plan-consumed": "workbench/conflict",
   "control/busy": "workbench/conflict",
   "control/read-only": "workbench/unavailable",
-  "control/engine-unavailable": "workbench/unavailable",
 };
 
 /**

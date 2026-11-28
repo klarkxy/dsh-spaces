@@ -302,7 +302,7 @@ export abstract class WorkbenchCore {
     return result;
   };
 
-  abstract createSpace: (input: { name: string; displayName?: string; icon?: string; modelSource?: 'main'|'local'; baseVersion?: string }) => void;
+  abstract createSpace: (input: { name: string; displayName?: string; icon?: string; modelSource?: 'main'|'local'; base?: 'web'; baseVersion?: string }) => void;
 
   abstract updateSpace: (spaceId: string, patch: { displayName?: string; icon?: string; startWithDesktop?: boolean }) => void;
 

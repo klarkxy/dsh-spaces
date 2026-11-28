@@ -99,7 +99,6 @@ import { SupervisorAttention } from "./supervisor/attention";
 import { SupervisorLlm } from "./supervisor/llm";
 import { SupervisorControl } from "./supervisor/control";
 import { SupervisorCreator } from "./supervisor/creator";
-import { UiAutomationManager } from "./supervisor/ui-automation";
 import { ChildRemoteClient, runLivePlan, runMaintenanceLivePlugin } from "./supervisor/child-remote";
 import { SupervisorMaintenanceGate } from "./supervisor/maintenance";
 import {
@@ -214,7 +213,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
   private readonly spaceAttention: SupervisorAttention;
   private readonly creator: SupervisorCreator;
   private readonly control: SupervisorControl;
-  private readonly uiAutomation: UiAutomationManager;
   private readonly spaceInventory: SupervisorSpaces;
   private readonly spaceLifecycle: SupervisorSpaceLifecycle;
   private readonly bases: SpaceBaseCreation;
@@ -482,12 +480,8 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       },
       observeChildWork: action => this.observeChildWork(action),
       setActiveJob: id => { this.lifecycle.activeJobId = id; },
-      onRegistrationRetired: registrationId => {
+      onRegistrationRetired: () => {
         this.control?.retireRegistration();
-        if (this.uiAutomation) {
-          void this.uiAutomation.retireRegistration(registrationId)
-            .catch((error: unknown) => this.diagnosticLog.error("creator.ui-retire-failed", "UI sessions for a retired main registration could not all be released.", error, { registration: registrationId }));
-        }
       },
     });
     this.control = new SupervisorControl({
@@ -537,19 +531,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
           .then(() => this.supervisorPlans.afterPlanJobSettled(jobId))
           .catch((error: unknown) => this.diagnosticLog.error("plan.settle-failed", "The settled-plan hook failed.", error, { job: jobId }));
       },
-      uiAutomation: () => this.uiAutomation,
-    });
-    this.uiAutomation = new UiAutomationManager({
-      requireSpace: spaceId => this.spaceInventory.requireSpace(spaceId),
-      managerId: () => this.managerId,
-      unmanaged: id => this.runs.unmanaged.has(id),
-      statusOf: id => this.spaceInventory.statusOf(id),
-      generationOf: id => this.runs.generation(id),
-      spawned: id => this.runs.spawned.has(id),
-      urlOf: id => this.processes?.urlOf(id),
-      portOf: id => this.processes?.portOf(id),
-      currentServiceEpoch: () => this.stateModel.currentServiceEpoch(),
-      fetch: this.fetchImpl,
     });
   }
 
@@ -727,9 +708,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     try {
       await this.creator.close();
       await this.control.close();
-      // Releases the automation browser and every session page/context;
-      // failures inside are already bounded by the manager.
-      await this.uiAutomation.closeAll();
       if (this.jobs) await this.jobs.whenIdle();
       cleanStopIds = this.captureCleanStopSpaces();
       terminated = (await this.spaceLifecycle.stopOwnedAll()).terminated;
@@ -1591,9 +1569,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       runtime,
       this.diagnosticLog,
     );
-    // A space leaving "running" invalidates its UI automation session and
-    // the open-time authorization together — the manager releases the page.
-    manager.onStatus((name, status) => this.uiAutomation.spaceStatusChanged(name, status));
     manager.onStatus((name, status, extra) => {
       const input = { space: name, ...(extra?.port !== undefined ? { port: extra.port } : {}) };
       if (status === "crashed") this.diagnosticLog.error("space.status", "Space entered a failed state.", extra?.error, input);

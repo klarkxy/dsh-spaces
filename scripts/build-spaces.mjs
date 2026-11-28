@@ -55,22 +55,10 @@ await copyFile(at('LICENSE'), at('packages/view-bridge/LICENSE'));
 await rm(at('packages/plugin/lib/llm-bridge'), { recursive: true, force: true });
 await rm(at('packages/plugin/lib/llm-images.js'), { force: true });
 
-// playwright-core is copied verbatim next to the supervisor bundle: it loads
-// its own sub-paths dynamically and cannot be esbuilded. The immutable
-// component payload carries it at a fixed relative position so the packaged
-// install never depends on a profile's node_modules layout. The checkout's
-// own install is the source; its declared version must match the pin.
+// Remove the retired UI automation engine copied by older builds.
 await rm(at('packages/supervisor/lib/ui-engine'), { recursive: true, force: true });
-await cp(at('node_modules/playwright-core'), at('packages/supervisor/lib/ui-engine/node_modules/playwright-core'), { recursive: true });
-{
-  const engineManifest = JSON.parse(await readFile(at('packages/supervisor/lib/ui-engine/node_modules/playwright-core/package.json'), 'utf8'));
-  if (engineManifest.name !== 'playwright-core' || engineManifest.version !== '1.62.1') {
-    throw new Error(`ui-engine playwright-core must be 1.62.1, got ${engineManifest.name}@${engineManifest.version}`);
-  }
-}
 
-// The supervisor bundle resolves playwright-core only from ./ui-engine next
-// to itself (see src/adapters/node/supervisor/ui-playwright.ts).
+// Build the supervisor bundle.
 await buildNodeCli('packages/supervisor/src/index.ts', 'packages/supervisor/lib/index.js');
 await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire },
   entryPoints: ['src/adapters/node/runtime/runtime-install-worker.ts'], outfile: 'packages/supervisor/lib/runtime-install-worker.mjs' });

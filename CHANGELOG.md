@@ -21,6 +21,7 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 - The Browser base was removed. Creating a Browser space returns `workbench/unsupported`; existing Browser spaces stay listed and deletable, and starting one reports that this version no longer supports it without changing the space.
 - Online Home snapshots were removed from the workbench, protocol and Doctor. `snapshot.create` / `snapshot.delete` return `workbench/unsupported`; existing snapshot directories are neither read nor deleted. Per-space configuration backups and `.dshspace` shares remain. The worker that runs runtime installation is now `runtime-install-worker.mjs` (`--runtime-install-worker`), and `--snapshot-root` is gone.
 - Space avatars and the brand mark are now small WebP images (issue #26): the generated avatar module shrinks from 684 KB to 68 KB, the 24 MB of source PNGs left the repository, and distribution builds minify the browser client (about 1.1 MB to 645 KB).
+- The main-space `spaces_ui_*` browser automation tools and the `playwright-core` engine embedded in the Supervisor were removed (issue #27). The engine kept a headless browser inside the single-writer daemon, and `spaces_ui_eval` could reuse a child space's session cookie from its own origin. Retired `ui.*` control operations return `control/unsupported`; the distribution plugin directory shrinks from about 19.1 MB to 5.6 MB.
 
 ### Added
 

@@ -42,7 +42,7 @@ Spaces 安装在现有 DSH Web 或 Desktop 宿主中。初始化后，原应用�
 
 主空间（web/desktop）在 Creator（`cordis` preset）下可用四个宿主工具：`spaces_context`（服务纪元/版本/可写性/忙闲/可用模型源）、`spaces_create_preview`（冻结一次性计划）、`spaces_create_execute`（单次审批后按 requestId 执行单个组合作业）、`spaces_job`（按作业 id 读结果）。执行是一个串行作业：prepare/运行时安装 → create → view-bridge → models-sync（选择主空间模型时）→ 逐项插件安装并读回 → 可选 start；首处失败即停止，partial 结果如实记录，不重试、不回滚。插件只接受 npm 精确版本或 GitHub 完整 commit，install script 仅在审批明确列出的 allowBuilds 键下运行。工具经独立 Creator scope 调用，只授予创建相关命令。
 
-同一 preset 下还有空间总控工具：只读 `spaces_overview`、`spaces_inspect`、`spaces_logs`、`spaces_templates`；两阶段变更 `spaces_import_preview`、`spaces_plan` → `spaces_execute`，用 `spaces_control_job` 读结果；运行中空间另有 `spaces_ui_open` / `spaces_ui_snapshot` / `spaces_ui_act` / `spaces_ui_eval` / `spaces_ui_close`。变更计划绑定服务纪元、状态版本、目标指纹和有效期，执行前重验并在独立审批中列出目标与精确来源；停止态和运行中插件操作不能同时写同一 profile。`spaces_ui_eval` 每次单独审批并展示完整脚本，页面内容按不可信数据处理。
+同一 preset 下还有空间总控工具：只读 `spaces_overview`、`spaces_inspect`、`spaces_logs`、`spaces_templates`；两阶段变更 `spaces_import_preview`、`spaces_plan` → `spaces_execute`，用 `spaces_control_job` 读结果。变更计划绑定服务纪元、状态版本、目标指纹和有效期，执行前重验并在独立审批中列出目标与精确来源；停止态和运行中插件操作不能同时写同一 profile。子空间界面自动化工具（`spaces_ui_*`）已于 2026-11-28 移除。
 
 Browser base 已移除：既有 Browser 空间仍显示并可删除，启动时提示本版本不再支持，空间与数据原样保留。
 

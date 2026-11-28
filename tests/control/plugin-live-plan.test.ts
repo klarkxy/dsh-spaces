@@ -303,7 +303,6 @@ function makeFixture(home: string, options: { running?: string[]; starting?: str
     stagedImport: () => { throw new WorkbenchPublicError("workbench/not-found", "no staged import"); },
     sharePreview: async () => { throw new WorkbenchPublicError("workbench/unavailable", "no staging"); },
     runProductCommand: async () => ({}),
-    uiAutomation: () => undefined,
   };
   fixture.control = new SupervisorControl(controlPorts);
   fixture.jobs = jobs;

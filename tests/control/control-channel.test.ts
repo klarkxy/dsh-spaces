@@ -90,7 +90,6 @@ interface Fixture {
   settledHooks: string[];
   /** When set, previewPlan throws this error. */
   previewError?: Error;
-  uiAutomation?: import("../../src/adapters/node/supervisor/ui-automation").UiAutomationManager;
 }
 
 function makePorts(home: string, options: {
@@ -269,7 +268,6 @@ function makePorts(home: string, options: {
     stagedImport: () => { throw new WorkbenchPublicError("workbench/not-found", "no staged import"); },
     sharePreview: async () => { throw new WorkbenchPublicError("workbench/unavailable", "no staging"); },
     runProductCommand: async () => ({}),
-    uiAutomation: () => fixture.uiAutomation,
   };
   fixture.creator = creator;
   fixture.control = new SupervisorControl(controlPorts);
@@ -466,6 +464,22 @@ test("forged Origin, Cookie and sec-fetch-site requests are denied before auth",
   const get = await fetch(`${fx.origin}${CONTROL_CHANNEL_PREFIX}context`, { method: "GET" });
   assert.equal(get.status, 405);
   const unknown = await controlCall(fx, "bogus", controlScope, {});
+  assert.equal(unknown.status, 404);
+});
+
+test("retired ui automation operations return control/unsupported", async () => {
+  const home = tempHome();
+  writeProfile(home, "web");
+  const fx = makePorts(home);
+  await serve(fx);
+  const listener = await startIdentityServer({ home, profile: "web" });
+  const issued = await issue(fx, listener);
+  for (const op of ["ui.open", "ui.snapshot", "ui.act", "ui.eval", "ui.close"]) {
+    const result = await controlCall(fx, op, issued.scopes.control!, {});
+    assert.equal(result.status, 200, op);
+    assert.equal(result.body.error?.code, "control/unsupported", op);
+  }
+  const unknown = await controlCall(fx, "ui.unknown", issued.scopes.control!, {});
   assert.equal(unknown.status, 404);
 });
 

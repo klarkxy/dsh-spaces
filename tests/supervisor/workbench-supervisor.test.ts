@@ -160,8 +160,18 @@ test("sealed Browser creation aliases and catalog cannot create jobs or profiles
     { name: 'browser', base: 'web' as const, baseVersion: '0.2.1-rc.2', browser: true },
   ]) await assert.rejects(() => handle.runtime.submit({ kind: 'space.create', input }, 'req-browser-sealed',
     { serviceEpoch: before.serviceEpoch, expectedRevision: before.revision }), unsupported);
+  const invalidInput = (error: unknown) => {
+    assert.equal((error as { code?: string }).code, 'workbench/invalid-input');
+    return true;
+  };
+  for (const input of [
+    { name: 'pair', base: 'web' as const },
+    { name: 'pair', baseVersion: '0.2.1-rc.2' },
+  ]) await assert.rejects(() => handle.runtime.submit({ kind: 'space.create', input }, 'req-base-pair',
+    { serviceEpoch: before.serviceEpoch, expectedRevision: before.revision }), invalidInput);
   const after = await handle.runtime.state();
   assert.equal(after.jobs.some(job => job.requestId === 'req-browser-sealed'), false);
+  assert.equal(after.jobs.some(job => job.requestId === 'req-base-pair'), false);
   assert.equal(existsSync(join(home, 'profiles', 'space-browser')), false);
 });
 
@@ -1999,9 +2009,6 @@ function writePayload(pluginRoot: string, marker = "payload"): ValidatedComponen
     ["lib/view-bridge/lib/settings.js", "export {};\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
     ["lib/space-control.js", "export {};\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/package.json", `${JSON.stringify({ name: "playwright-core", version: "1.62.1" })}\n`],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs", "export {};\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.js", "module.exports = {};\n"],
   ];
   for (const [rel, content] of files) {
     const abs = join(pluginRoot, rel);
@@ -2776,7 +2783,7 @@ test("a create that installs a missing runtime reports the install phase and res
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   const submittedResponse = await mutate(handle.origin, cookie, "submit", {
-    command: { kind: "space.create", input: { name: "fresh-space", displayName: "Fresh", icon: "whale", modelSource: "local", baseVersion: "0.9.9" } },
+    command: { kind: "space.create", input: { name: "fresh-space", displayName: "Fresh", icon: "whale", modelSource: "local", base: "web", baseVersion: "0.9.9" } },
     requestId: "create-install",
   });
   const submittedBody = submittedResponse.body as { ok?: boolean; value?: { subject?: { displayName: string; icon?: string }; status: string }; error?: { code: string; message: string } };
@@ -2819,7 +2826,7 @@ test("a space.start submitted mid-install queues cleanly behind space.create and
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   await mutate(handle.origin, cookie, "submit", {
-    command: { kind: "space.create", input: { name: "gate-space", modelSource: "local", baseVersion: "0.9.9" } },
+    command: { kind: "space.create", input: { name: "gate-space", modelSource: "local", base: "web", baseVersion: "0.9.9" } },
     requestId: "create-gate",
   });
   // Wait until the create is inside the install; the new space does not exist yet.
@@ -2904,7 +2911,7 @@ test("space-scoped lifecycle plans execute across unrelated space mutations and 
 
   // Block the queue with a gated create on gamma, submit alpha's plan while fresh, then advance clock past 5m TTL.
   await mutate(handle.origin, cookie, "submit", {
-    command: { kind: "space.create", input: { name: "gamma", modelSource: "local", baseVersion: "0.9.9" } },
+    command: { kind: "space.create", input: { name: "gamma", modelSource: "local", base: "web", baseVersion: "0.9.9" } },
     requestId: "create-gamma",
   });
   let observedInstall = false;

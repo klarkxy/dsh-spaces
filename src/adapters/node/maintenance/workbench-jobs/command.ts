@@ -116,6 +116,7 @@ function parseCreateInput(input: unknown): { name: string; displayName?: string;
     if (input.browser === true) throw new WorkbenchJobError("workbench/unsupported");
   }
   if (parsed.base === "browser") throw new WorkbenchJobError("workbench/unsupported");
+  if ((parsed.base === undefined) !== (parsed.baseVersion === undefined)) throw new WorkbenchJobError("workbench/invalid-input");
   return parsed;
 }
 

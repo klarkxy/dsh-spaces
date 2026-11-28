@@ -1,5 +1,20 @@
 /** Bounded public failure text. Drops credentials, chat payloads, and local paths. */
 
+
+/**
+ * Replace exact credential values in text leaving a privileged service.
+ * Secrets shorter than 8 characters are skipped: they cannot be real session
+ * material and replacing them would over-redact ordinary prose.
+ */
+export function redactCredentials(value: string, secrets: readonly string[]): string {
+  let out = String(value ?? "");
+  for (const secret of secrets) {
+    if (typeof secret !== "string" || secret.length < 8) continue;
+    out = out.split(secret).join("[redacted]");
+  }
+  return out;
+}
+
 const SECRET_NAME = /^(?:api[_-]?key|access[_-]?(?:key|token)|refresh[_-]?token|token|secret|password|passwd|cookie|set-cookie|authorization|bearer)$/i;
 const SECRET_ASSIGN = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b[A-Za-z][\w-]*)\s*[:=]\s*("(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;{}\[\]]+)/g;
 const STRUCTURED_ASSIGN = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b[A-Za-z][\w-]*)\s*[:=]\s*(?!\[redacted\])[\[{]/g;

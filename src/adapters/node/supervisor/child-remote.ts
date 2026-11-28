@@ -39,8 +39,7 @@ import { FULL_SPACES_PACKAGE, isFullSpacesManagerSpec } from "../../../shared/pl
 import { installSpecFor, parseGitDependencySource } from "../products/plugin-exact-source";
 import { applyXpEmbedCompatibility, XP_PACKAGE_NAME, XP_SUPPORTED_VERSION } from "../diagnostics/xp-compatibility";
 import { dshSessionCookie } from "../runtime/dsh-endpoint";
-import { redactCredentials } from "./ui-shared";
-import { redactPublicReason } from "../../../shared/public-reason";
+import { redactCredentials, redactPublicReason } from "../../../shared/public-reason";
 import { sanitizeLogText } from "../diagnostics/diagnostics";
 import { currentDiagnosticLogger, currentOperationDetails, diagnosticNested } from "../diagnostics/operation-log";
 import type { WorkbenchJobContext } from "../maintenance/workbench-jobs";

@@ -24,12 +24,8 @@ import {
   parseControlJobInput,
   parseControlPlanInput,
   parseControlReadInput,
-  parseControlUiActInput,
-  parseControlUiCloseInput,
-  parseControlUiEvalInput,
-  parseControlUiOpenInput,
-  parseControlUiSnapshotInput,
   parseControlUnregisterInput,
+  isRetiredControlOperation,
   type ControlContext,
   type ControlInspectResult,
   type ControlInspectDiagnostics,
@@ -90,7 +86,6 @@ import { admitNativeRequest, ChannelBodyRejection, readChannelJsonBody } from ".
 import type { MainChannelRegistration, SupervisorCreator } from "./creator";
 import type { WorkbenchJobContext, WorkbenchJobStore } from "../maintenance/workbench-jobs";
 import type { WorkbenchMaintenance } from "./types";
-import type { UiAutomationManager } from "./ui-automation";
 
 const ISSUE_OPS = new Set<ControlOperation>(["issue", "unregister"]);
 const UNIMPLEMENTED_OPS = new Set<ControlOperation>(["session"]);
@@ -165,8 +160,6 @@ export interface SupervisorControlPorts {
   setActiveJob(id: string | undefined): void;
   /** Schedule the afterPlanJobSettled hook the submit path schedules for plan jobs. */
   afterPlanJobSettled(jobId: string): void;
-  /** UI automation manager; absent when it could not be composed (engine ops then fail closed). */
-  uiAutomation(): UiAutomationManager | undefined;
 }
 
 /** One frozen control plan, owned by the live main registration. */
@@ -1027,32 +1020,6 @@ export class SupervisorControl {
     return planId.startsWith(`${registration.registrationId}-`);
   }
 
-  /**
-   * ui.* dispatch: strict-parse first, then hand to the automation manager
-   * with this registration's id so session ownership is enforced inside the
-   * manager. The manager being absent fails closed — the space keeps its
-   * honest "unavailable" answer rather than inventing a fallback engine.
-   */
-  private async ui(op: ControlOperation, input: unknown): Promise<unknown> {
-    const registration = this.requireRegistration();
-    const manager = this.ports.uiAutomation();
-    if (!manager) throw new ControlPublicError("control/unavailable", "UI automation is not available on this supervisor.");
-    switch (op) {
-      case "ui.open":
-        return manager.open(registration.registrationId, parseControlUiOpenInput(input).spaceId);
-      case "ui.snapshot":
-        return manager.snapshot(registration.registrationId, parseControlUiSnapshotInput(input));
-      case "ui.act":
-        return manager.act(registration.registrationId, parseControlUiActInput(input));
-      case "ui.eval":
-        return manager.eval(registration.registrationId, parseControlUiEvalInput(input));
-      case "ui.close":
-        return manager.close(registration.registrationId, parseControlUiCloseInput(input).uiSessionId);
-      default:
-        throw new ControlPublicError("control/unsupported");
-    }
-  }
-
   private evictExpiredPlans(): void {
     const now = this.ports.now().getTime();
     for (const [id, stored] of this.plans) {
@@ -1100,7 +1067,9 @@ export class SupervisorControl {
    */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     if (!req.url?.startsWith(CONTROL_CHANNEL_PREFIX)) return false;
-    const op = req.url.slice(CONTROL_CHANNEL_PREFIX.length) as ControlOperation;
+    const rawOp = req.url.slice(CONTROL_CHANNEL_PREFIX.length);
+    const retiredOp = isRetiredControlOperation(rawOp);
+    const op = rawOp as ControlOperation;
     const reply = (status: number, body: unknown): void => {
       if (res.destroyed || res.writableEnded) return;
       res.writeHead(status, {
@@ -1117,7 +1086,7 @@ export class SupervisorControl {
       deny(200, mapped.code, mapped.message);
     };
     try {
-      if (!CONTROL_OPS.includes(op)) {
+      if (!retiredOp && !CONTROL_OPS.includes(op)) {
         deny(404, "workbench/not-found", "Unknown control operation.");
         return true;
       }
@@ -1165,8 +1134,8 @@ export class SupervisorControl {
         deny(401, "workbench/unauthorized", "The control scope is required.");
         return true;
       }
-      if (UNIMPLEMENTED_OPS.has(op)) {
-        deny(200, "control/unsupported", "That control operation is not implemented in this phase.");
+      if (retiredOp || UNIMPLEMENTED_OPS.has(op)) {
+        deny(200, "control/unsupported", "That control operation is not supported by this Spaces version.");
         return true;
       }
       switch (op) {
@@ -1208,17 +1177,6 @@ export class SupervisorControl {
         case "execute":
           try {
             reply(200, { ok: true, value: await this.execute(parseControlExecuteInput(input)) });
-          } catch (error) {
-            failOp(error);
-          }
-          return true;
-        case "ui.open":
-        case "ui.snapshot":
-        case "ui.act":
-        case "ui.eval":
-        case "ui.close":
-          try {
-            reply(200, { ok: true, value: await this.ui(op, input) });
           } catch (error) {
             failOp(error);
           }

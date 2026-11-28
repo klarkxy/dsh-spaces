@@ -149,6 +149,7 @@ export function CreateDialog({
         name: effectiveName,
         displayName: displayName.trim() || undefined,
         icon: iconRef.current,
+        base: "web",
         baseVersion: version,
         startAfterCreate,
         modelSource,

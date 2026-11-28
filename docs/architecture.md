@@ -31,7 +31,7 @@ DSH Spaces 是安装进兼容 DSH Web 或 Desktop 的多空间插件，没有独
 
 ### 2.2 主空间空间总控
 
-主空间在同一 `cordis` preset 下另有空间总控工具组：`spaces_overview`、`spaces_inspect`、`spaces_logs`、`spaces_templates`、`spaces_import_preview` 只读；`spaces_plan` / `spaces_execute` / `spaces_control_job` 走两阶段生命周期、插件、运行时和模型同步；`spaces_ui_open` / `spaces_ui_snapshot` / `spaces_ui_act` / `spaces_ui_eval` / `spaces_ui_close` 只对运行中的受管空间工作。它们经独立 control scope 调用，不进入管理 Remote；运行中插件操作由子空间自己的 `pluginManager` 执行，执行前重新核对服务纪元、运行代次、状态版本和计划指纹。首处失败即停止，不重试、不回滚、不续跑。
+主空间在同一 `cordis` preset 下另有空间总控工具组：`spaces_overview`、`spaces_inspect`、`spaces_logs`、`spaces_templates`、`spaces_import_preview` 只读；`spaces_plan` / `spaces_execute` / `spaces_control_job` 走两阶段生命周期、插件、运行时和模型同步。它们经独立 control scope 调用，不进入管理 Remote；运行中插件操作由子空间自己的 `pluginManager` 执行，执行前重新核对服务纪元、运行代次、状态版本和计划指纹。首处失败即停止，不重试、不回滚、不续跑。
 
 ## 3. 控制面与展示面
 

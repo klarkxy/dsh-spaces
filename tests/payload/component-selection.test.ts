@@ -61,9 +61,6 @@ function dummyPayload(): { root: string; lib: string } {
     ["lib/view-bridge/lib/settings.js", "export const viewSettings = 1;\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
     ["lib/space-control.js", "export const control = 1;\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/package.json", `${JSON.stringify({ name: "playwright-core", version: "1.62.1" })}\n`],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs", "export {};\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.js", "module.exports = {};\n"],
   ];
   for (const [rel, content] of files) writeRel(root, rel, content);
   return { root, lib: join(root, "lib") };
@@ -106,9 +103,6 @@ test("stage reads a validated payload from profiles/web inside the target Home",
     ["lib/view-bridge/lib/settings.js", "export const viewSettings = 1;\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
     ["lib/space-control.js", "export const control = 1;\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/package.json", `${JSON.stringify({ name: "playwright-core", version: "1.62.1" })}\n`],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs", "export {};\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.js", "module.exports = {};\n"],
   ];
   for (const [rel, content] of files) writeRel(pluginRoot, rel, content);
   const lib = join(pluginRoot, "lib");

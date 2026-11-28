@@ -204,8 +204,7 @@ export function cliLoadError(version: string, unmet: readonly string[]): string 
 /**
  * Regular component files shipped in one selected bridge. Extra installed
  * files are ignored. A top-level node_modules is never component content,
- * but lib/…/node_modules/… is: the supervisor's bundled UI engine lives
- * under lib/<component>/ui-engine/node_modules and must stay comparable.
+ * while a lib/…/node_modules/… path is component content and must stay comparable.
  */
 export function payloadBridgeFiles(payloadRoot: string, bridge: string): string[] {
   const root = join(payloadRoot, bridge);

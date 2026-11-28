@@ -37,10 +37,6 @@ const VIEW_DIR = join(REPO, "packages", "view-bridge");
 const SUPERVISOR_DIR = join(REPO, "packages", "supervisor");
 const PACK_MS = 60_000;
 
-/** The pinned UI automation engine bundled inside the supervisor payload. */
-const UI_ENGINE_VERSION = "1.62.1";
-const UI_ENGINE_REL = "lib/supervisor/ui-engine/node_modules/playwright-core";
-
 /** v2 component payload. The plugin tarball is the distribution unit; this script does not publish. */
 const COMPONENT_PAYLOAD_MANIFEST = "lib/supervisor/manifest.json";
 
@@ -67,9 +63,6 @@ const PLUGIN_REQUIRED = [
   "lib/view-bridge/lib/settings.js",
   "lib/view-bridge/lib/typert.host.js",
   "lib/space-control.js",
-  `${UI_ENGINE_REL}/package.json`,
-  `${UI_ENGINE_REL}/index.mjs`,
-  `${UI_ENGINE_REL}/index.js`,
 ];
 
 const VIEW_REQUIRED = [
@@ -89,9 +82,7 @@ const FORBIDDEN_PACKED = [
   /(^|\/)\.sandbox(\/|$)/,
   /(^|\/)\.env(\.|$)/,
   /(^|\/)src\//,
-  // node_modules stays forbidden except the one deliberately bundled
-  // playwright-core payload inside the supervisor component.
-  /(^|\/)node_modules\/(?!.*playwright-core\/)/,
+  /(^|\/)node_modules\//,
 ];
 
 function info(m) {
@@ -380,17 +371,6 @@ function preflightOnDisk() {
   const controlRow = /id:\s*dsh-space-control\b[\s\S]*?name:\s*['"]([^'"]+)['"]/.exec(patchText);
   if (controlRow?.[1] !== "dsh-spaces/space-control") {
     throw new Error(`packages/plugin cordis.patch.yml must name dsh-space-control dsh-spaces/space-control, got ${controlRow?.[1] ?? "(row missing)"}`);
-  }
-  const engineManifest = readPkg(join(PLUGIN_DIR, "lib", "supervisor", "ui-engine", "node_modules", "playwright-core"));
-  if (engineManifest.name !== "playwright-core" || engineManifest.version !== UI_ENGINE_VERSION) {
-    throw new Error(`supervisor ui-engine must be playwright-core@${UI_ENGINE_VERSION}, got ${engineManifest.name}@${engineManifest.version}`);
-  }
-  const rootManifest = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
-  if (rootManifest.devDependencies?.["playwright-core"] !== UI_ENGINE_VERSION) {
-    throw new Error(`root devDependencies playwright-core must stay pinned at ${UI_ENGINE_VERSION}, got ${String(rootManifest.devDependencies?.["playwright-core"])}`);
-  }
-  if ("playwright-core" in (pluginPkg.dependencies ?? {}) || "playwright-core" in (supervisorPkg.dependencies ?? {})) {
-    throw new Error("playwright-core must ship inside the component payload, not as a package dependency");
   }
   if (supervisorPkg.private !== true) {
     throw new Error("@dsh-spaces/supervisor must stay private; the plugin tarball is the distribution unit");

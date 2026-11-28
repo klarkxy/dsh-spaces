@@ -117,9 +117,9 @@ queued → running → succeeded / failed / cancelled
 主空间（web/desktop）在 `cordis` preset 下可以获得两组受权工具：
 
 - Creator：`spaces_context`、`spaces_create_preview`、`spaces_create_execute`、`spaces_job`，用于一次冻结计划的组合式空间创建与作业查询；
-- 空间总控：只读的 `spaces_overview` / `spaces_inspect` / `spaces_logs` / `spaces_templates`（在可信主空间任意会话可用），两阶段变更的 `spaces_import_preview` / `spaces_plan` / `spaces_execute` / `spaces_control_job`，以及运行中空间的 `spaces_ui_open` / `spaces_ui_snapshot` / `spaces_ui_act` / `spaces_ui_eval` / `spaces_ui_close` 界面自动化工具。
+- 空间总控：只读的 `spaces_overview` / `spaces_inspect` / `spaces_logs` / `spaces_templates`（在可信主空间任意会话可用），两阶段变更的 `spaces_import_preview` / `spaces_plan` / `spaces_execute` / `spaces_control_job`。子空间界面自动化工具已于 2026-11-28 移除。
 
-这些工具不经过管理 Remote，不向普通空间授予管理写权；计划绑定服务纪元、状态版本、目标指纹和有效期，执行需要显式审批，首处失败即停止且不回滚。界面自动化只对运行中的受管空间开放，`spaces_ui_eval` 每次单独审批。
+这些工具不经过管理 Remote，不向普通空间授予管理写权；计划绑定服务纪元、状态版本、目标指纹和有效期，执行需要显式审批，首处失败即停止且不回滚。
 
 ## 5. 视图与宿主嵌入
 

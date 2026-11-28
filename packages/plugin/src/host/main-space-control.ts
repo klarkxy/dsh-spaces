@@ -25,11 +25,6 @@ import {
   parseControlPlanInput,
   parseControlReadInput,
   type ControlImportPreviewInput,
-  parseControlUiActInput,
-  parseControlUiCloseInput,
-  parseControlUiEvalInput,
-  parseControlUiOpenInput,
-  parseControlUiSnapshotInput,
   type ControlContext,
   type ControlErrorCode,
   type ControlExecuteInput,
@@ -43,16 +38,6 @@ import {
   type ControlReadResult,
   type ControlImportPreviewResult,
   type ControlTemplatesResult,
-  type ControlUiActInput,
-  type ControlUiActResult,
-  type ControlUiCloseInput,
-  type ControlUiCloseResult,
-  type ControlUiEvalInput,
-  type ControlUiEvalResult,
-  type ControlUiOpenInput,
-  type ControlUiOpenResult,
-  type ControlUiSnapshotInput,
-  type ControlUiSnapshotResult,
 } from "../../../../src/shared/control";
 import { publicReason } from "../../../../src/adapters/node/runtime/start-failure";
 import type { MainSpaceCreatorService } from "./main-space-creator";
@@ -76,11 +61,6 @@ export interface SpacesMainChannel {
   execute(input: ControlExecuteInput, signal?: AbortSignal): Promise<ControlJobResult>;
   plannedPlan(planId: string): ControlPlanResult | undefined;
   job(jobId: string, signal?: AbortSignal): Promise<ControlJobResult>;
-  uiOpen(input: ControlUiOpenInput, signal?: AbortSignal): Promise<ControlUiOpenResult>;
-  uiSnapshot(input: ControlUiSnapshotInput, signal?: AbortSignal): Promise<ControlUiSnapshotResult>;
-  uiAct(input: ControlUiActInput, signal?: AbortSignal): Promise<ControlUiActResult>;
-  uiEval(input: ControlUiEvalInput, signal?: AbortSignal): Promise<ControlUiEvalResult>;
-  uiClose(input: ControlUiCloseInput, signal?: AbortSignal): Promise<ControlUiCloseResult>;
 }
 
 declare module "@deepseek-ai/cordis" {
@@ -280,79 +260,6 @@ export class MainSpaceControlService extends Service implements SpacesMainChanne
     const value = expectObject(await this.post("execute", parsed, signal));
     if (typeof value.id !== "string") throw error("CONTROL_RESULT_INVALID");
     return value as unknown as ControlJobResult;
-  }
-
-  /**
-   * ui.open: mint a UI session on one running ordinary space. The result
-   * carries no URL, port, cookie or launch token — `path` is the relative
-   * page path only.
-   */
-  async uiOpen(input: ControlUiOpenInput, signal?: AbortSignal): Promise<ControlUiOpenResult> {
-    const parsed = parseControlUiOpenInput(input);
-    const value = expectObject(await this.post("ui.open", parsed, signal));
-    const viewport = value.viewport;
-    if (
-      typeof value.uiSessionId !== "string" ||
-      value.spaceId !== parsed.spaceId ||
-      !Number.isSafeInteger(value.generation) || (value.generation as number) < 1 ||
-      !viewport || typeof viewport !== "object" ||
-      !Number.isFinite((viewport as { width?: unknown }).width) ||
-      !Number.isFinite((viewport as { height?: unknown }).height) ||
-      typeof value.path !== "string" || !value.path.startsWith("/")
-    ) {
-      throw error("CONTROL_RESULT_INVALID");
-    }
-    return value as unknown as ControlUiOpenResult;
-  }
-
-  /**
-   * ui.snapshot: page snapshot. The screenshot arrives as raw base64 and is
-   * passed through untouched — the tool layer persists it as an attachment.
-   */
-  async uiSnapshot(input: ControlUiSnapshotInput, signal?: AbortSignal): Promise<ControlUiSnapshotResult> {
-    const parsed = parseControlUiSnapshotInput(input);
-    const value = expectObject(await this.post("ui.snapshot", parsed, signal));
-    if (
-      value.uiSessionId !== parsed.uiSessionId ||
-      typeof value.spaceId !== "string" ||
-      typeof value.title !== "string" ||
-      typeof value.path !== "string" ||
-      !(value.aria === undefined || typeof value.aria === "string") ||
-      !(value.text === undefined || typeof value.text === "string") ||
-      !(value.html === undefined || typeof value.html === "string") ||
-      !(value.screenshot === undefined || typeof value.screenshot === "string") ||
-      !(value.screenshotBytes === undefined ||
-        (typeof value.screenshotBytes === "number" && Number.isSafeInteger(value.screenshotBytes))) ||
-      typeof value.truncated !== "boolean"
-    ) {
-      throw error("CONTROL_RESULT_INVALID");
-    }
-    return value as unknown as ControlUiSnapshotResult;
-  }
-
-  async uiAct(input: ControlUiActInput, signal?: AbortSignal): Promise<ControlUiActResult> {
-    const parsed = parseControlUiActInput(input);
-    const value = expectObject(await this.post("ui.act", parsed, signal));
-    if (value.done !== true || typeof value.path !== "string") {
-      throw error("CONTROL_RESULT_INVALID");
-    }
-    return value as unknown as ControlUiActResult;
-  }
-
-  async uiEval(input: ControlUiEvalInput, signal?: AbortSignal): Promise<ControlUiEvalResult> {
-    const parsed = parseControlUiEvalInput(input);
-    const value = expectObject(await this.post("ui.eval", parsed, signal));
-    if (!("value" in value) || typeof value.truncated !== "boolean") {
-      throw error("CONTROL_RESULT_INVALID");
-    }
-    return value as unknown as ControlUiEvalResult;
-  }
-
-  async uiClose(input: ControlUiCloseInput, signal?: AbortSignal): Promise<ControlUiCloseResult> {
-    const parsed = parseControlUiCloseInput(input);
-    const value = expectObject(await this.post("ui.close", parsed, signal));
-    if (value.closed !== true) throw error("CONTROL_RESULT_INVALID");
-    return { closed: true };
   }
 
   /** The issued control scope from the shared registration; never stored. */
