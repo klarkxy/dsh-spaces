@@ -15,13 +15,8 @@ import { NATIVE_SELECTION_DEADLINE_MS, NativeHostController } from "../../packag
 import { apply as applyClient } from "../../packages/plugin/src/client/index.tsx";
 import { WorkbenchRemoteError } from "../../packages/plugin/src/client/workbench-remote.ts";
 import { nativeTexts } from "../../packages/plugin/src/client/ui/native-texts.ts";
-import { NativeBrowserHost } from "../../packages/plugin/src/client/native-browser-host.ts";
 import type { ClientFailureReport, DesktopLaunchState } from "../../packages/plugin/src/types.ts";
-import { BROWSER_RELAY, BROWSER_RESULT, nativeBrowserFragment, parseNativeBrowserFragment, browserProtocolScript,
-  type BrowserRelay } from "../../src/shared/browser-guest.ts";
 import { parseNavDiag } from "../../src/shared/nav-diag.ts";
-
-const browserIdentity = { spaceId: "browser", generation: 1, serviceEpoch: "a".repeat(64), origin: "http://127.0.0.1:3335", channel: "child-channel" };
 
 /** Ready host record for one fixture. Epoch and manager come from that fixture, not a hidden fallback. */
 function readyLaunchRecord(serviceEpoch: string, managerId: string | null): DesktopLaunchState {
@@ -33,110 +28,6 @@ function readyLaunchApi(serviceEpoch: string, managerId: string | null, calls?: 
     desktopLaunchState: async () => readyLaunchRecord(serviceEpoch, managerId),
   };
 }
-const browserPresent = (tabId = "tab-a"): Extract<BrowserRelay, { kind: "present" }> => ({ source: BROWSER_RELAY,
-  requestId: "request-" + tabId, kind: "present", identity: browserIdentity, tabId, url: "https://example.com/",
-  viewport: { x: 10, y: 80, width: 700, height: 500 } });
-
-test("native Browser fragments reject extra commands, credentials, noncanonical data and oversized payloads", () => {
-  const request = browserPresent();
-  assert.deepEqual(parseNativeBrowserFragment(nativeBrowserFragment("browser", request)!, "browser"), request);
-  for (const value of [{ ...request, execute: "private" }, { ...request, url: "file:///private" },
-    { ...request, url: "https://user:secret@example.com/" }, { ...request, viewport: { ...request.viewport, width: Infinity } },
-    { ...request, identity: { ...browserIdentity, serviceEpoch: "different" } }]) assert.equal(nativeBrowserFragment("browser", value), null);
-  for (const hash of ["#browser/%", "#browser/" + "x".repeat(131073), "#browser/" + encodeURIComponent(JSON.stringify(request, null, 1)),
-    "#browser/" + encodeURIComponent(JSON.stringify(request).replace('"kind":"present"', '"kind":"hide","kind":"present"'))]) {
-    assert.equal(parseNativeBrowserFragment(hash, "browser"), null);
-  }
-  const context = { URL, TextEncoder, result: null };
-  new Script(browserProtocolScript() + '\nresult = parseNativeBrowserFragment(' + JSON.stringify(nativeBrowserFragment("browser", request)) + ', "browser");').runInNewContext(context);
-  assert.deepEqual(JSON.parse(JSON.stringify(context.result)), request);
-});
-
-test("official Browser leases retain live tab navigation, clip bounds, expire and never reacquire a failed tab", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  class Guest extends EventTarget {
-    style = {}; hidden = true; url = "about:blank"; title = ""; attributes = new Map<string, string>(); removed = false;
-    setAttribute(k: string, v: string) { this.attributes.set(k, v); }
-    loadURL(url: string) { this.url = url; this.title = "loaded"; return Promise.resolve(); }
-    getURL() { return this.url; } getTitle() { return this.title; } remove() { this.removed = true; }
-  }
-  const elements: Guest[] = [], acquired: string[] = [], released: string[] = [];
-  Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => new Guest() } });
-  t.after(() => Reflect.deleteProperty(globalThis, "document"));
-  const bridge = { acquire: async (workspace: string) => { acquired.push(workspace); return { lease: "lease-" + acquired.length, partition: "partition-" + workspace }; },
-    release: async (id: string) => { released.push(id); } };
-  const host = new NativeBrowserHost(bridge, { hidden: false, getBoundingClientRect: () => ({ width: 800, height: 600 }),
-    append: (el: Guest) => { elements.push(el); queueMicrotask(() => el.dispatchEvent(new Event("dom-ready"))); } } as unknown as HTMLElement);
-  t.after(() => host.stop());
-  assert.equal((await host.present(browserPresent())).ok, true);
-  elements[0]!.url = "https://example.com/linked";
-  elements[0]!.title = "live page";
-  assert.equal((await host.present(browserPresent("tab-b"))).ok, true);
-  const back = await host.present(browserPresent());
-  assert(back.ok); assert.equal(back.observations[0]!.url, "https://example.com/linked");
-  assert.equal(acquired.length, 2); assert.equal(acquired[0], acquired[1]);
-  assert.equal(elements[1]!.hidden, true); assert.equal(elements[0]!.hidden, false);
-  assert.deepEqual(elements[0]!.style, { left: "10px", top: "80px", width: "700px", height: "500px" });
-  elements[0]!.dispatchEvent(new Event("render-process-gone"));
-  assert.equal((await host.present(browserPresent("tab-b"))).ok, true);
-  assert.equal(elements[1]!.hidden, false);
-  assert.equal((await host.present(browserPresent())).ok, false);
-  assert.equal(elements[1]!.hidden, true, "a failed selection cannot leave the previous tab visible");
-  host.hide(); assert.equal(elements[1]!.hidden, true);
-  t.mock.timers.tick(2501); await tick();
-  assert.equal(elements.every(el => el.removed), true); assert.equal(released.length, 2);
-  assert.equal((await host.present(browserPresent())).ok, false); assert.equal(acquired.length, 2);
-  assert.equal((await host.present(browserPresent("tab-c"))).ok, true);
-  assert.notEqual(acquired[2], acquired[0]);
-});
-
-test("native portal admits Browser requests only from its registered manager and correlates results", () => {
-  const listeners = new Map<string, (event?: unknown) => void>(), writes: string[] = [], replies: unknown[] = [];
-  const managerWindow = { postMessage: (data: unknown, origin: string) => replies.push({ data, origin }) };
-  const location = { origin: "http://127.0.0.1:3333", hash: "#selected/1/@settings", replace(hash: string) { writes.push(hash); this.hash = hash; } };
-  const script = renderPortalPage({ parentOrigin: location.origin, channel: "b".repeat(32) }, "http://127.0.0.1:3334", true)
-    .split("<script>")[1].split("</script>")[0];
-  new Script(script + `\nframe=managerFrame;managerReady=true;snapshot=${JSON.stringify({ serviceEpoch: browserIdentity.serviceEpoch, managerId: "hub",
-    spaces: [{ id: "browser", generation: 1, status: "running" }] })};`).runInNewContext({
-    location, URL, TextEncoder, TextDecoder, AbortController, AbortSignal,
-    managerFrame: { contentWindow: managerWindow, getBoundingClientRect: () => ({ width: 800, height: 600 }) },
-    fetch: () => new Promise(() => {}), setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
-    window: { addEventListener: (name: string, fn: (event?: unknown) => void) => listeners.set(name, fn) },
-  });
-  const receive = listeners.get("message")!, request = browserPresent();
-  for (const event of [
-    { source: {}, origin: "http://127.0.0.1:3334", data: request },
-    { source: managerWindow, origin: "http://foreign.example", data: request },
-    { source: managerWindow, origin: "http://127.0.0.1:3334", data: { ...request, identity: { ...browserIdentity, generation: 2 } } },
-    { source: managerWindow, origin: "http://127.0.0.1:3334", data: { ...request, viewport: { ...request.viewport, width: 900 } } },
-  ]) receive(event);
-  assert.deepEqual(writes, []);
-  receive({ source: managerWindow, origin: "http://127.0.0.1:3334", data: request });
-  assert.equal(writes.length, 1);
-  const latest = browserPresent("tab-b");
-  receive({ source: managerWindow, origin: "http://127.0.0.1:3334", data: latest });
-  assert.equal(writes.length, 2);
-  const result = { source: BROWSER_RESULT, requestId: "wrong-request", ok: true, mode: "native", tabId: "tab-a", observations: [] };
-  location.hash = nativeBrowserFragment("browser-result", result)!; listeners.get("hashchange")!();
-  assert.equal(replies.length, 0);
-  result.requestId = request.requestId;
-  location.hash = nativeBrowserFragment("browser-result", result)!; listeners.get("hashchange")!();
-  assert.equal(replies.length, 0);
-  result.requestId = latest.requestId;
-  location.hash = nativeBrowserFragment("browser-result", result)!; listeners.get("hashchange")!();
-  assert.deepEqual(JSON.parse(JSON.stringify(replies)), [{ data: result, origin: "http://127.0.0.1:3334" }]);
-  listeners.get("hashchange")!(); assert.equal(replies.length, 1);
-});
-
-test("pending Browser acquisition is released when its presenter is disposed", async () => {
-  let acquired!: (value: { lease: string; partition: string }) => void;
-  const released: string[] = [];
-  const host = new NativeBrowserHost({ acquire: () => new Promise(resolve => { acquired = resolve; }),
-    release: async lease => { released.push(lease); } }, {} as HTMLElement);
-  const pending = host.present(browserPresent());
-  host.stop(); acquired({ lease: "late-browser", partition: "isolated" });
-  assert.equal((await pending).ok, false); assert.deepEqual(released, ["late-browser"]);
-});
 
 test("native navigation has closed variants, separate system IDs and bounded request IDs", () => {
   assert.deepEqual(parseNativeSpaceHash("#select/7/@settings"), { kind: "select", requestId: 7, target: "@settings" });

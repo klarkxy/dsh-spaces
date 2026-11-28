@@ -35,6 +35,8 @@ export function parsePlanRequest(input: unknown): WorkbenchPlanRequest {
       return { kind, spaceId: parseSpaceName(body.spaceId) };
     case "controller.release":
     case "controller.shutdown":
+    case "snapshot.create":
+    case "snapshot.delete":
     case "snapshot.restore":
     case "config.restore":
     case "runtime.upgrade":
@@ -72,12 +74,6 @@ export function parsePlanRequest(input: unknown): WorkbenchPlanRequest {
     case "plugin.cleanup-manager":
       expectKeys(body, ["kind", "spaceId"]);
       return { kind, spaceId: parseSpaceName(body.spaceId) };
-    case "snapshot.create":
-      expectKeys(body, ["kind"]);
-      return { kind };
-    case "snapshot.delete":
-      expectKeys(body, ["kind", "snapshotId"]);
-      return { kind, snapshotId: parseId(body.snapshotId) };
     case "space.runtime.set":
       expectKeys(body, ["kind", "spaceId", "version"]);
       return { kind, spaceId: parseId(body.spaceId), version: parseId(body.version) };

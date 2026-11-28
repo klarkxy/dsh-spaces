@@ -5,7 +5,7 @@ import { SPACES_MIN_DSH_VERSION } from "../../../../shared/runtime";
 import type { WorkbenchPlanRequest } from "../../../../shared/workbench";
 import { unmetProfileDshRequirements, unmetInstalledThirdPartyDshPeers } from "../../payload/component-cli";
 import type { WorkbenchJobContext, WorkbenchJobResult } from "../workbench-jobs";
-import { MaintenanceSnapshots } from "./snapshots";
+import { MaintenancePluginBatch } from "./plugin-batch";
 import { WorkbenchMaintenanceError } from "./errors";
 import type { ResolvedCommand, StoredPlan } from "./types";
 import { requireExactVersion } from "./validation";
@@ -14,7 +14,7 @@ import { requireExactVersion } from "./validation";
  * Runtime and toolchain switching: pin a space to a DSH version or remove an
  * installed runtime that no space depends on.
  */
-export class MaintenanceRuntime extends MaintenanceSnapshots {
+export class MaintenanceRuntime extends MaintenancePluginBatch {
   protected async planSpaceRuntimeSet(
     id: string,
     createdAt: string,
@@ -22,7 +22,7 @@ export class MaintenanceRuntime extends MaintenanceSnapshots {
     request: Extract<WorkbenchPlanRequest, { kind: "space.runtime.set" }>,
   ): Promise<StoredPlan> {
     const spaceId = this.targetSpace(request.spaceId, false);
-    if (profileBase(this.ports.home, spaceId) === 'browser') throw new WorkbenchMaintenanceError('workbench/invalid-input', 'Browser framework versions are fixed by the Browser base release.');
+    if (profileBase(this.ports.home, spaceId) === 'browser') throw new WorkbenchMaintenanceError('workbench/unsupported', 'Browser spaces are no longer supported by this Spaces version. The space and its data were left unchanged.');
     const version = requireExactVersion(request.version);
     if (semverLt(version, SPACES_MIN_DSH_VERSION)) {
       throw new WorkbenchMaintenanceError(

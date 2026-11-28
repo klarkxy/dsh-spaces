@@ -47,7 +47,7 @@ function writeRel(root: string, rel: string, content: string): void {
 
 function writeCheckout(root: string): string {
   writeRel(root, "package.json", `${JSON.stringify({ name: "dsh-spaces", private: true })}\n`);
-  for (const dir of ["plugin", "view-bridge", "browser"] as const) {
+  for (const dir of ["plugin", "view-bridge"] as const) {
     const dependencies: Record<string, string> = {};
     if (dir === "plugin" || dir === "view-bridge") dependencies[DEV_INDEX] = DEV_INDEX_VERSION;
     writeRel(root, `packages/${dir}/package.json`, `${JSON.stringify({
@@ -295,27 +295,6 @@ test("a checkout without the declared dev-index copy fails instead of fetching",
     /require @klarkxy\/dsh-dev-index@0\.2\.8 but the checkout provides none/i,
   );
   assert.deepEqual(added, [], "nothing was fetched from a registry");
-});
-
-test("browser-base profiles never gain a dev-index dependency", async () => {
-  const home = tempDir("dsh-devidx-browser-home-");
-  const checkout = writeCheckout(tempDir("dsh-devidx-browser-co-"));
-  writeCheckoutDevIndex(checkout);
-  const added: AddedSpec[] = [];
-  const hooks = installHooks(added);
-  writeProfile(home, "space-browser", { "@dsh-spaces/browser": "link:x", "@dsh-spaces/view-bridge": `link:${devComponentDir(checkout, "view-bridge")}` }, "browser");
-  const dest = join(home, "profiles", "space-browser", "node_modules", "@dsh-spaces", "view-bridge");
-  mkdirSync(dirname(dest), { recursive: true });
-  createDirectoryLink(devComponentDir(checkout, "view-bridge"), dest);
-  const toolchain = new SupervisorToolchain(toolchainHost(home, {
-    devCheckoutRoot: checkout,
-    pluginLink: hooks.pluginLink,
-    pluginAdd: hooks.pluginAdd,
-  }));
-
-  await toolchain.ensureBundledDependencies("space-browser");
-  assert.deepEqual(added, []);
-  assert.equal(readManifest(home, "space-browser").dependencies?.[DEV_INDEX], undefined);
 });
 
 test("a corrupt linked component manifest fails the ensure itself, before any write", async () => {

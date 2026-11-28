@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from "../../../shared/node/filesystem";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readdirSync, readFileSync, unlinkSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { readFileSync, unlinkSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   compareScannedProfiles,
   defaultSpaceMeta,
@@ -9,7 +9,6 @@ import {
   packageHasWebApp,
 } from "../../../core/domain/registry";
 import { atomicWrite } from "../atomic";
-import { assertBrowserDumpIsolated } from '../../../core/domain/isolation';
 import {
   PatchForbiddenError,
   PatchVerifyError,
@@ -20,7 +19,6 @@ import {
 } from "../profile/patch-writer";
 import { ProfileRegistry } from "../profile/profile-registry";
 import { readSpaceModelConfig } from "../llm/main-model-sync";
-import { SNAPSHOT_ID_RE } from "../../../shared/snapshots";
 import type {
   CreateSpaceInput,
   SpaceDetail,
@@ -65,7 +63,6 @@ import {
   projectedInside,
   publicPluginName,
   publicPluginVersion,
-  readSnapshotManifest,
   safeDisplayName,
   sameContainedPath,
   samePath,
@@ -134,7 +131,6 @@ export interface NodeSpacesServiceOptions {
   execPath?: string;
   baseUrl?: string;
   loader?: SpacesLoaderView;
-  snapshotRoot?: string;
   lock?: HomeLockPort;
   runCli?: BoundCliRunner;
   cliTimeoutMs?: number;
@@ -192,7 +188,6 @@ export class NodeSpacesService implements SpacesApi {
       space,
       models: readSpaceModelConfig(this.options.home, name),
       plugins: this.readPlugins(name),
-      snapshots: this.readSnapshots(name).items,
       diagnostics: this.detailDiagnostics(name, capabilities),
     };
   }
@@ -229,7 +224,7 @@ export class NodeSpacesService implements SpacesApi {
         const created = await runCli([
           "--profile",
           spaceId,
-          ...(recipe?.base === 'browser' ? [] : ["--from-default-profile", "web"]),
+          "--from-default-profile", "web",
           "--dump-config",
         ]);
         if (created.code !== 0) throw new SpacesPublicError("spaces/unavailable");
@@ -241,7 +236,7 @@ export class NodeSpacesService implements SpacesApi {
           startedAt: new Date().toISOString(),
         });
         try {
-          if (recipe?.base !== 'browser') new PatchWriter(this.homeRoot()).ensureWorkbenchPatch(spaceId);
+          new PatchWriter(this.homeRoot()).ensureWorkbenchPatch(spaceId);
         } catch (error) {
           if (error instanceof PatchForbiddenError) throw new SpacesPublicError("spaces/host-denied");
           throw new SpacesPublicError("spaces/unavailable");
@@ -253,7 +248,7 @@ export class NodeSpacesService implements SpacesApi {
           phase: "verify-cli",
           startedAt: new Date().toISOString(),
         });
-        const isolation = await this.checkIsolation(spaceId, runCli, recipe?.base === 'browser');
+        const isolation = await this.checkIsolation(spaceId, runCli);
         if (isolation !== "valid") throw new SpacesPublicError("spaces/unavailable");
         this.writeJournal({
           version: 1,
@@ -439,35 +434,6 @@ export class NodeSpacesService implements SpacesApi {
     }
   }
 
-  private readSnapshots(spaceId: string): {
-    items: Array<{ id: string; createdAt: string; runtimeVersion: string | null }>;
-    diagnostic: (typeof DIAGNOSTIC)[keyof typeof DIAGNOSTIC] | null;
-  } {
-    const configured = this.options.snapshotRoot;
-    if (typeof configured !== "string" || !configured.trim()) {
-      return { items: [], diagnostic: DIAGNOSTIC.snapshotsUnavailable };
-    }
-    const root = this.snapshotRoot(configured);
-    if (!root) return { items: [], diagnostic: DIAGNOSTIC.snapshotsUnreadable };
-    const home = this.homeRootOrNull();
-    if (!home) return { items: [], diagnostic: DIAGNOSTIC.snapshotsUnreadable };
-    try {
-      const items: Array<{ id: string; createdAt: string; runtimeVersion: string | null }> = [];
-      for (const entry of readdirSync(root, { withFileTypes: true })) {
-        if (!SNAPSHOT_ID_RE.test(entry.name)) continue;
-        const dir = this.containedExistingDir(join(root, entry.name), root);
-        if (!dir) continue;
-        const manifestPath = this.containedExistingFile(join(dir, "manifest.json"), root);
-        if (!manifestPath) continue;
-        const meta = readSnapshotManifest(readFileSync(manifestPath, "utf8"), entry.name, home, spaceId);
-        if (meta) items.push(meta);
-      }
-      return { items, diagnostic: null };
-    } catch {
-      return { items: [], diagnostic: DIAGNOSTIC.snapshotsUnreadable };
-    }
-  }
-
   private detailDiagnostics(name: string, capabilities: SpacesCapabilities): SpaceDetail["diagnostics"] {
     const rows: SpaceDetail["diagnostics"] = [];
     const push = (level: "info" | "warning" | "error", item: { code: string; message: string }) => {
@@ -477,18 +443,15 @@ export class NodeSpacesService implements SpacesApi {
       const hit = Object.values(DIAGNOSTIC).find((item) => item.message === reason);
       if (hit) push(hit.code === "RECOVERY_NEEDED" || hit.code === "LOCK_RESIDUE" || hit.code === "REGISTRY_CORRUPT" ? "error" : "warning", hit);
     }
-    const snapshots = this.readSnapshots(name);
-    if (snapshots.diagnostic) push("info", snapshots.diagnostic);
     return rows;
   }
 
-  private async checkIsolation(name: string, runCli: BoundCliRunner = args => this.runCli(args), browser = false): Promise<IsolationOutcome> {
+  private async checkIsolation(name: string, runCli: BoundCliRunner = args => this.runCli(args)): Promise<IsolationOutcome> {
     try {
       const dump = await runCli(["--profile", name, "--dump-config"]);
       if (dump.code !== 0) return "invalid";
       try {
-        if (browser) assertBrowserDumpIsolated(dump.stdout, name);
-        else assertDumpPatched(dump.stdout, name);
+        assertDumpPatched(dump.stdout, name);
         return "valid";
       } catch (error) {
         if (error instanceof PatchVerifyError) return "invalid";
@@ -813,16 +776,5 @@ export class NodeSpacesService implements SpacesApi {
     }
   }
 
-  private snapshotRoot(configured: string): string | null {
-    if (!isAbsolute(configured)) return null;
-    try {
-      const resolved = resolve(configured);
-      const st = lstatSync(resolved);
-      if (st.isSymbolicLink() || !st.isDirectory()) return null;
-      return realpathSync(resolved);
-    } catch {
-      return null;
-    }
-  }
 }
 

@@ -4,7 +4,6 @@ import { join, resolve } from "node:path";
 import { isGitSpec, isInstallableEntry, isSafeSpec, pluginAliases, pluginDisplayName } from "../../../../shared/plugin";
 import { isExactRuntimeVersion } from "../../../../shared/runtime";
 import { PROFILE_NAME_RE, type PackageSource, type PluginCatalogEntry, type PluginLibraryEntry } from "../../../../shared/types";
-import type { SnapshotMeta } from "../../../../shared/snapshots";
 import type { WorkbenchPlan, WorkbenchPlugin } from "../../../../shared/workbench";
 import { atomicWrite } from "../../atomic";
 import { assertNotRealHome } from "../../home/home-guard";
@@ -54,7 +53,6 @@ import {
 import {
   listProfilePluginsSafe,
   publicPlugin,
-  snapshotFingerprint,
   spacesUsing,
   versionFromSpec,
 } from "./projections";
@@ -179,14 +177,6 @@ export class MaintenanceCore {
     }
   }
 
-  protected requireSnapshot(id: string): SnapshotMeta {
-    try {
-      return this.ports.snapshots.preview(id);
-    } catch (error) {
-      throw this.fail(error, "snapshots.preview", "workbench/not-found");
-    }
-  }
-
   protected storeable(
     id: string,
     createdAt: string,
@@ -220,7 +210,6 @@ export class MaintenanceCore {
       managerId: this.ports.managerId(),
       spaces,
       runtime: this.currentVersionLabel(),
-      snapshot: "snapshotId" in command ? snapshotFingerprint(this.requireSnapshot(command.snapshotId)) : null,
     };
     return createHash("sha256").update(JSON.stringify(sortKeys(payload))).digest("hex");
   }

@@ -29,8 +29,6 @@ import { isHubPluginArchive, readPluginLibrary } from "../../src/adapters/node/p
 import { listProfilePlugins } from "../../src/adapters/node/products/plugin-ops.ts";
 import { ProfileRegistry } from "../../src/adapters/node/profile/profile-registry.ts";
 import type { DiagnosticsService } from "../../src/adapters/node/diagnostics/diagnostics.ts";
-import type { SnapshotExecutor } from "../../src/adapters/node/snapshots/snapshot-executor.ts";
-import type { SnapshotRuntime } from "../../src/shared/snapshots.ts";
 import type { ProfileStatus } from "../../src/shared/types.ts";
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), "../fixtures", "sample-plugins");
@@ -197,22 +195,11 @@ function harness(packed: Record<string, { tarball: Buffer; version: string }>) {
     stopped: [] as string[],
     started: [] as string[],
   };
-  const runtime: SnapshotRuntime = { version: "0.1.5-rc.1", root: home, binRelative: "bin.js" };
+  const runtime = { version: "0.1.5-rc.1", root: home, binRelative: "bin.js" };
   const ports: WorkbenchMaintenancePorts = {
     home,
     registry: new ProfileRegistry(home),
     lock: { run: async (_label, action) => action() } as HomeOperationLock,
-    snapshots: {
-      list: () => [],
-      preview: () => {
-        throw new Error("unused");
-      },
-      pendingRestore: () => undefined,
-      create: async () => {
-        throw new Error("unused");
-      },
-      delete: async () => undefined,
-    } as unknown as SnapshotExecutor,
     runtimes: {
       inventory: () => ({ installed: [] }),
       catalog: async () => ({ versions: [], distTags: {} }),

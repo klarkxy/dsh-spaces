@@ -1,6 +1,6 @@
 import { lstatSync } from "../../../shared/node/filesystem";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { HOME_CONTROL_DIR_NAME } from "./home-lease";
 import { readRuntimeRef } from "../runtime/runtime-descriptor";
 import { atomicWrite } from "../atomic";
@@ -16,7 +16,6 @@ export interface VerifiedHomeToolchain {
   nodeExe: string;
   dshVersion: string;
   runtimeRoot?: string;
-  snapshotRoot?: string;
   toolchainRoot?: string;
 }
 
@@ -36,7 +35,6 @@ export interface StaleHomeToolchain {
   kind: "stale";
   reason: string;
   runtimeRoot?: string;
-  snapshotRoot?: string;
   toolchainRoot?: string;
 }
 
@@ -123,17 +121,9 @@ export function archivePluginMutationEvidence(
 }
 
 /** Any interrupted Home maintenance evidence blocks a new writer, even when unreadable. */
-export function hasUnfinishedMaintenance(home: string, snapshotRoot?: string): boolean {
+export function hasUnfinishedMaintenance(home: string): boolean {
   const toolchain = inspectHomeToolchain(home);
   if (toolchain.kind === "invalid") return true;
-  const root = (toolchain.kind === "verified" || toolchain.kind === "stale" ? toolchain.snapshotRoot : undefined) ??
-    snapshotRoot ?? join(resolve(home, ".."), `${basename(home)}-snapshots`);
-  try {
-    const stat = lstatSync(root);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
-  }
   if (inspectPluginMutationEvidence(home).kind === "unreadable") return true;
   return [
     join(home, HOME_MUTATION_JOURNAL),
@@ -184,7 +174,6 @@ export function inspectHomeToolchain(home: string): HomeToolchainInspect {
   }
   const roots = {
     runtimeRoot: row.runtimeRoot as string | undefined,
-    snapshotRoot: row.snapshotRoot as string | undefined,
     toolchainRoot: row.toolchainRoot as string | undefined,
   };
   // The record is complete. A binary or Node executable that no longer matches

@@ -34,7 +34,7 @@ function fixture(drifted = true, retired = false) {
   const calls: string[] = [];
   const removes: string[] = [];
   const input = {home, profileId:"writing",payloadRoot,
-    install: async(component: "view-bridge"|"browser") => {calls.push(component); cpSync(join(payloadRoot,component),installed(component),{recursive:true});},
+    install: async(component: "view-bridge") => {calls.push(component); cpSync(join(payloadRoot,component),installed(component),{recursive:true});},
     remove: async(name: string) => {
       removes.push(name);
       const current = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -116,29 +116,6 @@ test("same SDK version with drifted view-bridge bytes is reinstalled from the se
   assert.deepEqual(f.calls,["view-bridge"]);
   assert.equal(readFileSync(join(f.installed("view-bridge"),"lib/index.js"),"utf8"),"target");
   assert.equal(existsSync(f.marker),false);
-});
-test("an installed browser whose bytes drift is reinstalled from the selected payload",async()=>{
-  const f=fixture(false);
-  const target=join(f.input.payloadRoot,"browser");mkdirSync(join(target,"lib"),{recursive:true});
-  writeFileSync(join(target,"package.json"),JSON.stringify({name:"@dsh-spaces/browser",version:"0.4.0"}));
-  writeFileSync(join(target,"lib/index.js"),"target");writeFileSync(join(target,"cordis.patch.yml"),"browser: dummy\n");
-  cpSync(target,f.installed("browser"),{recursive:true});
-  writeFileSync(join(f.installed("browser"),"lib/index.js"),"changed");
-  await alignProfileComponents(f.input);
-  assert.deepEqual(f.calls,["browser"]);
-  assert.equal(readFileSync(join(f.installed("browser"),"lib/index.js"),"utf8"),"target");
-  assert.equal(existsSync(f.marker),false);
-});
-test("a foreign package at the browser path is still rejected instead of replaced",async()=>{
-  const f=fixture(false);
-  const target=join(f.input.payloadRoot,"browser");mkdirSync(join(target,"lib"),{recursive:true});
-  writeFileSync(join(target,"package.json"),JSON.stringify({name:"@dsh-spaces/browser",version:"0.4.0"}));
-  writeFileSync(join(target,"lib/index.js"),"target");writeFileSync(join(target,"cordis.patch.yml"),"browser: dummy\n");
-  const dir=f.installed("browser");cpSync(target,dir,{recursive:true});
-  writeFileSync(join(dir,"package.json"),JSON.stringify({name:"squatter",version:"0.4.0"}));
-  writeFileSync(join(dir,"lib/index.js"),"changed");
-  await assert.rejects(alignProfileComponents(f.input),/does not match/);
-  assert.equal(f.calls.length,0);assert.equal(existsSync(f.marker),false);
 });
 test("installation readback must match selected bytes",async()=>{
   const f=fixture(); f.input.install=async()=>{};

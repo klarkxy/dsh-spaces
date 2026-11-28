@@ -3,7 +3,7 @@
  *
  * The text is contributed through the official `systemPrompt.section` seam and
  * only rendered when the assembled agent is on the `cordis` (Creator) preset,
- * matching the template shipped by dsh-blueprint and dsh-dev-index.
+ * matching the current development-index template.
  */
 import type { Context } from "@deepseek-ai/cordis";
 

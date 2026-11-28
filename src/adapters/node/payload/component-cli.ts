@@ -240,7 +240,7 @@ export function payloadBridgeFiles(payloadRoot: string, bridge: string): string[
  * version, and source digest stay the same.
  */
 const CANONICAL_ALIGNMENT_ARCHIVE_ID =
-  /^dsh-spaces-(plugin|view-bridge|browser)-[a-f0-9]{20}$/;
+  /^dsh-spaces-(plugin|view-bridge)-[a-f0-9]{20}$/;
 
 const ALIGNMENT_PACKAGE_NAMES = SPACES_COMPONENT_PACKAGES;
 

@@ -71,7 +71,6 @@ export abstract class StatePart extends WorkbenchCore {
       viewError: this.views.viewError,
     });
     if (selectedWasRemoved) this.writePersist();
-    if (epochChanged) this.blueprint.onServiceEpoch(state.serviceEpoch);
     const priming = !this.primedProductJobs;
     if (priming) {
       this.primedProductJobs = true;

@@ -95,7 +95,6 @@ export abstract class OverlayPart extends NavigationPart {
         overlay: { type: "settings" },
       });
       void this.loadLogs();
-      if (this.ui.snapshotsStatus === "idle") void this.loadSnapshots();
       if (this.ui.runtimesStatus === "idle") void this.loadRuntimes();
       return;
     }
@@ -120,7 +119,7 @@ export abstract class OverlayPart extends NavigationPart {
       }
     }
     const canonical: HomeTab =
-      homeTab === "snapshots" || homeTab === "runtime" ? "overview" : homeTab;
+      homeTab === "runtime" ? "overview" : homeTab;
     this.patch({
       homeTab: canonical,
       settingsTab: homeTab,
@@ -135,7 +134,6 @@ export abstract class OverlayPart extends NavigationPart {
     if (canonical === "templates" && this.ui.templatesStatus === "idle") void this.loadTemplates();
     if (canonical === "overview") {
       void this.loadLogs();
-      if (this.ui.snapshotsStatus === "idle") void this.loadSnapshots();
       if (this.ui.runtimesStatus === "idle") void this.loadRuntimes();
     }
   };

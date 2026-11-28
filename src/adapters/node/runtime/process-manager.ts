@@ -6,7 +6,7 @@ import { formatWorkbenchFailure } from "../../../shared/workbench";
 import type { ProfileStatus } from "../../../shared/types";
 import { ensureDshCli, runDsh, spawnNode } from "./dsh-cli";
 import { PatchWriter, PatchVerifyError } from "../profile/patch-writer";
-import { dshSessionCookie, dshSessionList, dshBrowserReady, waitForDshEndpoint } from "./dsh-endpoint";
+import { dshSessionCookie, dshSessionList, waitForDshEndpoint } from "./dsh-endpoint";
 import { StartFailureError } from "./start-failure";
 import type { DiagnosticLogger } from "../diagnostics/rotating-log";
 import { currentOperationDetails } from "../diagnostics/operation-log";
@@ -27,7 +27,6 @@ export interface ProcessRuntime {
   prepareHome: (home: string) => Promise<void>;
   fetch: typeof fetch;
   extraEnv?: (name: string) => NodeJS.ProcessEnv;
-  base?: (name: string) => 'web' | 'browser';
   kill: (pid: number, kind: KillKind) => Promise<void>;
   readyTimeoutMs: number;
   fetchTimeoutMs: number;
@@ -486,9 +485,7 @@ export class ProcessManager {
       const cookie = await dshSessionCookie(instance.url, this.runtime.fetch, fetchSignal(abort.signal, Math.max(1, this.runtime.readyTimeoutMs - (Date.now() - readyAt))));
       this.diagnosticLog?.debug("space.auth-ready", "Space session exchange completed.", { space: name, durationMs: Date.now() - readyAt });
       stage = "api";
-      if (this.runtime.base?.(name) === 'browser') {
-        await dshBrowserReady(port, this.runtime.fetch, fetchSignal(abort.signal, this.runtime.fetchTimeoutMs), cookie);
-      } else await this.waitForApi(port, abort.signal, Math.max(1, this.runtime.readyTimeoutMs - (Date.now() - readyAt)), cookie);
+      await this.waitForApi(port, abort.signal, Math.max(1, this.runtime.readyTimeoutMs - (Date.now() - readyAt)), cookie);
       ensureGen();
 
       const current = this.instances.get(name);

@@ -11,7 +11,7 @@
 
 ### 非目标与硬性边界
 
-- **主空间限定**：`spaces-hub` 管理空间与普通子空间永远不注册 Creator 或 space-control 工具；`spaces-hub` patch 与 Browser base 显式将该子入口设为 `disabled: true`。
+- **主空间限定**：`spaces-hub` 管理空间与普通子空间永远不注册 Creator 或 space-control 工具；`spaces-hub` patch 显式将该子入口设为 `disabled: true`。
 - **受保护目标**：`web`、`desktop`、`spaces-hub` 与未纳入 Spaces 注册表的目录一律拒绝控制面写操作（返回 `control/protected` 或 `control/not-found`）。
 - **单写者与不恢复**：所有空间与插件变更均经 Supervisor 串行作业队列与 epoch/revision CAS 执行；任何失败保留现场与证据，不自动重试、不回滚、不代为恢复。
 - **凭据不入上下文**：Creator scope、control scope 与子空间认证 cookie 仅保存在宿主或 Supervisor 进程内存中，绝不进入模型上下文、工具返回值、日志或磁盘记录。

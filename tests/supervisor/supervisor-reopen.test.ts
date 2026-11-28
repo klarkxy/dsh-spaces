@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { HomeLease, type HomeControlOwner } from "../../src/adapters/node/home/home-lease.ts";
 import { retirePreviousSupervisor } from "../../src/adapters/node/home/supervisor-launch.ts";
+import { inspectHomeToolchain } from "../../src/adapters/node/home/control-residue.ts";
 import { attachExistingSupervisor } from "../../packages/plugin/src/host/supervisor-attach.ts";
 import { WorkbenchJobStore } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
 import { SpaceMessageRouter } from "../../src/adapters/node/message-bus/router.ts";
@@ -334,4 +335,39 @@ test("shutdown persistence diagnostics distinguish failure before stopping from 
     else assert.match(lifecycle.reasons.join(" "), /Owned processes stopped/);
     handle.release();
   }
+});
+
+test("a legacy toolchain record with snapshotRoot is verified or stale, never invalid merely for that key", () => {
+  const home = tempHome();
+  const lease = new HomeLease(home);
+  mkdirSync(lease.controlDir, { recursive: true });
+  const cliRoot = join(home, "cli");
+  const bin = join(cliRoot, "lib", "bin.js");
+  mkdirSync(join(cliRoot, "lib"), { recursive: true });
+  writeFileSync(join(cliRoot, "package.json"), JSON.stringify({ name: "@deepseek-ai/dsh", version: "0.2.0-rc.2" }));
+  writeFileSync(bin, "export {};");
+  writeFileSync(join(lease.controlDir, "toolchain.json"), JSON.stringify({
+    version: 1,
+    bin,
+    nodeExe: process.execPath,
+    dshVersion: "0.2.0-rc.2",
+    snapshotRoot: join(home, "legacy-snapshots"),
+  }));
+  assert.equal(inspectHomeToolchain(home).kind, "verified");
+  writeFileSync(join(lease.controlDir, "toolchain.json"), JSON.stringify({
+    version: 1,
+    bin: join(home, "missing", "bin.js"),
+    nodeExe: process.execPath,
+    dshVersion: "0.2.0-rc.2",
+    snapshotRoot: join(home, "legacy-snapshots"),
+  }));
+  assert.equal(inspectHomeToolchain(home).kind, "stale");
+  writeFileSync(join(lease.controlDir, "toolchain.json"), JSON.stringify({
+    version: 1,
+    bin,
+    nodeExe: process.execPath,
+    dshVersion: "0.2.0-rc.2",
+    snapshotRoot: "relative-snapshots",
+  }));
+  assert.equal(inspectHomeToolchain(home).kind, "invalid");
 });

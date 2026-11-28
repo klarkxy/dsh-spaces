@@ -31,10 +31,6 @@ export class MaintenancePlans extends MaintenanceRuntime {
         return this.planPluginToggle(id, createdAt, expiresAt, request);
       case "plugin.cleanup-manager":
         return this.planCleanupManager(id, createdAt, expiresAt, request);
-      case "snapshot.create":
-        return this.planSnapshotCreate(id, createdAt, expiresAt);
-      case "snapshot.delete":
-        return this.planSnapshotDelete(id, createdAt, expiresAt, request.snapshotId);
       case "space.runtime.set":
         return this.planSpaceRuntimeSet(id, createdAt, expiresAt, request);
       case "runtime.remove":

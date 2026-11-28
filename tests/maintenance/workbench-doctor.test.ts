@@ -23,8 +23,6 @@ import {
   HOME_LOCK_OWNER_FILE,
 } from "../../src/adapters/node/home/home-operation-lock.ts";
 import { WORKBENCH_JOBS_DIR_NAME } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
-import { SnapshotStore } from "../../src/adapters/node/snapshots/snapshot-store.ts";
-import type { SnapshotRuntime } from "../../src/shared/snapshots.ts";
 
 const root = dirname(fileURLToPath(new URL("..", import.meta.url)));
 const cliEntry = join(root, "packages", "doctor", "src", "index.ts");
@@ -62,41 +60,6 @@ async function runDoctor(args: string[]): Promise<{ code: number; stdout: string
 
 function jsonOf(stdout: string): Record<string, unknown> {
   return JSON.parse(stdout.trim()) as Record<string, unknown>;
-}
-
-function writeRuntime(prefix: string, version: string): { bin: string; root: string; runtime: SnapshotRuntime } {
-  const pkg = join(prefix, "node_modules", "@deepseek-ai", "dsh");
-  mkdirSync(join(pkg, "lib"), { recursive: true });
-  const bin = join(pkg, "lib", "bin.js");
-  writeFileSync(join(pkg, "package.json"), `${JSON.stringify({ name: "@deepseek-ai/dsh", version }, null, 2)}\n`);
-  writeFileSync(
-    bin,
-    `if (process.argv.includes("--version")) {
-  process.stdout.write(${JSON.stringify(`dsh ${version}\n`)});
-  process.exit(0);
-}
-process.stdout.write("simulated-cli");
-`,
-  );
-  return {
-    bin,
-    root: prefix,
-    runtime: { version, root: prefix, binRelative: "node_modules/@deepseek-ai/dsh/lib/bin.js" },
-  };
-}
-
-function writePendingRestore(root: string, snapshotId: string): void {
-  writeFileSync(
-    join(root, "pending-restore.json"),
-    `${JSON.stringify({
-      snapshotId,
-      beforeRestoreId: snapshotId,
-      planId: "ae95e8a4-691a-4aeb-852b-876076372daa",
-      runtimeVersion: "0.1.5-rc.1",
-      binRelative: "node_modules/@deepseek-ai/dsh/lib/bin.js",
-      startedAt: new Date().toISOString(),
-    }, null, 2)}\n`,
-  );
 }
 
 function seedHome(home: string, settings: string): void {
@@ -290,134 +253,6 @@ test("ambiguous control ownership is not stolen", async () => {
   assert.equal(result.code, 7);
   assert.equal(jsonOf(result.stdout).code, "UNSUPPORTED");
   assert.equal(readFileSync(owner, "utf8"), "not-json\n");
-});
-
-test("truncated job bytes stay in place and are not settled", async () => {
-  const home = tempDir("dsh-wb-doctor-badjob-");
-  seedHome(home, "jobs\n");
-  const runtime = writeRuntime(tempDir("dsh-wb-rt-job-"), "0.1.5-rc.1");
-  const snapshotRoot = tempDir("dsh-wb-snaps-job-");
-  const runtimeRoot = tempDir("dsh-wb-runtimes-job-");
-  const store = new SnapshotStore({ home, root: snapshotRoot });
-  const snap = store.create(runtime.runtime);
-  writeFileSync(join(home, "settings.yaml"), "dirty\n");
-  writePendingRestore(snapshotRoot, snap.id);
-  const jobPath = join(home, HOME_CONTROL_DIR_NAME, WORKBENCH_JOBS_DIR_NAME, "broken.json");
-  mkdirSync(dirname(jobPath), { recursive: true });
-  writeFileSync(jobPath, "{\"schemaVersion\":1,\"status\":\"running\"");
-  writeQueuedJob(home, "queued-ok");
-  writeRunningPluginJob(home, "plugin-running");
-
-  const otherSnap = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-  writePlan(home, "plan-other-snap", { kind: "snapshot.restore", snapshotId: otherSnap });
-  writeRunningPluginJob(home, "other-snap-job", "plan-other-snap");
-
-  const result = await runDoctor([
-    "recover",
-    "--home",
-    home,
-    "--cli",
-    runtime.bin,
-    "--snapshot-root",
-    snapshotRoot,
-    "--runtime-root",
-    runtimeRoot,
-  ]);
-  assert.equal(result.code, 7, result.stdout + result.stderr);
-  const body = jsonOf(result.stdout);
-  assert.equal(body.code, "UNSUPPORTED");
-  assert.equal(readFileSync(jobPath, "utf8"), "{\"schemaVersion\":1,\"status\":\"running\"");
-  const queued = JSON.parse(readFileSync(join(home, HOME_CONTROL_DIR_NAME, WORKBENCH_JOBS_DIR_NAME, "queued-ok.json"), "utf8")) as {
-    status: string;
-  };
-  assert.equal(queued.status, "queued");
-  const plugin = JSON.parse(
-    readFileSync(join(home, HOME_CONTROL_DIR_NAME, WORKBENCH_JOBS_DIR_NAME, "plugin-running.json"), "utf8"),
-  ) as { status: string };
-  assert.equal(plugin.status, "running");
-  const other = JSON.parse(
-    readFileSync(join(home, HOME_CONTROL_DIR_NAME, WORKBENCH_JOBS_DIR_NAME, "other-snap-job.json"), "utf8"),
-  ) as { status: string };
-  assert.equal(other.status, "running");
-  assert.doesNotMatch(result.stdout, /Offline recovery finished/);
-});
-
-test("recover does not complete a pending SnapshotStore restore", async () => {
-  const home = tempDir("dsh-wb-doctor-recov-");
-  seedHome(home, "original-settings\n");
-  writeFileSync(join(home, ".credentials.yaml"), "secret-key\n");
-  const runtime = writeRuntime(tempDir("dsh-wb-rt-rec-"), "0.1.5-rc.1");
-  const snapshotRoot = tempDir("dsh-wb-snaps-rec-");
-  const runtimeRoot = tempDir("dsh-wb-runtimes-rec-");
-  const store = new SnapshotStore({ home, root: snapshotRoot });
-  const snap = store.create(runtime.runtime, "upgrade");
-  writeFileSync(join(home, "settings.yaml"), "dirty-settings\n");
-  writeFileSync(join(home, "profiles", "coding", "cordis.patch.yml"), "dirty-coding\n");
-  writeToolchain(home, {
-    bin: join(runtimeRoot, "old-bin.js"),
-    nodeExe: join(runtimeRoot, "node.exe"),
-    dshVersion: "0.0.0",
-    runtimeRoot,
-    snapshotRoot,
-    toolchainRoot: join(runtimeRoot, "toolchain"),
-  });
-  writePendingRestore(snapshotRoot, snap.id);
-  assert.equal(readFileSync(join(home, "settings.yaml"), "utf8"), "dirty-settings\n");
-
-  const beforeSettings = readFileSync(join(home, "settings.yaml"));
-  const beforeCreds = readFileSync(join(home, ".credentials.yaml"));
-  const result = await runDoctor(["recover", "--home", home]);
-  assert.equal(result.code, 7);
-  assert.equal(jsonOf(result.stdout).code, "UNSUPPORTED");
-  assert.deepEqual(readFileSync(join(home, "settings.yaml")), beforeSettings);
-  assert.deepEqual(readFileSync(join(home, ".credentials.yaml")), beforeCreds);
-  assert.doesNotMatch(result.stdout, /secret-key/);
-});
-
-test("rollback does not restore a whole Home", async () => {
-  const home = tempDir("dsh-wb-doctor-rb-");
-  seedHome(home, "snap-a\n");
-  const runtime = writeRuntime(tempDir("dsh-wb-rt-rb-"), "0.1.5-rc.1");
-  const snapshotRoot = tempDir("dsh-wb-snaps-rb-");
-  const runtimeRoot = tempDir("dsh-wb-runtimes-rb-");
-  const store = new SnapshotStore({ home, root: snapshotRoot });
-  const snap = store.create(runtime.runtime, "manual");
-  writeFileSync(join(home, "settings.yaml"), "snap-b\n");
-  mkdirSync(join(home, "hub"), { recursive: true });
-  writeFileSync(join(home, "hub", "spaces.json"), '{"version":1}\n');
-
-  const missingId = await runDoctor([
-    "rollback",
-    "--home",
-    home,
-    "--cli",
-    runtime.bin,
-    "--snapshot-root",
-    snapshotRoot,
-    "--runtime-root",
-    runtimeRoot,
-  ]);
-  assert.equal(missingId.code, 7);
-  assert.equal(jsonOf(missingId.stdout).code, "UNSUPPORTED");
-  assert.equal(readFileSync(join(home, "settings.yaml"), "utf8"), "snap-b\n");
-
-  const result = await runDoctor([
-    "rollback",
-    "--home",
-    home,
-    "--cli",
-    runtime.bin,
-    "--snapshot-root",
-    snapshotRoot,
-    "--runtime-root",
-    runtimeRoot,
-    "--snapshot",
-    snap.id,
-  ]);
-  assert.equal(result.code, 7);
-  assert.equal(jsonOf(result.stdout).code, "UNSUPPORTED");
-  assert.equal(readFileSync(join(home, "settings.yaml"), "utf8"), "snap-b\n");
-  assert.equal(existsSync(join(home, "hub")), true);
 });
 
 test("doctor reports plugin mutation and missing roots without guessing app data", async () => {

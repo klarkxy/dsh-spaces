@@ -15,6 +15,13 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 - The clean-stop ledger is deleted only by a launch that actually resumes running spaces; "startup settings only" and "service only" keep it, and its spaces carry into the next normal shutdown unless the user started or stopped them meanwhile.
 - A failed Creator registration (for example `creator/conflict`) is reported for that call only; the next tool call issues a new registration instead of replaying the old failure until restart (issue #28).
 
+### Removed
+
+- Spaces blueprint workflows and the in-repo `packages/blueprint` (sealed since 2026-10-25) were removed (issue #25). Old blueprint product requests and `blueprint.apply` return `workbench/unsupported`; the implementation remains in Git history and published `@klarkxy/dsh-blueprint` versions are unaffected.
+- The Browser base was removed. Creating a Browser space returns `workbench/unsupported`; existing Browser spaces stay listed and deletable, and starting one reports that this version no longer supports it without changing the space.
+- Online Home snapshots were removed from the workbench, protocol and Doctor. `snapshot.create` / `snapshot.delete` return `workbench/unsupported`; existing snapshot directories are neither read nor deleted. Per-space configuration backups and `.dshspace` shares remain. The worker that runs runtime installation is now `runtime-install-worker.mjs` (`--runtime-install-worker`), and `--snapshot-root` is gone.
+- Space avatars and the brand mark are now small WebP images (issue #26): the generated avatar module shrinks from 684 KB to 68 KB, the 24 MB of source PNGs left the repository, and distribution builds minify the browser client (about 1.1 MB to 645 KB).
+
 ### Added
 
 - Clean-stop resume: a normal Supervisor shutdown in which every owned space stopped records the running ordinary spaces in `.dsh-spaces-control/clean-stop-spaces.json`; the next launch outside maintenance reads it and, by default (`restoreRunningSpacesOnLaunch`, Settings → General), starts each listed space once in a serial `auto-resume-*` job. Crashes and failed shutdowns write nothing, a damaged ledger is kept and reported, and failed starts are not retried. Progress and failures appear in the Workbench status strip (`WorkbenchState.autoResume`).

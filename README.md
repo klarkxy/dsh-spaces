@@ -22,7 +22,6 @@ It adds a space rail to the existing application, runs each ordinary space in it
 - [Fault policy](docs/let-it-crash.md) — the sole authority for failure and recovery behavior.
 - [Changelog](CHANGELOG.md) — release history.
 - [npm publishing](docs/npm-publishing.md) — automatic publication from GitHub Releases.
-- [Blueprint](docs/blueprint.md) — DSHBP1/DSHBP2 protocols. Spaces blueprint workflows are currently sealed; the independent package remains available.
 
 ## Data and identity
 
@@ -34,7 +33,7 @@ It adds a space rail to the existing application, runs each ordinary space in it
 
 ## Runtime behavior
 
-Protocol 2 mutations carry a service epoch and expected revision. Requests and plans are rechecked at execution; refreshing reads existing jobs instead of replaying them. Closing a tab does not stop spaces or the Supervisor. A Supervisor started by official Desktop exits with that Desktop instance via one normal shutdown (stopping its managed spaces and releasing its lease); if shutdown fails, the state and lease remain untouched without force-kill or retry. A Web-started Supervisor or an existing Supervisor attached by Desktop stays running. Stopping all spaces and stopping the service are separate actions.
+Protocol 2 mutations carry a service epoch and expected revision. Requests and plans are rechecked at execution; refreshing reads existing jobs instead of replaying them. Closing a tab does not stop spaces or the Supervisor. A Supervisor started by official Desktop exits with that Desktop instance via one normal shutdown (stopping its managed spaces and releasing its lease); if shutdown fails, the Supervisor records the failure and exits non-zero, and the next launch retires its dead lease. A Web-started Supervisor or an existing Supervisor attached by Desktop stays running. Stopping all spaces and stopping the service are separate actions.
 
 Each ordinary space calls its models with its own configuration. Choosing the main space's models copies its routes, default model and their keys once at creation; the General tab of space detail shows the saved model state and can sync again. The confirmation previews non-secret names and counts. Running spaces apply and verify the configuration through their own settings interface without stopping; the next model request uses it. Stopped or crashed spaces receive file updates; starting or stopping spaces must finish that transition first. Login-grant and expression routes are reported and skipped. Session selections and local defaults keep their own precedence. See [Model configuration](docs/architecture.md#6-模型配置).
 
@@ -42,7 +41,7 @@ The main space's `cordis` preset also exposes the Creator four-tool set and the 
 
 Failures are recorded with their actual stage and known cause, or explicitly marked unknown. Spaces does not automatically retry, restart, reconnect, roll back, restore, repair or replay interrupted work. The bounded Desktop service-start/restart exception is defined only in the [fault policy](docs/let-it-crash.md).
 
-Unregistered manual DSH processes are outside managed discovery and shutdown. Home backups therefore guarantee only the consistency scope of known, stopped managed spaces, not every possible external writer.
+Unregistered manual DSH processes are outside managed discovery and shutdown.
 
 ## Install and upgrade
 
@@ -103,7 +102,7 @@ MIT. See [LICENSE](LICENSE).
 ## 文档入口
 
 - [现行架构](docs/architecture.md)：角色、数据所有权、控制/数据流、可用性与扩展边界。
-- [工作台说明](docs/workbench.md)：生命周期、模型、备份、升级与诊断。
+- [工作台说明](docs/workbench.md)：生命周期、模型、升级与诊断。
 - [标准安装](docs/plugin-standard-install.md)：安装、链接开发与卸载。
 - [管理合同](tasks/merge-contract-v2.md)：协议 2、任务、计划与并发。
 - [工作台 API 语义](docs/workbench-api-surface.md)：公开管理 wire 语义。
@@ -111,7 +110,6 @@ MIT. See [LICENSE](LICENSE).
 - [空间总控契约](docs/space-control-design.md)：主空间 Creator 与空间总控工具。
 - [故障政策](docs/let-it-crash.md)：唯一的失败与恢复边界。
 - [变更记录](CHANGELOG.md)：发布历史。
-- [蓝图](docs/blueprint.md)：DSHBP1/DSHBP2 协议。Spaces 内蓝图工作流当前已封存，独立蓝图包保留。
 
 ## 数据与身份
 
@@ -123,7 +121,7 @@ MIT. See [LICENSE](LICENSE).
 
 ## 运行语义
 
-协议 2 的变更携带服务纪元和预期状态版本，请求与计划在执行时重新校验。刷新只读取原任务，不重放。关闭标签不会停止空间或 Supervisor。由官方 Desktop 启动的 Supervisor 跟随该 Desktop 退出：Desktop 宿主进程结束时，Supervisor 执行一次正常关闭（停止它管理的空间、释放运行权后退出）；关闭失败时保持原样并保留运行权，不强杀、不重试。由 Web 启动的 Supervisor 不受影响；Desktop 附着到已有 Supervisor 时不改变它的生命周期。停止全部空间与停止服务是不同操作。
+协议 2 的变更携带服务纪元和预期状态版本，请求与计划在执行时重新校验。刷新只读取原任务，不重放。关闭标签不会停止空间或 Supervisor。由官方 Desktop 启动的 Supervisor 跟随该 Desktop 退出：Desktop 宿主进程结束时，Supervisor 执行一次正常关闭（停止它管理的空间、释放运行权后退出）；关闭失败时记录失败并以非零退出码退出，下一次打开应用按死亡租约正常启动。由 Web 启动的 Supervisor 不受影响；Desktop 附着到已有 Supervisor 时不改变它的生命周期。停止全部空间与停止服务是不同操作。
 
 每个普通空间用自己的配置调用模型。创建时选择主空间模型，会把主空间的路由、默认模型和对应 Key 复制一次到新空间；空间详情的“常规”页持续显示已保存的模型状态，并可再次同步。确认框展示不含凭据值的名称与数量。运行中的空间通过自身设置接口写入并保持运行，下一次模型请求使用新配置；已停止或异常退出的空间直接写入配置文件。启动中或停止中的空间需等待状态稳定后再同步。登录授权型和表达式路由会列出并跳过。会话选择和本地默认保持各自的优先级。见 [模型配置](docs/architecture.md#6-模型配置)。
 
@@ -131,7 +129,7 @@ MIT. See [LICENSE](LICENSE).
 
 失败按真实阶段和已知原因记录，无法确定时明确未知。不自动重试、重启、重连、回滚、恢复、修复或续跑。Desktop 手动服务启动/重启例外仅以[故障政策](docs/let-it-crash.md)为准。
 
-未登记的手工 DSH 进程不属于可发现、可停机范围。Home 备份只保证已知受管空间停止后的一致性范围，不保证所有潜在外部写者均已停止。
+未登记的手工 DSH 进程不属于可发现、可停机范围。
 
 ## 安装与升级
 

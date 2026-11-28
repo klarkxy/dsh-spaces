@@ -2,12 +2,6 @@ import { parseSpaceHostAudience, type SpaceHostAudience } from "../../../../src/
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { parseControlEndpoint } from "../../../../src/adapters/node/home/home-lease";
 import { MAX_SPACE_ICON_FILE_BYTES } from "../../../../src/shared/space-icon";
-import {
-  isBlueprintLargeRequestMethod,
-  isBlueprintLargeResponseMethod,
-  WORKBENCH_BLUEPRINT_REQUEST_BODY_LIMIT,
-  WORKBENCH_BLUEPRINT_RESPONSE_BODY_LIMIT,
-} from "../../../../src/shared/workbench-blueprint";
 import { MAX_WORKBENCH_SHARE_BASE64 } from "../../../../src/shared/workbench-product";
 import {
   WORKBENCH_API,
@@ -115,8 +109,6 @@ export function createWorkbenchHttpClient(options: WorkbenchHttpClientOptions): 
     preview: async (request, context) => call("preview", [request, context]),
     product: async (request) => call("product", [request]),
     plugins: async (query) => call("plugins", [query]),
-    snapshots: async () => call("snapshots", []),
-    snapshot: async (id) => call("snapshot", [id]),
     runtimes: async () => call("runtimes", []),
     backups: async (spaceId) => call("backups", [spaceId]),
   };
@@ -244,18 +236,12 @@ function requestBodyLimit(method: WorkbenchHttpMethod, body: unknown): number {
   if (method === "product" && productMethodOf(body) === "share.previewImport") {
     return WORKBENCH_PRODUCT_SHARE_BODY_LIMIT;
   }
-  if (method === "product" && isBlueprintLargeRequestMethod(productMethodOf(body) ?? "")) {
-    return WORKBENCH_BLUEPRINT_REQUEST_BODY_LIMIT;
-  }
   return WORKBENCH_HTTP_BODY_LIMIT;
 }
 
 function responseBodyLimit(method: WorkbenchHttpMethod, body: unknown): number {
   if (method === "product" && productMethodOf(body) === "share.export") {
     return WORKBENCH_PRODUCT_SHARE_BODY_LIMIT;
-  }
-  if (method === "product" && isBlueprintLargeResponseMethod(productMethodOf(body) ?? "")) {
-    return WORKBENCH_BLUEPRINT_RESPONSE_BODY_LIMIT;
   }
   return WORKBENCH_HTTP_BODY_LIMIT;
 }

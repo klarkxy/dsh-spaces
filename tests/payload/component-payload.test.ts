@@ -69,7 +69,7 @@ function dummyTree(options: { skip?: string[] } = {}): { root: string; lib: stri
     ["lib/supervisor/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.supervisor, "2.0.0")],
     ["lib/supervisor/index.js", "export const supervisor = 1;\n"],
     ["lib/supervisor/LICENSE", "supervisor-license\n"],
-    ["lib/supervisor/snapshot-worker.mjs", "export const worker = 1;\n"],
+    ["lib/supervisor/runtime-install-worker.mjs", "export const worker = 1;\n"],
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"], "3.0.0")],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/LICENSE", "view-license\n"],
@@ -77,12 +77,6 @@ function dummyTree(options: { skip?: string[] } = {}): { root: string; lib: stri
     ["lib/view-bridge/lib/client.js", "export const viewClient = 1;\n"],
     ["lib/view-bridge/lib/settings.js", "export const viewSettings = 1;\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
-    ["lib/browser/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.browser, "3.0.0")],
-    ["lib/browser/cordis.patch.yml", "browser: dummy\n"],
-    ["lib/browser/LICENSE", "browser-license\n"],
-    ["lib/browser/lib/index.js", "export const browser = 1;\n"],
-    ["lib/browser/lib/client.js", "export const browserClient = 1;\n"],
-    ["lib/browser/lib/typert.host.js", "export const browserHost = 1;\n"],
     ["lib/space-control.js", "export const control = 1;\n"],
     ["lib/supervisor/ui-engine/node_modules/playwright-core/package.json", pkg("playwright-core", UI_ENGINE_PACKAGE_VERSION)],
     ["lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs", "export const chromium = {};\n"],
@@ -106,7 +100,7 @@ function writeManifest(root: string, manifest: unknown): void {
   writeRel(root, COMPONENT_PAYLOAD_MANIFEST_REL, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-test("write and validate a complete five-component dummy payload", () => {
+test("write and validate a complete four-component dummy payload", () => {
   const { root, lib } = dummyTree();
   const written = writeComponentPayloadManifest(lib);
   assert.equal(written.manifest.schemaVersion, COMPONENT_PAYLOAD_SCHEMA_VERSION);
@@ -117,7 +111,7 @@ test("write and validate a complete five-component dummy payload", () => {
   assert.equal(written.packageRoot, root);
   assert.deepEqual(
     COMPONENT_PAYLOAD_NAMES.map((name) => written.manifest.components[name].version),
-    ["2.0.0", "1.0.0", "3.0.0", "3.0.0", "2.0.0"],
+    ["2.0.0", "1.0.0", "3.0.0", "2.0.0"],
   );
   for (const name of COMPONENT_PAYLOAD_NAMES) {
     const row = written.manifest.components[name];
@@ -147,9 +141,9 @@ test("manifest identity must agree with the package bytes", () => {
 });
 
 test("write fails closed when the installation worker is missing", () => {
-  const { lib } = dummyTree({ skip: ["lib/supervisor/snapshot-worker.mjs"] });
+  const { lib } = dummyTree({ skip: ["lib/supervisor/runtime-install-worker.mjs"] });
   assert.throws(() => writeComponentPayloadManifest(lib), ComponentPayloadError);
-  assert.throws(() => writeComponentPayloadManifest(lib), /installation-worker|snapshot-worker/i);
+  assert.throws(() => writeComponentPayloadManifest(lib), /installation-worker|runtime-install-worker/i);
 });
 
 test("validate rejects a v1 supervisor manifest", () => {
@@ -178,19 +172,6 @@ test("validate rejects a missing view-bridge component and a tampered file", () 
   writeManifest(root, valid);
   writeRel(root, "lib/index.js", "export const plugin = 2;\n");
   assert.throws(() => validateComponentPayload(lib), /sha256 does not match/);
-});
-
-test("a manifest without the browser component is rejected without touching Home data", () => {
-  const { root, lib } = dummyTree();
-  const home = tempDir("dsh-existing-home-");
-  const sentinel = join(home, "profiles", "notes", "cordis.patch.yml");
-  mkdirSync(join(sentinel, ".."), { recursive: true });
-  writeFileSync(sentinel, "user configuration stays unchanged\n");
-  const valid = writeComponentPayloadManifest(lib).manifest;
-  const { browser: _browser, ...olderComponents } = valid.components;
-  writeManifest(root, { ...valid, components: olderComponents } as ComponentPayloadManifest);
-  assert.throws(() => validateComponentPayload(lib), /missing component browser/i);
-  assert.equal(readFileSync(sentinel, "utf8"), "user configuration stays unchanged\n");
 });
 
 test("validate rejects traversal, NUL, absolute paths, and listing the manifest", () => {
@@ -332,7 +313,7 @@ test("pack-spaces-plugin required list includes the v2 manifest and bridge asset
   for (const rel of [
     "lib/supervisor/manifest.json",
     "lib/supervisor/index.js",
-    "lib/supervisor/snapshot-worker.mjs",
+    "lib/supervisor/runtime-install-worker.mjs",
     "lib/view-bridge/package.json",
     "lib/view-bridge/cordis.patch.yml",
     "lib/view-bridge/lib/index.js",

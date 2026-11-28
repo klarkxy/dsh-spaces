@@ -351,7 +351,7 @@ test("ordinary client reads are not given a startup deadline", async () => {
       signal = init.signal;
       return new Promise<Response>(() => {});
     },
-  }).snapshots();
+  }).plugins("");
   const winner = await Promise.race([
     pending.then(() => "settled", () => "rejected"),
     new Promise((resolve) => setTimeout(() => resolve("pending"), 40)),

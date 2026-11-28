@@ -63,9 +63,9 @@ export async function main(
     return cachedPayload;
   };
   bindSupervisorComponentPayload(options, selectedPayload());
-  if (!options.snapshotWorkerFile) {
-    const packed = join(dirname(fileURLToPath(import.meta.url)), "../lib/snapshot-worker.mjs");
-    if (existsSync(packed)) options.snapshotWorkerFile = packed;
+  if (!options.runtimeInstallWorkerFile) {
+    const packed = join(dirname(fileURLToPath(import.meta.url)), "../lib/runtime-install-worker.mjs");
+    if (existsSync(packed)) options.runtimeInstallWorkerFile = packed;
   }
   const handlePromise: Promise<WorkbenchSupervisorHandle> = createWorkbenchSupervisor({
     ...options,

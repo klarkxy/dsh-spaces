@@ -1,13 +1,12 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { lstatSync, realpathSync } from "../../../shared/node/filesystem";
-import type { SnapshotRuntime } from "../../../shared/snapshots";
+import type { RuntimeLayout } from "../../../shared/runtime";
 import { ensureDisabledRow, patchRowDisabled, SPACE_CONTROL_ROW_ID } from "../../../core/domain/isolation";
 import { atomicWrite } from "../atomic";
 import { inspectHomeToolchain } from "../home/control-residue";
 import type { HomeOperationLock } from "../home/home-operation-lock";
-import { profileBase } from "../profile/space-base";
 import { setManagedCliPrefix, setManagedNodeExecutable, setSelectedDshResolver } from "../runtime/dsh-cli";
 import { managedCliPrefix } from "../runtime/dsh-cli";
 import { archiveAbsPath } from "../products/plugin-library";
@@ -55,7 +54,6 @@ interface BundledRequirement {
 const COMPONENT_ARCHIVE_PREFIX: Record<SpacesComponent, string> = {
   plugin: "dsh-spaces-plugin",
   "view-bridge": VIEW_BRIDGE_ID,
-  browser: "dsh-spaces-browser",
 };
 
 export interface SupervisorToolchainHost {
@@ -96,7 +94,6 @@ export class SupervisorToolchain {
       if (recorded.kind === "verified" || recorded.kind === "stale") {
         this.host.options.controlToolRoot = recorded.toolchainRoot ?? this.host.options.controlToolRoot;
         this.host.options.runtimeRoot = recorded.runtimeRoot ?? this.host.options.runtimeRoot;
-        this.host.options.snapshotRoot = recorded.snapshotRoot ?? this.host.options.snapshotRoot;
       }
       cli = bindSelectedCli(this.host.options.bin);
     } catch (error) {
@@ -124,7 +121,6 @@ export class SupervisorToolchain {
           dshVersion: cli.version,
           toolchainRoot: resolve(toolRoot),
           runtimeRoot: this.runtimeRoot(),
-          snapshotRoot: this.snapshotRoot(),
           boundAt: this.host.now().toISOString(),
         },
         null,
@@ -134,16 +130,11 @@ export class SupervisorToolchain {
     });
   }
 
-  snapshotRoot(): string {
-    if (this.host.options.snapshotRoot) return resolve(this.host.options.snapshotRoot);
-    return join(resolve(this.host.home, ".."), `${basename(this.host.home)}-snapshots`);
-  }
-
   runtimeRoot(): string {
     return resolve(this.host.options.runtimeRoot ?? this.host.options.controlToolRoot ?? join(this.host.controlDir, "runtimes"));
   }
 
-  currentRuntime(): SnapshotRuntime {
+  currentRuntime(): RuntimeLayout {
     const cli = this.host.cli();
     const ref = readRuntimeRef(cli?.bin) ?? (cli ? { bin: cli.bin, version: cli.version } : undefined);
     const managed = managedCliPrefix();
@@ -326,7 +317,7 @@ export class SupervisorToolchain {
 
   /** Whether the profile already satisfies every bundled dependency the linked components declare. */
   bundledDepsPresent(profileId: string): boolean {
-    if (this.host.options.devCheckoutRoot === undefined || profileBase(this.host.home, profileId) === "browser") return true;
+    if (this.host.options.devCheckoutRoot === undefined) return true;
     const required = this.linkedBundledRequirements(profileId);
     if (!required.length) return true;
     return required.every((row) => this.installedPackageVersion(profileId, row.name) !== undefined);
@@ -344,7 +335,12 @@ export class SupervisorToolchain {
   async ensureBundledDependencies(profileId: string): Promise<void> {
     return diagnosticStep(this.log, "component.dependencies", { space: profileId }, async () => {
     if (this.host.options.devCheckoutRoot === undefined) return;
-    if (profileBase(this.host.home, profileId) === "browser") return;
+    const manifestPath = join(this.host.home, "profiles", profileId, "package.json");
+    try {
+      JSON.parse(readFileSync(manifestPath, "utf8"));
+    } catch (error) {
+      throw new Error(`Profile ${profileId} manifest could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    }
     const requirements = this.linkedBundledRequirements(profileId);
     for (const required of requirements) {
       const declared = this.profileDependency(profileId, required.name);
@@ -414,7 +410,6 @@ export class SupervisorToolchain {
     switch (component) {
       case "plugin": return this.host.options.pluginArtifact;
       case "view-bridge": return this.host.options.viewBridgeArtifact;
-      case "browser": return this.host.options.browserArtifact;
     }
   }
 
@@ -556,7 +551,6 @@ export class SupervisorToolchain {
       execPath: this.host.nodeExe,
       baseUrl: join(this.host.home, "profiles", managerId),
       loader,
-      snapshotRoot: this.snapshotRoot(),
       lock: this.host.lock,
       runCli: this.host.options.runCli ?? ((args) => this.runBoundCli(args)),
     });

@@ -27,7 +27,6 @@ import { validClientFailureReport } from "../../packages/plugin/src/types.ts";
 import { createWorkbenchHttpClient, mintSupervisorHandoff } from "../../packages/plugin/src/host/workbench-http.ts";
 import { describeSupervisorFacts } from "../../packages/plugin/src/host/supervisor-attach.ts";
 import { diagnosticLogDirectory } from "../../src/adapters/node/diagnostics/rotating-log.ts";
-import { validateSnapshotRoot } from "../../packages/plugin/src/host/supervisor-pack.ts";
 import {
   COMPONENT_PAYLOAD_ARGV_FLAG,
   SUPERVISOR_CLI_FLAGS,
@@ -160,18 +159,13 @@ function writePayload(pluginRoot: string, marker = "payload"): string {
     ["lib/client.js", "export {};\n"],
     ["lib/supervisor/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.supervisor)],
     ["lib/supervisor/index.js", "export {};\n"],
-    ["lib/supervisor/snapshot-worker.mjs", "export {};\n"],
+    ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"])],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/lib/index.js", "export {};\n"],
     ["lib/view-bridge/lib/client.js", "export {};\n"],
     ["lib/view-bridge/lib/settings.js", "export {};\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
-    ["lib/browser/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.browser)],
-    ["lib/browser/cordis.patch.yml", "browser: dummy\n"],
-    ["lib/browser/lib/index.js", "export {};\n"],
-    ["lib/browser/lib/client.js", "export {};\n"],
-    ["lib/browser/lib/typert.host.js", "export {};\n"],
     ["lib/space-control.js", "export {};\n"],
     ["lib/supervisor/ui-engine/node_modules/playwright-core/package.json", `${JSON.stringify({ name: "playwright-core", version: "1.62.1" })}\n`],
     ["lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs", "export {};\n"],
@@ -450,11 +444,11 @@ test("bootstrap copies payload, packs artifacts, passes CLI flags, and pings bef
     assert.ok(spawned[0]?.includes(SUPERVISOR_CLI_FLAGS.pluginArtifact));
     assert.ok(spawned[0]?.includes(SUPERVISOR_CLI_FLAGS.viewBridgeArtifact));
     assert.ok(spawned[0]?.includes(SUPERVISOR_CLI_FLAGS.controlToolRoot));
-    assert.ok(spawned[0]?.includes(SUPERVISOR_CLI_FLAGS.snapshotWorker));
+    assert.ok(spawned[0]?.includes(SUPERVISOR_CLI_FLAGS.runtimeInstallWorker));
     assert.ok(spawned[0]?.includes(COMPONENT_PAYLOAD_ARGV_FLAG));
     assert.ok(spawned[0]?.includes(toolsRoot));
     assert.match(spawnEntry.replaceAll("\\", "/"), /lib\/supervisor\/index\.js$/);
-    assert.ok(spawned[0]?.some((row) => /snapshot-worker\.mjs$/.test(row.replaceAll("\\", "/"))));
+    assert.ok(spawned[0]?.some((row) => /runtime-install-worker\.mjs$/.test(row.replaceAll("\\", "/"))));
     assert.ok(spawned[0]?.some((row) => /[/\\]lib$/.test(row) || row.replaceAll("\\", "/").endsWith("/lib")));
     assert.ok(packedRoots.some((root) => root.replaceAll("\\", "/").includes("/components/")));
     assert.ok(packedRoots.some((root) => root.replaceAll("\\", "/").includes("view-bridge")));
@@ -492,7 +486,7 @@ test("two bootstrap callers serialize preparation and connect to the same single
     const results = await Promise.all([bootstrapSupervisor(options), bootstrapSupervisor(options)]);
     for (const result of results) assert.equal(result.connected, true, JSON.stringify(result));
     assert.equal(spawns, 1);
-    assert.equal(packs, 3);
+    assert.equal(packs, 2);
     assert.equal(new HomeOperationLock(toolsRoot).inspect().held, false);
   } finally {
     await fixture.close();
@@ -730,7 +724,7 @@ test("v1 supervisor manifest is not a successful payload", async () => {
   writeFileSync(join(pluginRoot, "package.json"), `${JSON.stringify({ name: "dsh-spaces", version: "0.2.0" })}\n`);
   writeFileSync(join(pluginRoot, "lib", "supervisor", "manifest.json"), `${JSON.stringify({ version: "0.2.0", entry: "index.js" })}\n`);
   writeFileSync(join(pluginRoot, "lib", "supervisor", "index.js"), "export {};\n");
-  writeFileSync(join(pluginRoot, "lib", "supervisor", "snapshot-worker.mjs"), "export {};\n");
+  writeFileSync(join(pluginRoot, "lib", "supervisor", "runtime-install-worker.mjs"), "export {};\n");
   let spawned = 0;
   const result = await bootstrapSupervisor({
     home,
@@ -1715,16 +1709,6 @@ for (const failure of ["transport", "unavailable", "epoch", "crashed", "maintena
     } finally { await fixture.close(); }
   });
 }
-
-test("snapshotRoot inside replaced Home entries is rejected", () => {
-  const home = tempDir("dsh-wb-snap-");
-  mkdirSync(join(home, "profiles"), { recursive: true });
-  mkdirSync(join(home, "hub"), { recursive: true });
-  assert.equal(validateSnapshotRoot(home, join(home, "profiles", "notes")), null);
-  assert.equal(validateSnapshotRoot(home, join(home, "hub")), null);
-  const outside = tempDir("dsh-wb-snap-out-");
-  assert.equal(validateSnapshotRoot(home, outside), outside);
-});
 
 test("initialize rejects a CLI that cannot be bound before manager allocation or startup", async () => {
   const home = tempDir("dsh-init-unknown-");

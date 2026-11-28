@@ -53,8 +53,7 @@ export function bindSupervisorComponentPayload(
     }
     if (
       options.pluginArtifact !== undefined ||
-      options.viewBridgeArtifact !== undefined ||
-      options.browserArtifact !== undefined
+      options.viewBridgeArtifact !== undefined
     ) {
       throw new WorkbenchPublicError(
         "workbench/invalid-input",
@@ -73,19 +72,17 @@ export function bindSupervisorComponentPayload(
   const worker = payloadRel(selected.packageRoot, COMPONENT_PAYLOAD_ENTRIES["installation-worker"]);
   const supervisorDir = payloadRel(selected.packageRoot, "lib/supervisor");
   const viewEntry = payloadRel(selected.packageRoot, COMPONENT_PAYLOAD_ENTRIES["view-bridge"]);
-  const browserEntry = payloadRel(selected.packageRoot, COMPONENT_PAYLOAD_ENTRIES.browser);
-  assertRealFile(worker, "Selected snapshot worker");
+  assertRealFile(worker, "Selected runtime install worker");
   assertRealDirectory(supervisorDir, "Selected supervisor assets");
   assertRealFile(viewEntry, "Selected view-bridge");
-  assertRealFile(browserEntry, "Selected browser");
 
-  if (options.snapshotWorkerFile !== undefined && !sameRealPath(options.snapshotWorkerFile, worker)) {
+  if (options.runtimeInstallWorkerFile !== undefined && !sameRealPath(options.runtimeInstallWorkerFile, worker)) {
     throw new WorkbenchPublicError(
       "workbench/invalid-input",
-      "snapshot-worker is not from the selected component group.",
+      "runtime-install-worker is not from the selected component group.",
     );
   }
-  options.snapshotWorkerFile = worker;
+  options.runtimeInstallWorkerFile = worker;
 
   if (options.supervisorAssetRoot !== undefined && !sameRealPath(options.supervisorAssetRoot, supervisorDir)) {
     throw new WorkbenchPublicError(
@@ -98,9 +95,6 @@ export function bindSupervisorComponentPayload(
   if (options.viewBridgeArtifact !== undefined) {
     assertRealFile(options.viewBridgeArtifact, "view-bridge-artifact");
   }
-  if (options.browserArtifact !== undefined) {
-    assertRealFile(options.browserArtifact, "browser-artifact");
-  }
   if (options.pluginArtifact !== undefined) {
     assertRealFile(options.pluginArtifact, "plugin-artifact");
   }
@@ -108,7 +102,7 @@ export function bindSupervisorComponentPayload(
 }
 
 /**
- * Async group preflight: bind the v2 payload, require the plugin/view/browser
+ * Async group preflight: bind the v2 payload, require the plugin/view-bridge
  * artifact tuple, and validate tar bytes against the selected manifest.
  * Call before runtime construction, HTTP, or Home writers. When `validated`
  * is the launch validation of the same payload root, its manifest/digest
@@ -125,11 +119,10 @@ export async function preflightSupervisorComponentPayload(
   if (resolved.devCheckoutRoot !== undefined) return resolved;
   const pluginArtifact = resolved.pluginArtifact;
   const viewBridgeArtifact = resolved.viewBridgeArtifact;
-  const browserArtifact = resolved.browserArtifact;
-  if (!pluginArtifact || !viewBridgeArtifact || !browserArtifact) {
+  if (!pluginArtifact || !viewBridgeArtifact) {
     throw new WorkbenchPublicError(
       "workbench/invalid-input",
-      "A component payload requires plugin, view-bridge, and browser artifacts from the same group.",
+      "A component payload requires plugin and view-bridge artifacts from the same group.",
     );
   }
   const payload = validated && validated.payloadRootLib === resolved.componentPayloadRoot
@@ -139,7 +132,6 @@ export async function preflightSupervisorComponentPayload(
     await validateComponentPayloadArtifacts(payload, {
       pluginArtifact,
       viewBridgeArtifact,
-      browserArtifact,
     });
   } catch (error) {
     const detail = error instanceof Error ? error.message : "Component payload artifacts are invalid.";
@@ -205,15 +197,15 @@ export function bindSelectedCli(bin: string): BoundCli {
   return bound;
 }
 
-export function defaultSnapshotWorkerFile(): string {
+export function defaultRuntimeInstallWorkerFile(): string {
   const here = dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    join(here, "../../../../packages/supervisor/lib/snapshot-worker.mjs"),
-    join(here, "../../../lib/snapshot-worker.mjs"),
+    join(here, "../../../../packages/supervisor/lib/runtime-install-worker.mjs"),
+    join(here, "../../../lib/runtime-install-worker.mjs"),
   ];
   if (typeof process.argv[1] === "string") {
-    candidates.push(join(dirname(process.argv[1]), "snapshot-worker.mjs"));
-    candidates.push(join(dirname(process.argv[1]), "../lib/snapshot-worker.mjs"));
+    candidates.push(join(dirname(process.argv[1]), "runtime-install-worker.mjs"));
+    candidates.push(join(dirname(process.argv[1]), "../lib/runtime-install-worker.mjs"));
   }
   const found = candidates.map((path) => resolve(path)).find((path) => existsSync(path));
   return found ?? resolve(candidates[0]);

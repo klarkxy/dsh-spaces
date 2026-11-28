@@ -111,7 +111,6 @@ export const CLIENT_FAILURE_STAGES = [
   "selection-timeout",
   "selection-rejected",
   "navigation",
-  "browser-relay",
   "reload-surface",
   "host-shell",
 ] as const;

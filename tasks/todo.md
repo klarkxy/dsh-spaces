@@ -7,7 +7,7 @@
 用户授权修订故障政策（故障只影响所属空间、可释放确认属于自己的资源、致命失败就退出、回收持有者已死亡的锁），执行顺序 A→B→C→D；spaces_ui_* 与 playwright-core 直接移除。#25（xp-compatibility、message-bus 有生产调用方）与 #28（`llm.apiKeyHint` 不存在）的事实更正已评论到 issue。
 
 - [ ] A：#24 永久自锁与停机账本，加 #28 Creator 失败缓存。文档已改：`AGENTS.md`、`let-it-crash.md`、`architecture.md`、CHANGELOG。代码完成，test / test:workbench / test:workbench:recovery / test:spaces / test:llm、三项 typecheck 与 build 通过（未跑 browser 组与 check:all）；真实 Desktop 待验。
-- [ ] B：#25 移除 Blueprint/Browser/在线快照，不删 xp-compatibility 和 message-bus；#26 头像缩到显示尺寸转 WebP、24MB 原图移出仓库、构建开启 minify。
+- [x] B：#25 移除 Blueprint、Browser base 与在线快照（保留 xp-compatibility、message-bus 与单空间配置备份；快照 worker 改名为 runtime-install-worker）；#26 头像与品牌图改为 WebP，24MB 原图移出仓库，分发构建压缩 client。文档已对齐，`docs/blueprint.md` 归档。test:workbench 中 startup-observation 的 700ms 墙钟用例在满载下偶发超时，单独运行通过，归入已跟踪的计时敏感用例。
 - [ ] C：#27 裁撤 spaces-hub（连同 manager-bootstrap 门禁），移除 spaces_ui_* 与 playwright-core。
 - [ ] D：#28 控制面合并、#29 侧边栏/SSE/i18n、#30 Node 版本区间（先查清 24.21 下限的原因）与源码门禁。
 

@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { browserProtocolScript } from "../../../shared/browser-guest";
 import { navDiagPortalPrelude } from "../../../shared/nav-diag";
 import { parseSpaceHostAudience, parsePortalSnapshot, parsePortalFailure, nativePortalFailureHash,
   parseNativeCreateIntent, parseNativeDetailIntent, parseNativeSpaceHash, projectSpaceCreations, PORTAL_FAILURE_REASONS, PORTAL_FAILURE_CODES, NATIVE_PORTAL_FAILURE_HASH_LIMIT,
@@ -79,10 +78,8 @@ const projectSpaceCreations = ${projectSpaceCreations.toString()};
 const parseNativeCreateIntent = ${parseNativeCreateIntent.toString()};
 const parseNativeDetailIntent = ${parseNativeDetailIntent.toString()};
 const parseNativeSpaceHash = ${parseNativeSpaceHash.toString()};
-${browserProtocolScript()}
 let lastNativeRequest = 0, lastNativeIntent = 0, serviceStopPreview = 0;
 let lastNativeTarget = null;
-let browserRequest = null;
 let stopped = false, reading = false, preparing = false, timer, selectionTimer, readyTimer;
 let snapshot = null, managerView = null, frame = null, managerReady = false, viewReady = false, surfaceReady = false, pending = null, forwarded = null;
 const lifetime = new AbortController();
@@ -273,27 +270,6 @@ window.addEventListener("message", event => {
   if (stopped) return;
   const message = event.data;
   if (!message || typeof message !== "object" || Array.isArray(message)) return;
-  if (native && managerReady && frame && event.source === frame.contentWindow && event.origin === audience.managerOrigin) {
-    const relay = parseBrowserRelay(message);
-    if (relay) {
-      const identity = relay.identity;
-      const row = snapshot?.spaces.find(row => row.id === identity.spaceId && row.id !== snapshot.managerId &&
-        row.status === "running" && row.generation === identity.generation);
-      if (!row || identity.serviceEpoch !== snapshot.serviceEpoch) return;
-      if (relay.kind === "hide") {
-        browserRequest = null;
-        if (!pending) location.replace(nativeBrowserFragment("browser", relay));
-      } else if (!pending) {
-        const rect = frame.getBoundingClientRect();
-        // Manager coordinates are relative to its frame, never the outer Desktop window.
-        const viewport = relay.viewport;
-        if (viewport.x + viewport.width > rect.width + 1 || viewport.y + viewport.height > rect.height + 1) return;
-        browserRequest = relay.requestId;
-        location.replace(nativeBrowserFragment("browser", relay));
-      }
-      return;
-    }
-  }
   if (frame && event.source === frame.contentWindow && event.origin === audience.managerOrigin && managerView &&
       message.serviceEpoch === managerView.serviceEpoch && message.spaceId === managerView.spaceId &&
       message.generation === managerView.generation && message.channel === managerView.channel) {
@@ -342,14 +318,6 @@ window.addEventListener("message", event => {
 });
 function nativeSelection() {
   if (!native || stopped || !snapshot) return;
-  const result = parseNativeBrowserFragment(location.hash, "browser-result");
-  if (result) {
-    if (result.requestId === browserRequest && frame && managerReady && !pending) {
-      browserRequest = null;
-      frame.contentWindow.postMessage(result, audience.managerOrigin);
-    }
-    return;
-  }
   const intent = parseNativeCreateIntent(location.hash);
   if (intent !== null) { forwardCreateIntent(intent); return; }
   const detailIntent = parseNativeDetailIntent(location.hash);
@@ -357,7 +325,6 @@ function nativeSelection() {
   const request = parseNativeSpaceHash(location.hash);
   if (!request || request.kind !== "select" || request.requestId <= lastNativeRequest) return;
   const { requestId, target, targetGeneration } = request; lastNativeRequest = requestId;
-  browserRequest = null;
   const allowed = target === "@settings" || snapshot.spaces.some(row => row.id === target && row.id !== snapshot.managerId);
   if (!allowed) { send("selection-failed", {requestId, spaceId: target}); return; }
   navEmit("select-receive");

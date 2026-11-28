@@ -14,7 +14,6 @@ import type {
   WorkbenchPlanRequest,
   WorkbenchPlugin,
   WorkbenchRuntime,
-  WorkbenchSnapshot,
   WorkbenchSpace,
   WorkbenchState,
   WorkbenchView as WorkbenchViewInfo,
@@ -485,7 +484,6 @@ function fakeApi(overrides: Partial<WorkbenchApi> = {}): SpyApi {
         space: { id: spaceId, displayName: spaceId, isHost: spaceId === "hub", hasWebApp: true, status: "running" },
         models: { status: "configured", routeNames: ["gw"], defaultModel: "gw/gw-large", missingCredentials: [] },
         plugins: [{ name: "demo", version: "1.0.0" }],
-        snapshots: [],
         diagnostics: [{ level: "warning", code: "NEED_CHECK", message: "check" }],
       } satisfies SpaceDetail;
     },
@@ -533,30 +531,6 @@ function fakeApi(overrides: Partial<WorkbenchApi> = {}): SpyApi {
           protected: false,
         } satisfies WorkbenchPlugin,
       ];
-    },
-    snapshots: async () => {
-      calls.push({ method: "snapshots", arg: undefined });
-      return [
-        {
-          id: "snap-1",
-          createdAt: "2026-09-12T00:00:00.000Z",
-          runtimeVersion: "0.1.5-rc.1",
-          spaceIds: ["alpha"],
-          bytes: 1048576,
-          restorable: true,
-        } satisfies WorkbenchSnapshot,
-      ];
-    },
-    snapshot: async (id) => {
-      calls.push({ method: "snapshot", arg: id });
-      return {
-        id,
-        createdAt: "2026-09-12T00:00:00.000Z",
-        runtimeVersion: "0.1.5-rc.1",
-        spaceIds: ["alpha"],
-        bytes: 1048576,
-        restorable: true,
-      };
     },
     runtimes: async () => {
       calls.push({ method: "runtimes", arg: undefined });
@@ -936,7 +910,6 @@ test("D1: a delete, a version switch and a service shutdown still ask for a conf
     { kind: "space.delete", spaceId: "alpha", removeData: false },
     { kind: "space.runtime.set", spaceId: "alpha", version: "0.2.0" },
     { kind: "service.shutdown" },
-    { kind: "snapshot.create" },
     { kind: "runtime.remove", version: "0.2.0" },
   ] as WorkbenchPlanRequest[]) {
     const api = fakeApi();
@@ -949,7 +922,7 @@ test("D1: a delete, a version switch and a service shutdown still ask for a conf
   }
 });
 
-test("the settings navigation exposes four flat destinations and keeps plugins and blueprints out of the top level", async () => {
+test("the settings navigation exposes four flat destinations and keeps plugin internals out of the top level", async () => {
   const ctrl = controller();
   await ctrl.poll();
   ctrl.openSettings();
@@ -958,19 +931,18 @@ test("the settings navigation exposes four flat destinations and keeps plugins a
   assert.deepEqual(ids(html), ["spaces", "templates", "general", "overview"]);
   assert.ok(!html.includes('id="dsh-wb-settings-maintenance"'), "collapsible maintenance group is gone");
   assert.ok(!html.includes('id="settings-tab-plugins"'));
-  assert.ok(!html.includes('id="settings-tab-blueprints"'));
   assert.ok(!html.includes('id="settings-tab-snapshots"'));
   assert.ok(!html.includes('id="settings-tab-runtime"'));
   assert.ok(!html.includes('id="settings-tab-advanced"'));
 });
 
-test("the maintenance page splits status, backups, runtime versions and service into sub-tabs while keeping the left nav on maintenance", async () => {
+test("the maintenance page splits status, runtime versions and service into sub-tabs while keeping the left nav on maintenance", async () => {
   const ctrl = controller();
   await ctrl.poll();
   ctrl.openSettings();
   const html = ready(ctrl);
   assert.ok(html.includes(t("zh", "settings.nav.maintenance")), "the maintenance group is always visible");
-  for (const alias of ["runtime", "snapshots", "advanced", "overview"] as const) {
+  for (const alias of ["runtime", "advanced", "overview"] as const) {
     ctrl.setSettingsTab(alias);
     await flush();
     const page = ready(ctrl);
@@ -979,7 +951,6 @@ test("the maintenance page splits status, backups, runtime versions and service 
   }
   const active = ready(ctrl);
   assert.ok(active.includes('data-maintenance-tablist="true"'));
-  assert.ok(active.includes('data-maintenance-section="backups"'));
   assert.ok(active.includes('data-maintenance-section="runtime"'));
   assert.ok(active.includes('data-settings-service="true"'));
 });
@@ -1199,12 +1170,6 @@ test("SSR ready home shows management actions and plugin install wording", async
   assert.ok(html.includes(t("zh", "plugins.installLatest")) || html.includes(t("zh", "plugins.chooseVersion")));
   assert.ok(html.includes(t("zh", "plugins.toggleHint")));
   assert.ok(!html.includes(t("zh", "plugins.cleanup")), "cleanup is hidden unless dsh-spaces is misinstalled");
-  ctrl.setHomeTab("snapshots");
-  await flush();
-  const snap = ready(ctrl);
-  assert.ok(snap.includes(t("zh", "snapshots.create")));
-  assert.ok(snap.includes('data-snapshots-offline-hint="true"'));
-  assert.ok(!snap.includes("snapshot.restore"));
   ctrl.setHomeTab("runtime");
   await flush();
   const runtime = ready(ctrl);
@@ -2538,24 +2503,6 @@ test("a failure whose owning surface is no longer on screen falls back to the ba
   assert.ok(!html.includes('data-inline-error="detail:alpha"'), "the detail surface is not on screen");
 });
 
-test("a failure from a surface without an inline host stays visible in the banner", async () => {
-  const api = fakeApi({
-    preview: async () => {
-      throw Object.assign(new Error("nope"), { code: "workbench/invalid-input" });
-    },
-  });
-  const ctrl = controller(api);
-  await ctrl.poll();
-  ctrl.openSettings();
-  ctrl.setSettingsTab("snapshots");
-  await flush();
-  ctrl.preview({ kind: "snapshot.create" });
-  await flush();
-  assert.equal(ctrl.getSnapshot().requestOrigin, "backups");
-  const html = ready(ctrl);
-  assert.equal(html.split(t("zh", "app.invalidInput")).length - 1, 1, "the backups failure is shown in the banner");
-});
-
 test("a failed preview keeps the settings surface open so the reason stays in place", async () => {
   const api = fakeApi({
     preview: async () => {
@@ -2580,7 +2527,6 @@ test("a failed preview keeps the settings surface open so the reason stays in pl
 test("an empty list offers the next step", async () => {
   const api = fakeApi({
     state: async () => state({ spaces: [manager] }),
-    snapshots: async () => [],
   });
   const ctrl = controller(api);
   await ctrl.poll();
@@ -2591,11 +2537,7 @@ test("an empty list offers the next step", async () => {
   assert.ok(spaces.includes('data-empty="spaces"'), "the space list says what is missing");
   assert.ok(spaces.includes(t("zh", "app.newSpace")), "and offers the next step");
 
-  ctrl.setSettingsTab("snapshots");
-  await flush();
-  const backups = ready(ctrl);
-  assert.ok(backups.includes('data-empty="backups"'));
-  assert.ok(backups.includes(t("zh", "snapshots.create")));
+
 });
 
 test("a space without plugins points at the plugin search", async () => {

@@ -12,6 +12,14 @@ export const DSH_DEFAULT_CHANNEL = "latest";
 /** Oldest DSH runtime a space may be pinned to and still start. */
 export const SPACES_MIN_DSH_VERSION = "0.2.0-rc.2";
 
+
+/** Managed runtime tree layout: package root plus the CLI entry relative to it. */
+export interface RuntimeLayout {
+  version: string;
+  root: string;
+  binRelative: string;
+}
+
 export interface RuntimeRef {
   bin: string;
   version: string;

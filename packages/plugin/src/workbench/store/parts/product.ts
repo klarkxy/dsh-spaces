@@ -2,7 +2,7 @@
  * The product reads of the workbench client.
  *
  * This part owns what the client reads from the supervisor: the plugin
- * catalog, the library, the snapshots, the runtimes, the settings, the logs,
+ * catalog, the library, the runtimes, the settings, the logs,
  * the templates and the space detail. The code moves unchanged from
  * `workbench/store.ts`.
  */
@@ -155,19 +155,6 @@ export abstract class ProductPart extends JobPart {
     }, (message) => {
       if (!this.stillOpen(cycle)) return;
       this.patch({ libraryStatus: "error", readError: this.readErrors("library", message) });
-    });
-  };
-
-  loadSnapshots = (): Promise<void> => {
-    const cycle = this.cycle;
-    this.patch({ snapshotsStatus: "loading", readError: this.readErrors("snapshots") });
-    return this.wrap(async () => {
-      const snapshots = await this.api.snapshots();
-      if (!this.stillOpen(cycle)) return;
-      this.patch({ snapshots: Array.isArray(snapshots) ? snapshots : [], snapshotsStatus: "ready", readError: this.readErrors("snapshots") });
-    }, (message) => {
-      if (!this.stillOpen(cycle)) return;
-      this.patch({ snapshotsStatus: "error", readError: this.readErrors("snapshots", message) });
     });
   };
 

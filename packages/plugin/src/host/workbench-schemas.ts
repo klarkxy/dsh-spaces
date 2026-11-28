@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { SNAPSHOT_ID_RE } from "../../../../src/shared/snapshots";
 import { SPACE_NAME_RE } from "../../../../src/shared/types";
 import { isExactRuntimeVersion } from "../../../../src/shared/runtime";
 import { MAX_SPACE_ICON_DATA_URL_CHARS } from "../../../../src/shared/space-icon";
@@ -32,7 +31,6 @@ export const spaceNameSchema = z.string().regex(SPACE_NAME_RE, "invalid space na
 export const jobIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
 export const requestIdSchema = jobIdSchema;
 export const planIdSchema = jobIdSchema;
-export const snapshotIdSchema = z.string().regex(SNAPSHOT_ID_RE);
 export const pluginsQuerySchema = z.string().max(200);
 export const catalogIdSchema = z
   .string()
@@ -118,7 +116,6 @@ export const workbenchViewSchema = z
 export const workbenchJobResultSchema = z
   .object({
     spaceId: spaceIdSchema.optional(),
-    snapshotId: snapshotIdSchema.optional(),
     runtimeVersion: exactVersionSchema.optional(),
     dshVersion: exactVersionSchema.optional(),
     view: workbenchViewSchema.optional(),
@@ -279,17 +276,6 @@ export const workbenchSpaceDetailSchema = z
           .strict(),
       )
       .max(256),
-    snapshots: z
-      .array(
-        z
-          .object({
-            id: z.string(),
-            createdAt: z.string(),
-            runtimeVersion: z.union([z.string(), z.null()]),
-          })
-          .strict(),
-      )
-      .max(256),
     diagnostics: z
       .array(
         z
@@ -310,8 +296,7 @@ const createInputSchema = z
     displayName: displayNameSchema.optional(),
     icon: iconSchema.optional(),
     modelSource: z.enum(['main','local']).optional(),
-    browser: z.boolean().optional(),
-    base: z.enum(["web", "browser"]).optional(),
+    base: z.literal("web").optional(),
     baseVersion: exactVersionSchema.optional(),
   })
   .strict();
@@ -350,8 +335,6 @@ const coreWorkbenchCommandSchema = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.object({ kind: z.literal("plugin.cleanup-manager"), spaceId: spaceIdSchema }).strict(),
-  z.object({ kind: z.literal("snapshot.create") }).strict(),
-  z.object({ kind: z.literal("snapshot.delete"), snapshotId: snapshotIdSchema }).strict(),
   z.object({ kind: z.literal("space.runtime.set"), spaceId: spaceIdSchema, version: exactVersionSchema }).strict(),
   z.object({ kind: z.literal("runtime.remove"), version: exactVersionSchema }).strict(),
   z.object({ kind: z.literal("service.shutdown") }).strict(),
@@ -382,8 +365,6 @@ export const workbenchPlanRequestSchema = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.object({ kind: z.literal("plugin.cleanup-manager"), spaceId: spaceIdSchema }).strict(),
-  z.object({ kind: z.literal("snapshot.create") }).strict(),
-  z.object({ kind: z.literal("snapshot.delete"), snapshotId: snapshotIdSchema }).strict(),
   z.object({ kind: z.literal("space.runtime.set"), spaceId: spaceIdSchema, version: exactVersionSchema }).strict(),
   z.object({ kind: z.literal("runtime.remove"), version: exactVersionSchema }).strict(),
   z.object({ kind: z.literal("service.shutdown") }).strict(),
@@ -417,8 +398,6 @@ export const workbenchPlanSchema = z
       "plugin.remove",
       "plugin.toggle",
       "plugin.cleanup-manager",
-      "snapshot.create",
-      "snapshot.delete",
       "space.runtime.set",
       "runtime.remove",
       "service.shutdown",
@@ -448,18 +427,6 @@ export const workbenchPluginSchema = z
   .strict();
 
 export const workbenchPluginListSchema = z.array(workbenchPluginSchema).max(256);
-
-export const workbenchSnapshotSchema = z
-  .object({
-    id: snapshotIdSchema,
-    createdAt: isoDateSchema,
-    reason: z.string().max(200).optional(),
-    runtimeVersion: exactVersionSchema,
-    spaceIds: z.array(spaceIdSchema).max(256),
-    bytes: z.number().nonnegative(),
-    restorable: z.boolean(),
-  })
-  .strict();
 
 export const workbenchRuntimeSchema = z
   .object({

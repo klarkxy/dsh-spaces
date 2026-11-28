@@ -62,14 +62,6 @@ export class MaintenanceExecution extends MaintenancePlans {
           });
           this.markPlan(stored, "succeeded");
           return;
-        case "snapshot.create":
-          return await this.finishPlan(stored, () => withIrreversible(() => this.runSnapshotCreate(ctx)));
-        case "snapshot.delete": {
-          const snapshotId = stored.command.snapshotId;
-          await withIrreversible(() => this.runSnapshotDelete(snapshotId, ctx));
-          this.markPlan(stored, "succeeded");
-          return;
-        }
         case "space.runtime.set": {
           const command = stored.command;
           return await this.finishPlan(stored, () =>

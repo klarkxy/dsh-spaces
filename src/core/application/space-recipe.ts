@@ -1,5 +1,5 @@
 import { parseSpaceBaseSelection, type SpaceBaseSelection } from '../../shared/space-base';
-import { applyBrowserIsolationPatch, applyIsolationPatch, patchTextLooksIsolated } from "../domain/isolation";
+import { applyIsolationPatch, patchTextLooksIsolated } from "../domain/isolation";
 import { assertShareSecretFree } from "../../shared/share-secret-scan";
 import { FULL_SPACES_PACKAGE, isFullSpacesManagerSpec, isUnresolvedPluginAlias } from "../../shared/plugin-spec";
 import { isGitSpec } from "../../shared/plugin";
@@ -52,13 +52,13 @@ export function canonicalNpmInstallSpec(plugin: SpaceSharePlugin): string | null
   return expected;
 }
 
-export function validateImportedPatch(patch: string, spaceId: string, base: 'web'|'browser' = 'web'): string {
+export function validateImportedPatch(patch: string, spaceId: string): string {
   if (spaceId === "web") throw new Error("The web space cannot be imported onto.");
   if ((RESERVED_PROFILE_NAMES as readonly string[]).includes(spaceId)) {
     throw new Error(`The ${spaceId} space cannot be imported onto.`);
   }
-  const applied = base === "browser" ? applyBrowserIsolationPatch(patch, spaceId) : applyIsolationPatch(patch, spaceId, "profile.patch.yml");
-  if (base === "web" && !patchTextLooksIsolated(applied, spaceId)) {
+  const applied = applyIsolationPatch(patch, spaceId, "profile.patch.yml");
+  if (!patchTextLooksIsolated(applied, spaceId)) {
     throw new Error("The imported config does not isolate this space.");
   }
   if (/dshHomePath\s*\(\s*['"][^'"]*\.\./i.test(applied)) {
@@ -208,10 +208,14 @@ export async function applySpaceRecipe(
     return definitionFailed(error);
   }
 
+  if (parsed.source?.base === "browser") {
+    return definitionFailed(new Error("Browser spaces are no longer supported by this Spaces version. The archive was not imported."));
+  }
+
   let isolatedPatch: string | undefined;
   if (parsed.patch) {
     try {
-      isolatedPatch = validateImportedPatch(parsed.patch, spaceId, parsed.source?.base);
+      isolatedPatch = validateImportedPatch(parsed.patch, spaceId);
     } catch (error) {
       return definitionFailed(error);
     }

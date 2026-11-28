@@ -10,7 +10,6 @@ import type {
   WorkbenchPlanRequest,
   WorkbenchPlugin,
   WorkbenchRuntime,
-  WorkbenchSnapshot,
   WorkbenchStartupStatus,
   WorkbenchState,
   WorkbenchView,
@@ -77,14 +76,6 @@ export class WorkbenchManagerHost extends TypertRemoteService implements Workben
 
   async plugins(query: string): Promise<WorkbenchPlugin[]> {
     return this.guard((api) => api.plugins(query));
-  }
-
-  async snapshots(): Promise<WorkbenchSnapshot[]> {
-    return this.guard((api) => api.snapshots());
-  }
-
-  async snapshot(id: string): Promise<WorkbenchSnapshot> {
-    return this.guard((api) => api.snapshot(id));
   }
 
   async runtimes(): Promise<WorkbenchRuntime[]> {

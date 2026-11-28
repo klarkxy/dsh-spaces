@@ -124,7 +124,7 @@ test("export records plugin composition and omits host packages", () => {
 
 test("export omits bundled components even when they are not marked protected", () => {
   assert.equal(pluginToShare({ name: "@dsh-spaces/plugin", requestedSpec: "0.5.0", resolvedVersion: "0.5.0", protected: false }), null);
-  for (const name of new Set(Object.entries(COMPONENT_PAYLOAD_PACKAGES).filter(([component])=>component!=="browser").map(([,name])=>name))) {
+  for (const name of new Set(Object.values(COMPONENT_PAYLOAD_PACKAGES))) {
     assert.equal(pluginToShare({
       name,
       requestedSpec: "file:H:/private-home/hub/components/component.tgz",
@@ -351,14 +351,6 @@ test("exportSpaceArchive keeps bundle order for range and hub-cache plugins", ()
 
 
 
-
-test("Browser shares identify the base release instead of a manual installation of the base package", () => {
-  const plugin = { name: COMPONENT_PAYLOAD_PACKAGES.browser, requestedSpec: "file:H:/private/browser.tgz", resolvedVersion: "0.4.0", protected: false };
-  assert.equal(pluginToShare(plugin), null);
-  const share = buildSpaceShare({ displayName: 'Browser', plugins: [plugin], base: 'browser', baseVersion: '0.4.0', dshVersion: '0.2.1-rc.2' });
-  assert.deepEqual(share.manifest.source, { base: 'browser', baseVersion: '0.4.0', dshVersion: '0.2.1-rc.2' });
-  assert.deepEqual(share.plugins, []);
-});
 
 test("secret scan accepts apiKeyEnv names but still rejects literal keys and managed refs", () => {
   assert.deepEqual(

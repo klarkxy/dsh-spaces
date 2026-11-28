@@ -17,7 +17,6 @@ import type {
   WorkbenchPlanRequest,
   WorkbenchPlugin,
   WorkbenchRuntime,
-  WorkbenchSnapshot,
   WorkbenchState,
 } from "../../../../../src/shared/workbench";
 import type {
@@ -28,14 +27,13 @@ import type {
   WorkbenchProductOutcome,
 } from "../../../../../src/shared/workbench-product";
 import type { WorkbenchLogEntry } from "../../../../../src/shared/workbench-log";
-import type { BlueprintUiState } from "../blueprint-session";
 import type { WorkbenchLocale } from "../i18n";
 import type { StorageLike } from "../persistence";
 import type { ViewFrameState, ViewMessageEvent } from "../view-session";
 
 export type { SpaceImportResult };
 
-export type HomeTab = "overview" | "spaces" | "plugins" | "snapshots" | "runtime" | "templates" | "blueprints";
+export type HomeTab = "overview" | "spaces" | "plugins" | "runtime" | "templates";
 
 export type CreateDialogMode = "blank" | "template" | "import";
 
@@ -164,8 +162,6 @@ export interface WorkbenchUiState {
   catalogStatus: "idle" | "loading" | "ready" | "error";
   library: WorkbenchLibraryItem[];
   libraryStatus: "idle" | "loading" | "ready" | "error";
-  snapshots: WorkbenchSnapshot[];
-  snapshotsStatus: "idle" | "loading" | "ready" | "error";
   runtimes: WorkbenchRuntime[];
   runtimesStatus: "idle" | "loading" | "ready" | "error";
   templates: SpaceTemplate[];
@@ -186,7 +182,6 @@ export interface WorkbenchUiState {
     application: "applied" | "restart-required";
     spaceIds: string[];
   } | null;
-  blueprint: BlueprintUiState;
 }
 
 export type WorkbenchReadSurface =
@@ -195,7 +190,7 @@ export type WorkbenchReadSurface =
   | "library"
   | "plugins"
   | "templates"
-  | "snapshots"
+
   | "runtimes"
   | "package"
   | "diagnostics"

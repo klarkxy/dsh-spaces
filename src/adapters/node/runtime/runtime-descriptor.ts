@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import type { RuntimeRef } from "../../../shared/runtime";
-import type { SnapshotRuntime } from "../../../shared/snapshots";
+import type { RuntimeLayout } from "../../../shared/runtime";
 
 export function readRuntimeRef(bin: string | undefined): RuntimeRef | undefined {
   if (!bin || !existsSync(bin)) return undefined;
@@ -15,7 +15,7 @@ export function readRuntimeRef(bin: string | undefined): RuntimeRef | undefined 
 }
 
 /** Snapshot a managed prefix or the self-contained system package, never all global npm packages. */
-export function describeRuntime(ref: RuntimeRef | undefined, trustedPrefix?: string): SnapshotRuntime {
+export function describeRuntime(ref: RuntimeRef | undefined, trustedPrefix?: string): RuntimeLayout {
   if (!ref) throw new Error("No usable DSH runtime is selected.");
   const bin = resolve(ref.bin);
   const packageRoot = resolve(dirname(bin), "..");

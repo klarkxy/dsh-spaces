@@ -1,6 +1,5 @@
 import { VIEW_ENTRY_PATH } from "../../shared/space-host";
 import { SpaceBaseCreation } from './supervisor/base-creation';
-import { profileBase } from './profile/space-base';
 import { lstatSync } from "../../shared/node/filesystem";
 import { assertSupportedNode } from "../../shared/node-version";
 import { randomBytes } from "node:crypto";
@@ -43,15 +42,12 @@ import type {
   WorkbenchPlanRequest,
   WorkbenchPlugin,
   WorkbenchRuntime as WorkbenchRuntimeDto,
-  WorkbenchSnapshot,
   WorkbenchState,
   WorkbenchSpace,
   WorkbenchView,
 } from "../../shared/workbench";
 import type { WorkbenchStartupStatus } from "../../shared/workbench-startup";
 import { isWorkbenchProductCommand } from "../../shared/workbench-product";
-import { isSpacesBlueprintMethod, SPACES_BLUEPRINT_SEALED } from "../../shared/blueprint-sealed";
-import { requestsBrowserSpace, SPACES_BROWSER_SEALED } from "../../shared/browser-sealed";
 import type {
   WorkbenchHomeSettings,
   WorkbenchProductCommand,
@@ -61,11 +57,6 @@ import { parseWorkbenchProductCommand, parseWorkbenchProductRequest } from "../.
 import { WORKBENCH_PROTOCOL_VERSION, digestHomeIdentity, parseMutationContext } from "./server/workbench-protocol";
 import { parseHomeSettingsFile, readSettingsRecord, WorkbenchProductService } from "./products/workbench-products";
 import { listSpaceTemplates } from "./products/space-templates";
-import {
-  composeBlueprintRuntime,
-  inspectBlueprintRuntime,
-  resolveBlueprintModule,
-} from "./blueprint/blueprint-runtime";
 import { isCompatibleDshCliVersion } from "./products/spaces-service";
 import type { NodeSpacesService } from "./products/spaces-service";
 import {
@@ -95,7 +86,6 @@ import { STOP_KEPT_REASON, STOP_NOT_FORCED, WORKBENCH_ERROR, WorkbenchPublicErro
 import {
   expectKeys,
   expectObject,
-  parseId,
   parsePlanRequest,
   parseRequestId,
   parseSpaceName,
@@ -163,9 +153,11 @@ const REMOVED_COMMAND_KINDS = new Set([
   "controller.acquire",
   "recovery.resume",
   "space.verify",
-  ...(SPACES_BLUEPRINT_SEALED ? ["blueprint.apply"] : []),
+  "blueprint.apply",
+  "snapshot.create",
+  "snapshot.delete",
 ]);
-const REMOVED_PLAN_KINDS = new Set(["controller.release", "controller.shutdown", "snapshot.restore", "config.restore", "workbench.upgrade", "runtime.install", "runtime.upgrade"]);
+const REMOVED_PLAN_KINDS = new Set(["controller.release", "controller.shutdown", "snapshot.create", "snapshot.delete", "snapshot.restore", "config.restore", "workbench.upgrade", "runtime.install", "runtime.upgrade"]);
 
 /**
  * Independent web supervisor: stable 127.0.0.1 entry, HomeLease run
@@ -357,7 +349,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       setRuntimeStore: (store) => { this.runtimeStore = store; },
       diagnostics: () => this.diagnostics,
       setDiagnostics: (diagnostics) => { this.diagnostics = diagnostics; },
-      snapshotRoot: () => this.toolchain.snapshotRoot(),
       runtimeRoot: () => this.toolchain.runtimeRoot(),
       readHomeSettings: () => this.stateModel.readHomeSettings(),
       workbenchLog: () => this.workbenchLog(),
@@ -810,21 +801,22 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       case "plugins":
         expectKeys(body, [], ["query"]);
         return this.plugins(typeof body.query === "string" ? body.query : "");
-      case "snapshots":
-        expectKeys(body, []);
-        return this.snapshots();
-      case "snapshot":
-        expectKeys(body, ["id"]);
-        return this.snapshot(parseId(body.id));
       case "runtimes":
         expectKeys(body, []);
         return this.runtimes();
       case "backups":
         expectKeys(body, ["spaceId"]);
         return this.backups(parseSpaceName(body.spaceId));
-      case "product":
+      case "product": {
         expectKeys(body, ["request"]);
+        const method = body.request && typeof body.request === "object" && !Array.isArray(body.request)
+          ? (body.request as { method?: unknown }).method
+          : undefined;
+        if (typeof method === "string" && method.startsWith("blueprint.")) {
+          throw new WorkbenchPublicError("workbench/unsupported");
+        }
         return this.product(parseWorkbenchProductRequest(body.request));
+      }
       default: {
         // The canonical API surface is the only source of method names, so an
         // unhandled method is a compile error rather than a silent hole.
@@ -921,7 +913,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         version: publicPluginVersion(row.version),
       })),
       models: readSpaceModelConfig(this.home, id),
-      snapshots: [],
       diagnostics: this.lifecycle.reasons.map((message) => ({ level: "warning" as const, code: "WORKBENCH", message })),
     };
   }
@@ -931,8 +922,9 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     if (command?.kind === "creator.create" || command?.kind === "control.execute") {
       throw new WorkbenchPublicError("workbench/unsupported");
     }
-    if (SPACES_BROWSER_SEALED && command?.kind === 'space.create' && requestsBrowserSpace(command.input)) {
-      throw new WorkbenchPublicError('workbench/unsupported');
+    if (command?.kind === 'space.create') {
+      const input = command.input as { browser?: unknown; base?: unknown };
+      if (input.browser === true || input.base === 'browser') throw new WorkbenchPublicError('workbench/unsupported');
     }
     if (REMOVED_COMMAND_KINDS.has((command as { kind?: string }).kind ?? "")) {
       throw new WorkbenchPublicError("workbench/unsupported");
@@ -1090,24 +1082,17 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
   }
 
   async product(request: WorkbenchProductRequest): Promise<Awaited<ReturnType<WorkbenchApi["product"]>>> {
-    if (SPACES_BLUEPRINT_SEALED && isSpacesBlueprintMethod((request as { method?: string }).method ?? "")) {
+    if (!this.products) throw new WorkbenchPublicError("workbench/read-only");
+    const method = (request as { method?: unknown } | null)?.method;
+    if (typeof method === "string" && method.startsWith("blueprint.")) {
       throw new WorkbenchPublicError("workbench/unsupported");
     }
-    if (!this.products) throw new WorkbenchPublicError("workbench/read-only");
     return this.products.read(parseWorkbenchProductRequest(request));
   }
 
   async plugins(query: string): Promise<WorkbenchPlugin[]> {
     if (!this.maintenance) throw new WorkbenchPublicError("workbench/maintenance");
     return this.maintenance.plugins(query);
-  }
-  async snapshots(): Promise<WorkbenchSnapshot[]> {
-    if (!this.maintenance) throw new WorkbenchPublicError("workbench/maintenance");
-    return this.maintenance.snapshots();
-  }
-  async snapshot(id: string): Promise<WorkbenchSnapshot> {
-    if (!this.maintenance) throw new WorkbenchPublicError("workbench/maintenance");
-    return this.maintenance.snapshot(id);
   }
   async runtimes(): Promise<WorkbenchRuntimeDto[]> {
     if (!this.maintenance) throw new WorkbenchPublicError("workbench/maintenance");
@@ -1587,7 +1572,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       // can materialize files in the user's default web profile.
       prepareHome: injected.prepareHome ?? (async () => undefined),
       fetch: injected.fetch ?? this.fetchImpl,
-      base: name => profileBase(this.home, name),
       kill: async (pid: number, kind: KillKind) => {
         if (kind === "kill") {
           if (injected.kill) return injected.kill(pid, "kill");
@@ -1656,7 +1640,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     }
     switch (command.kind) {
       case "space.create":
-        return this.spaceCommands.createSpace({...command.input,...command.input.modelSource===undefined&&!command.input.browser&&command.input.base!=='browser'?{modelSource:'main' as const}:{}}, ctx);
+        return this.spaceCommands.createSpace({...command.input,...(command.input.modelSource===undefined?{modelSource:'main' as const}: {})}, ctx);
       case "space.update":
         return this.spaceCommands.updateSpace(command, ctx);
       case "space.reorder":
@@ -1771,10 +1755,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         const version = this.selectedPayload?.manifest.version;
         return typeof version === "string" && version.length > 0 ? version : null;
       },
-      runtimeBin: (spaceId) => (spaceId ? this.toolchain.resolveCliBin(spaceId) : (this.cli?.bin ?? this.options.bin)),
-      inspectRuntime: (options) => inspectBlueprintRuntime(options),
-      composeRuntime: (options, input) => composeBlueprintRuntime(options, input),
-      resolveModule: (options, input) => resolveBlueprintModule(options, input),
       diagnostics: (spaceId) => this.maintenanceGate.productDiagnostics(spaceId),
       workbenchLog: () => this.workbenchLog(),
       withWrite: (label, action) => this.lock.run(label, action),

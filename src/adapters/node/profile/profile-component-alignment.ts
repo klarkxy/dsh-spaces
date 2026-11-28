@@ -15,7 +15,7 @@ import { SPACES_COMPONENT_PACKAGES } from "../../../shared/plugin-spec";
 import { loadBoundAppBoot, type BoundAppBoot } from "./bound-app-boot";
 
 export const RETIRED_LLM_BRIDGE = "@dsh-spaces/llm-bridge";
-type SpacesComponent = Bridge | "browser";
+type SpacesComponent = Bridge;
 type Entry = { id?: unknown; name?: unknown; disabled?: unknown; group?: unknown; config?: unknown };
 type ObservedEntry = Entry & { inheritedDisabled: boolean; dynamicAncestry: boolean };
 type AppBoot = BoundAppBoot;
@@ -244,7 +244,6 @@ export async function alignProfileComponents(input: {
     pending.push(component);
   };
   for (const bridge of active) pendingCandidates(bridge);
-  if (existsSync(join(profile, "node_modules", "@dsh-spaces", "browser"))) pendingCandidates("browser");
   const cliVersion = input.cliVersion ?? declared.appBoot.getDshRuntimeVersion();
   const compatible = (appBoot: AppBoot, pkg: { name?: string }, exempt = false): void => {
     // Validate the same complete manifest contract the bound host evaluates,

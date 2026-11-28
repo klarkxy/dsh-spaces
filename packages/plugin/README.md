@@ -38,9 +38,9 @@ For development, `pnpm run dev:web` builds and links the checkout into the custo
 
 - Standard `dsh.bundle.patch` and `cordis.patch.yml` let the official CLI maintain the profile's bundle list.
 - `dsh.client` and `./client` supply the Web client through DSH's module loader and shared React.
-- Git installations and tarballs carry one immutable component group of the same build: supervisor, manager plugin, view bridge, Browser and the installation worker. Users do not need a second package or a separate source checkout at runtime.
+- Git installations and tarballs carry one immutable component group of the same build: supervisor, manager plugin, view bridge and the runtime installation worker. Users do not need a second package or a separate source checkout at runtime.
 - The create dialog offers the main space's models (default) or local configuration. Choosing the main space's models copies its routes, default model and the keys they reference into the new space once; the space detail can repeat that copy on request. Running spaces use their settings interface without stopping; stopped or crashed spaces receive file updates. Each space then calls its providers with its own configuration.
-- Spaces blueprint workflows are sealed while the core space system stabilizes. Blueprint creation, generation, preview, apply and share-code import/export return `workbench/unsupported`; ordinary templates and `.dshspace` shares remain available. The independent `@klarkxy/dsh-blueprint` package is not disabled.
+- Spaces blueprint workflows, the Browser base and online Home snapshots were removed on 2026-11-28. Old blueprint and snapshot requests return `workbench/unsupported`; ordinary templates and `.dshspace` shares remain available.
 - The supervisor allocates the manager under the existing Home locks; ordinary profiles never gain manager write remotes.
 - Unknown CLI versions, damaged identity, and another controller's lease are refused before initialization writes. Concurrent callers share startup but receive separate one-time entries.
 

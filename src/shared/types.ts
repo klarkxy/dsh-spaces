@@ -177,7 +177,6 @@ export const PLUGIN_CATALOG_SCHEMA_VERSION = 1;
 export const INSTALLABLE_PLUGIN_TIERS: readonly PluginTier[] = ["verified-npm", "verified-git"];
 
 export const PROTECTED_PLUGIN_PACKAGES = [
-  "@dsh-spaces/browser",
   "@dsh-spaces/view-bridge",
   "@deepseek-ai/dsh-base",
   "@deepseek-ai/dsh-web-app",

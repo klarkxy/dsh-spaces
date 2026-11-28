@@ -32,7 +32,6 @@ import {
 } from "../../src/adapters/node/home/home-lease.ts";
 import { HomeLockBusyError, HomeOperationLock } from "../../src/adapters/node/home/home-operation-lock.ts";
 import { digestHomeIdentity } from "../../src/adapters/node/server/workbench-protocol.ts";
-import { MANAGED_HOME_ENTRIES } from "../../src/shared/snapshots.ts";
 
 const temps: string[] = [];
 const children: ChildProcess[] = [];
@@ -147,16 +146,6 @@ process.stdout.write("RELEASED\\n");
     },
   };
 }
-
-test("control state directory is not a snapshot-managed home entry", () => {
-  assert.equal((MANAGED_HOME_ENTRIES as readonly string[]).includes(HOME_CONTROL_DIR_NAME), false);
-  assert.equal((MANAGED_HOME_ENTRIES as readonly string[]).includes(".dsh-spaces-control"), false);
-  const home = tempHome();
-  const lease = new HomeLease(home);
-  assert.equal(lease.controlDir, join(lease.home, HOME_CONTROL_DIR_NAME));
-  assert.equal(lease.controlDir.startsWith(join(home, "hub")), false);
-  assert.equal(lease.controlDir.startsWith(join(home, "profiles")), false);
-});
 
 test("path aliases resolve to one canonical control directory", () => {
   const home = tempHome();

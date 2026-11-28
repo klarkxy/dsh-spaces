@@ -1,8 +1,7 @@
-import { inside, lstatSync, realpathSync, samePath } from "../../../../src/shared/node/filesystem";
+import { inside, lstatSync, realpathSync } from "../../../../src/shared/node/filesystem";
 import { spawn } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { MANAGED_HOME_ENTRIES, RESTORE_STAGE_DIR } from "../../../../src/shared/snapshots";
 import { ensureNode, npmCliJs, setToolchainRoot } from "../../../../src/adapters/node/runtime/toolchain";
 
 export const PACK_TIMEOUT_MS = 240_000;
@@ -10,7 +9,6 @@ export const PACK_TIMEOUT_MS = 240_000;
 export interface PackedArtifacts {
   pluginArtifact: string;
   viewBridgeArtifact: string;
-  browserArtifact?: string;
 }
 
 export interface PackOneRequest {
@@ -25,7 +23,6 @@ export interface PackOneRequest {
 export interface PackArtifactsOptions {
   pluginPackageRoot: string;
   viewBridgeRoot: string;
-  browserRoot?: string;
   artifactDir: string;
   home: string;
   execPath: string;
@@ -36,7 +33,7 @@ export interface PackArtifactsOptions {
 }
 
 /**
- * Pack the installed plugin, view-bridge, and optional browser as local
+ * Pack the installed plugin and view-bridge as local
  * tarballs into a directory outside Home and outside the package itself.
  * Does not write tgz back into the plugin tree (avoids self-nesting).
  */
@@ -44,28 +41,20 @@ export async function packLocalArtifacts(options: PackArtifactsOptions): Promise
   const home = realDirectory(options.home);
   const pluginRoot = realDirectory(options.pluginPackageRoot);
   const viewRoot = realDirectory(options.viewBridgeRoot);
-  const browserRoot = options.browserRoot === undefined ? undefined : realDirectory(options.browserRoot);
   if (!home || !pluginRoot || !viewRoot) {
     return { reasons: ["Plugin or view-bridge package directory is missing."] };
-  }
-  if (options.browserRoot !== undefined && !browserRoot) {
-    return { reasons: ["browser package directory is missing."] };
   }
   if (!packageNameIs(pluginRoot, "dsh-spaces") || !packageNameIs(viewRoot, "@dsh-spaces/view-bridge")) {
     return { reasons: ["Artifact sources are not the installed Spaces plugin and view-bridge packages."] };
   }
-  if (browserRoot && !packageNameIs(browserRoot, "@dsh-spaces/browser")) {
-    return { reasons: ["Artifact sources are not the installed Spaces browser package."] };
-  }
-  if (containsTarball(join(pluginRoot, "lib")) || containsTarball(viewRoot) || (browserRoot && containsTarball(browserRoot))) {
+  if (containsTarball(join(pluginRoot, "lib")) || containsTarball(viewRoot)) {
     return { reasons: ["Refusing to pack a package that already contains a tarball."] };
   }
   const artifactDir = resolve(options.artifactDir);
   if (
     inside(home, artifactDir) ||
     inside(pluginRoot, artifactDir) ||
-    inside(viewRoot, artifactDir) ||
-    (browserRoot && inside(browserRoot, artifactDir))
+    inside(viewRoot, artifactDir)
   ) {
     return { reasons: ["Artifact directory must be outside Home and outside the plugin packages."] };
   }
@@ -112,30 +101,16 @@ export async function packLocalArtifacts(options: PackArtifactsOptions): Promise
       timeoutMs,
       env: options.env,
     });
-    const browserArtifact = browserRoot ? await pack({
-      packageRoot: browserRoot,
-      destination: dest,
-      npmCli: npm,
-      execPath: options.execPath,
-      timeoutMs,
-      env: options.env,
-    }) : undefined;
-    if (!isRealFile(pluginArtifact) || !isRealFile(viewBridgeArtifact) || (browserRoot && !browserArtifact)) {
-      return { reasons: ["npm pack did not produce tarballs."] };
-    }
-    if (browserRoot && browserArtifact && !isRealFile(browserArtifact)) {
+    if (!isRealFile(pluginArtifact) || !isRealFile(viewBridgeArtifact)) {
       return { reasons: ["npm pack did not produce tarballs."] };
     }
     if (
       inside(pluginRoot, pluginArtifact) ||
-      inside(viewRoot, viewBridgeArtifact) ||
-      (browserRoot && browserArtifact && inside(browserRoot, browserArtifact))
+      inside(viewRoot, viewBridgeArtifact)
     ) {
       return { reasons: ["Pack wrote a tarball back into the plugin directory."] };
     }
-    return { pluginArtifact, viewBridgeArtifact,
-      ...(browserArtifact ? { browserArtifact } : {}),
-    };
+    return { pluginArtifact, viewBridgeArtifact };
   } catch (error) {
     return { reasons: [error instanceof Error ? error.message : "npm pack failed."] };
   }
@@ -158,21 +133,6 @@ export function resolveNpmCli(execPath: string, toolsRoot?: string): string | un
     }
   }
   return npmCliJs();
-}
-
-export function validateSnapshotRoot(home: string, snapshotRoot: string): string | null {
-  if (!isAbsolute(snapshotRoot)) return null;
-  const real = realDirectory(snapshotRoot);
-  if (!real) return null;
-  const homeReal = realDirectory(home);
-  if (!homeReal) return null;
-  for (const entry of MANAGED_HOME_ENTRIES) {
-    const replaced = join(homeReal, entry);
-    if (samePath(real, replaced) || inside(replaced, real)) return null;
-  }
-  const restore = join(homeReal, RESTORE_STAGE_DIR);
-  if (samePath(real, restore) || inside(restore, real)) return null;
-  return real;
 }
 
 async function defaultNpmPack(request: PackOneRequest): Promise<string> {

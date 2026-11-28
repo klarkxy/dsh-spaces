@@ -28,8 +28,7 @@ const SETTINGS_TABS: Array<[SettingsTab, Parameters<typeof t>[1]]> = [
 
 function canonicalNavTab(tab: SettingsTab): SettingsTab {
   if (tab === "plugins") return "spaces";
-  if (tab === "blueprints") return "templates";
-  if (tab === "snapshots" || tab === "runtime" || tab === "advanced") return "overview";
+  if (tab === "runtime" || tab === "advanced") return "overview";
   return tab;
 }
 

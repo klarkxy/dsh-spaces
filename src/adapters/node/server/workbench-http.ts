@@ -7,10 +7,6 @@ import { redactPublicReason } from "../../../shared/public-reason";
 import { sanitizeLogText } from "../diagnostics/diagnostics";
 import { diagnosticCorrelation, diagnosticNested } from "../diagnostics/operation-log";
 import { MAX_SPACE_ICON_FILE_BYTES } from "../../../shared/space-icon";
-import {
-  isBlueprintLargeRequestMethod,
-  WORKBENCH_BLUEPRINT_REQUEST_BODY_LIMIT,
-} from "../../../shared/workbench-blueprint";
 import { MAX_WORKBENCH_SHARE_BASE64 } from "../../../shared/workbench-product";
 import { WORKBENCH_API_METHODS, WORKBENCH_QUIET_READS, type WorkbenchApiMethod } from "../../../shared/workbench";
 
@@ -355,7 +351,7 @@ async function handleApi(
     return;
   }
   const readLimit = method === "product"
-    ? Math.max(WORKBENCH_PRODUCT_SHARE_BODY_LIMIT, WORKBENCH_BLUEPRINT_REQUEST_BODY_LIMIT)
+    ? WORKBENCH_PRODUCT_SHARE_BODY_LIMIT
     : WORKBENCH_HTTP_BODY_LIMIT;
   let payload: unknown;
   let bytes = 0;
@@ -558,7 +554,6 @@ function productMethodOf(body: unknown): string | null {
 
 function productRequestWithinLimit(productMethod: string | null, bytes: number): boolean {
   if (productMethod === "share.previewImport") return bytes <= WORKBENCH_PRODUCT_SHARE_BODY_LIMIT;
-  if (isBlueprintLargeRequestMethod(productMethod ?? "")) return bytes <= WORKBENCH_BLUEPRINT_REQUEST_BODY_LIMIT;
   return bytes <= WORKBENCH_HTTP_BODY_LIMIT;
 }
 

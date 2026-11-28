@@ -11,7 +11,7 @@ import { endpointHomeId, endpointServiceEpoch, readEndpointFile, SUPERVISOR_ENDP
 import { hostProcessDiagnosticLogger } from "../diagnostics/host-log";
 
 /** Called only by a new launch, with the owner observed when that launch began. */
-export function retirePreviousSupervisor(home: string, previousOwner: HomeControlOwner | undefined, allowRealHome: boolean, snapshotRoot?: string): void {
+export function retirePreviousSupervisor(home: string, previousOwner: HomeControlOwner | undefined, allowRealHome: boolean): void {
   const lease = new HomeLease(home, { allowRealHome });
   const inspection = lease.inspect();
   if (!inspection.held && !previousOwner) return;
@@ -34,7 +34,7 @@ export function retirePreviousSupervisor(home: string, previousOwner: HomeContro
           { pid: dead.owner.pid, label: dead.owner.label, startedAt: dead.owner.startedAt },
         );
       }
-      if (operationLock.inspect().held || hasUnfinishedMaintenance(home, snapshotRoot)) {
+      if (operationLock.inspect().held || hasUnfinishedMaintenance(home)) {
         throw new Error("Unfinished Home maintenance evidence was retained. The previous controller lease was not retired.");
       }
       const endpointPath = join(lease.controlDir, SUPERVISOR_ENDPOINT_FILE);

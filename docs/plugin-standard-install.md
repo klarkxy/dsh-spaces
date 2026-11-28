@@ -2,7 +2,7 @@
 
 支持 **Node.js 24.21 及以上的 24.x，以及 26.x**：DSH 宿主、Supervisor、托管运行时和开发工具均接受这两个范围。用于隔离桌面验收的官方 Desktop 0.2.1-rc.2 使用 Electron 44.7.0 内置的 Node 24.21.0，无需替换桌面版运行时。新安装的托管工具链仍默认 Node 26.10.0，已有受支持工具链保留；不自动升级或替换已有工具链。当前隔离桌面验收见 [Node 24 兼容记录](../tasks/archive/node24-desktop-20261020.md)。
 
-展示合同见 [宿主嵌入](host/embedding.md)，当前架构基线见 [现行架构](architecture.md)：初始化后留在原应用，空间栏在宿主内展开，右侧嵌入实际管理工作台及空间 WebUI。用于隔离验收的官方 Windows Desktop 0.2.1-rc.2 已通过本机隔离 Home，该历史记录也覆盖当时的原生 Browser Space；当前 Browser 入口封存，远程宿主未验收。下面的发行状态和旧验收记录不自动构成本批通过证据。
+展示合同见 [宿主嵌入](host/embedding.md)，当前架构基线见 [现行架构](architecture.md)：初始化后留在原应用，空间栏在宿主内展开，右侧嵌入实际管理工作台及空间 WebUI。用于隔离验收的官方 Windows Desktop 0.2.1-rc.2 已通过本机隔离 Home，该历史记录也覆盖当时的原生 Browser Space；Browser base 现已移除，远程宿主未验收。下面的发行状态和旧验收记录不自动构成本批通过证据。
 
 用户入口：已发布版本通过 npm 包名 `dsh-spaces` 安装预构建插件，也支持把 Git 根地址 `github:klarkxy/dsh-spaces` 交给 DSH 插件管理器，由根包的 `prepare` 构建脚本生成完整插件。普通 Web 再启动 DSH Web，打开左侧“工作台”并点击“初始化 Spaces”。官方 Desktop 在打开应用时后台初始化并启动管理服务，主界面保留，无需先点击初始化。两种入口都无需手动传入管理器、worker 或数据目录路径。故障政策见 [let it crash](let-it-crash.md)。
 

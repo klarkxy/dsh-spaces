@@ -18,7 +18,7 @@ test('the prepared repository root packs a complete runtime without checkout-onl
     assert.equal(packed.name, 'dsh-spaces');
     const files = new Set(packed.files);
     for (const file of PLUGIN_REQUIRED) assert.ok(files.has(`packages/plugin/${file}`), file);
-    assert.ok(!packed.files.some(file => /^(?:src|scripts|tests|catalog|\.sandbox|node_modules|packages\/blueprint)\//.test(file)));
+    assert.ok(!packed.files.some(file => /^(?:src|scripts|tests|catalog|\.sandbox|node_modules)\//.test(file)));
     const pkg = manifest(root);
     for (const spec of Object.values(pkg.dependencies ?? {})) {
       assert.ok(!/^(?:file:|link:|workspace:)/.test(spec), 'Git-installed runtime cannot depend on omitted checkout directories');

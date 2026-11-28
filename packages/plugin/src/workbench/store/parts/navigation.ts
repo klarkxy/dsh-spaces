@@ -15,17 +15,6 @@ import { workbenchRequestOrigin } from "../origin";
 import { PersistencePart } from "./persistence";
 
 export abstract class NavigationPart extends PersistencePart {
-  blueprintSourceSpaces = (): WorkbenchSpace[] => {
-    return this.workspaceSpaces().filter((space) => space.id !== "web");
-  };
-
-  openBlueprintGenerate = (spaceId: string): void => {
-    if (this.isManagerId(spaceId) || spaceId === "web") return;
-    this.selectHome();
-    this.setHomeTab("blueprints");
-    this.blueprint.openGenerate(spaceId);
-  };
-
   selectHome = (): void => {
     ++this.navigationIntent;
     this.clearRequestError();
@@ -100,12 +89,6 @@ export abstract class NavigationPart extends PersistencePart {
       // after a successful read, but never schedule after a discovery failure.
       if (this.stillOpen(cycle)) this.schedulePoll();
     }
-  };
-
-  openBlueprintUse = (): void => {
-    this.selectHome();
-    this.setHomeTab("blueprints");
-    this.blueprint.setMode("use");
   };
 
   enterCreated = (): void => {

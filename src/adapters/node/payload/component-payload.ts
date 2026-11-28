@@ -26,7 +26,6 @@ export const COMPONENT_PAYLOAD_NAMES = [
   "supervisor",
   "manager-plugin",
   "view-bridge",
-  "browser",
   "installation-worker",
 ] as const;
 
@@ -36,7 +35,6 @@ export const COMPONENT_PAYLOAD_PACKAGES: Record<ComponentPayloadName, string> = 
   supervisor: "@dsh-spaces/supervisor",
   "manager-plugin": "dsh-spaces",
   "view-bridge": "@dsh-spaces/view-bridge",
-  browser: "@dsh-spaces/browser",
   "installation-worker": "@dsh-spaces/supervisor",
 };
 
@@ -44,8 +42,7 @@ export const COMPONENT_PAYLOAD_ENTRIES: Record<ComponentPayloadName, string> = {
   supervisor: "lib/supervisor/index.js",
   "manager-plugin": "lib/index.js",
   "view-bridge": "lib/view-bridge/lib/index.js",
-  browser: "lib/browser/lib/index.js",
-  "installation-worker": "lib/supervisor/snapshot-worker.mjs",
+  "installation-worker": "lib/supervisor/runtime-install-worker.mjs",
 };
 
 /**
@@ -84,18 +81,13 @@ export const COMPONENT_PAYLOAD_REQUIRED_FILES: Record<ComponentPayloadName, read
     "lib/view-bridge/lib/settings.js",
     "lib/view-bridge/lib/typert.host.js",
   ],
-  browser: [
-    "lib/browser/package.json", "lib/browser/cordis.patch.yml", "lib/browser/lib/index.js",
-    "lib/browser/lib/client.js", "lib/browser/lib/typert.host.js",
-  ],
-  "installation-worker": ["lib/supervisor/snapshot-worker.mjs"],
+  "installation-worker": ["lib/supervisor/runtime-install-worker.mjs"],
 };
 
 export const COMPONENT_PAYLOAD_OPTIONAL_FILES: Record<ComponentPayloadName, readonly string[]> = {
   supervisor: ["lib/supervisor/LICENSE"],
   "manager-plugin": ["LICENSE"],
   "view-bridge": ["lib/view-bridge/LICENSE"],
-  browser: ["lib/browser/LICENSE"],
   "installation-worker": [],
 };
 
@@ -103,7 +95,6 @@ const IDENTITY_JSON: Record<ComponentPayloadName, string> = {
   supervisor: "lib/supervisor/package.json",
   "manager-plugin": "package.json",
   "view-bridge": "lib/view-bridge/package.json",
-  browser: "lib/browser/package.json",
   "installation-worker": "lib/supervisor/package.json",
 };
 
@@ -699,12 +690,10 @@ const MAX_TAR_LIST_BYTES = 256 * 1024;
 const DIGEST_ID_LENGTH = 32;
 const PLUGIN_ARCHIVE_PREFIX = "dsh-spaces-plugin";
 const VIEW_BRIDGE_ARCHIVE_PREFIX = "dsh-spaces-view-bridge";
-const BROWSER_ARCHIVE_PREFIX = "dsh-spaces-browser";
 
 export type ComponentArtifactPaths = {
   pluginArtifact: string;
   viewBridgeArtifact: string;
-  browserArtifact: string;
 };
 
 export interface ComponentArtifactInspection {
@@ -727,7 +716,7 @@ export async function validateComponentPayloadArtifacts(
   assertPackedMatchesPayload(await inspectComponentPayloadArtifacts(current, artifacts), current);
 }
 
-function bridgeFiles(payload: ValidatedComponentPayload, name: "view-bridge" | "browser"): string[] {
+function bridgeFiles(payload: ValidatedComponentPayload, name: "view-bridge"): string[] {
   const prefix = `lib/${name}/`;
   return payload.manifest.components[name].files.map((file) => {
     if (!file.path.startsWith(prefix)) {
@@ -737,7 +726,7 @@ function bridgeFiles(payload: ValidatedComponentPayload, name: "view-bridge" | "
   });
 }
 
-function assertBridgeMatchesPayload(payload: ValidatedComponentPayload, name: "view-bridge" | "browser", artifact: ComponentArtifactInspection): void {
+function assertBridgeMatchesPayload(payload: ValidatedComponentPayload, name: "view-bridge", artifact: ComponentArtifactInspection): void {
   const component = payload.manifest.components[name];
   const prefix = `lib/${name}/`;
   if (artifact.version !== component.version || artifact.packageName !== component.packageName) {
@@ -751,22 +740,21 @@ function assertBridgeMatchesPayload(payload: ValidatedComponentPayload, name: "v
 }
 
 async function inspectComponentPayloadArtifacts(payload: ValidatedComponentPayload, artifacts: ComponentArtifactPaths) {
-  const [plugin, viewBridge, browser] = await Promise.all([
+  const [plugin, viewBridge] = await Promise.all([
     inspectPluginArchive(artifacts.pluginArtifact),
     inspectArtifact(artifacts.viewBridgeArtifact, COMPONENT_PAYLOAD_PACKAGES["view-bridge"], bridgeFiles(payload, "view-bridge"), VIEW_BRIDGE_ARCHIVE_PREFIX),
-    inspectArtifact(artifacts.browserArtifact, COMPONENT_PAYLOAD_PACKAGES.browser, bridgeFiles(payload, "browser"), BROWSER_ARCHIVE_PREFIX),
   ]);
-  return { plugin, viewBridge, browser };
+  return { plugin, viewBridge };
 }
 
 function assertPackedMatchesPayload(
-  packed: { plugin: ComponentArtifactInspection; viewBridge: ComponentArtifactInspection; browser: ComponentArtifactInspection },
+  packed: { plugin: ComponentArtifactInspection; viewBridge: ComponentArtifactInspection },
   payload: ValidatedComponentPayload,
 ): void {
   if (packed.plugin.packageName !== COMPONENT_PAYLOAD_PACKAGES["manager-plugin"]) {
     fail("Packed plugin is not the official Spaces plugin.");
   }
-  if (packed.viewBridge.packageName !== COMPONENT_PAYLOAD_PACKAGES["view-bridge"] || packed.browser.packageName !== COMPONENT_PAYLOAD_PACKAGES.browser) {
+  if (packed.viewBridge.packageName !== COMPONENT_PAYLOAD_PACKAGES["view-bridge"]) {
     fail("Packed workbench artifacts are not official packages.");
   }
   if (packed.plugin.version !== payload.manifest.components["manager-plugin"].version) {
@@ -775,12 +763,7 @@ function assertPackedMatchesPayload(
   if (packed.viewBridge.version !== payload.manifest.components["view-bridge"].version) {
     fail("Packed view-bridge version does not match the staged view-bridge.");
   }
-  if (packed.browser.version !== payload.manifest.components.browser.version) {
-    fail("Packed browser version does not match the staged browser.");
-  }
-  for (const [name, artifact] of [["view-bridge", packed.viewBridge], ["browser", packed.browser]] as const) {
-    assertBridgeMatchesPayload(payload, name, artifact);
-  }
+  assertBridgeMatchesPayload(payload, "view-bridge", packed.viewBridge);
   for (const file of payload.files) {
     if (packed.plugin.files[file.path] !== file.sha256) {
       fail("Packed workbench plugin does not match the staged payload.");

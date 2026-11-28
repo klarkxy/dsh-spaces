@@ -93,7 +93,7 @@ test("sealed blueprint product reads and apply are unsupported without creating 
   const before = await handle.runtime.state();
   await assert.rejects(
     () => handle.runtime.submit(
-      { kind: "blueprint.apply", planId: "sealed-plan" },
+      { kind: "blueprint.apply", planId: "sealed-plan" } as never,
       "req-blueprint-sealed",
       { serviceEpoch: before.serviceEpoch, expectedRevision: before.revision },
     ),
@@ -102,9 +102,47 @@ test("sealed blueprint product reads and apply are unsupported without creating 
       return true;
     },
   );
+  for (const kind of ["snapshot.create", "snapshot.delete"]) {
+    await assert.rejects(
+      () => handle.runtime.submit(
+        { kind, snapshotId: "11111111-1111-1111-1111-111111111111" } as never,
+        `req-${kind}`,
+        { serviceEpoch: before.serviceEpoch, expectedRevision: before.revision },
+      ),
+      (error: unknown) => {
+        assert.equal((error as { code?: string }).code, "workbench/unsupported", kind);
+        return true;
+      },
+    );
+  }
   const after = await handle.runtime.state();
   assert.equal(after.jobs.some((job) => job.requestId === "req-blueprint-sealed"), false);
+  assert.equal(after.jobs.some((job) => job.requestId.startsWith("req-snapshot.")), false);
   assert.equal((await handle.runtime.product({ method: "settings" })).method, "settings");
+});
+
+test("an existing Browser profile cannot start and its manifest is left unchanged", async () => {
+  const home = tempHome();
+  const id = writeSpace(home, "browser", {
+    dsh: { profile: { spacesBase: "browser", baseVersion: "0.4.0" } },
+  });
+  const manifestPath = join(home, "profiles", id, "package.json");
+  const beforeBytes = readFileSync(manifestPath);
+  const handle = await startSupervisor(home);
+  const before = await handle.runtime.state();
+  await handle.runtime.submit(
+    { kind: "space.start", spaceId: id },
+    "req-browser-start",
+    { serviceEpoch: before.serviceEpoch, expectedRevision: before.revision },
+  );
+  await waitUntil(async () => {
+    const job = await handle.runtime.job("req-browser-start");
+    return job.status === "failed";
+  }, "browser start failure");
+  const job = await handle.runtime.job("req-browser-start");
+  assert.equal(job.error?.code, "workbench/unsupported");
+  assert.match(job.error?.message ?? "", /Browser spaces are no longer supported/);
+  assert.equal(readFileSync(manifestPath).toString("utf8"), beforeBytes.toString("utf8"));
 });
 
 test("sealed Browser creation aliases and catalog cannot create jobs or profiles", async () => {
@@ -515,7 +553,7 @@ function writeInterruptedPlan(
 function writeProfile(home: string, name: string, pkg: unknown = {}): void {
   const dir = join(home, "profiles", name);
   mkdirSync(dir, { recursive: true });
-  const record = pkg as { dependencies?: Record<string, string>; dsh?: { profile?: { bundles?: string[] } } };
+  const record = pkg as { dependencies?: Record<string, string>; dsh?: { profile?: Record<string, unknown> & { bundles?: string[] } } };
   const manifest = {
     ...record,
     dependencies: {
@@ -524,6 +562,7 @@ function writeProfile(home: string, name: string, pkg: unknown = {}): void {
     },
     dsh: {
       profile: {
+        ...(record.dsh?.profile ?? {}),
         bundles: [
           "@deepseek-ai/dsh-web-app",
           ...((record.dsh?.profile?.bundles ?? []).filter((item) => item !== "@deepseek-ai/dsh-web-app")),
@@ -651,12 +690,8 @@ function fakeMaintenance(): WorkbenchMaintenance {
       serviceEpoch: "a".repeat(64),
       stateRevision: "b".repeat(64),
     }),
-    execute: async () => ({ snapshotId: "snap-1" }),
+    execute: async () => undefined,
     plugins: async () => [{ id: "p", title: "p", packageName: "p", description: "", version: "1.0.0", installedIn: [], protected: false }],
-    snapshots: async () => [],
-    snapshot: async () => {
-      throw new Error("missing");
-    },
     runtimes: async () => [],
     backups: async () => [],
   };
@@ -988,7 +1023,7 @@ test("maintenance polling preserves inventory during a Home swap and reads live 
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   const observed = await handle.runtime.state();
   const context = { serviceEpoch: observed.serviceEpoch, expectedRevision: observed.revision };
-  await handle.runtime.preview({ kind: "snapshot.create" }, context);
+  await handle.runtime.preview({ kind: "runtime.remove", version: "0.2.0" }, context);
   await handle.runtime.submit({ kind: "plan.execute", planId: "maint-plan" }, "inventory-swap", context);
   try {
     await waitUntil(async () => (await handle.runtime.job("inventory-swap")).phase === "stage", "maintenance stage");
@@ -1038,10 +1073,10 @@ test("jobs.submit is idempotent and maintenance preview is delegated", async () 
   await waitJob(handle.origin, cookie, "upd-1");
 
   const preview = await mutate(handle.origin, cookie, "preview", {
-    request: { kind: "snapshot.create" },
+    request: { kind: "runtime.remove", version: "0.2.0" },
   });
   assert.equal(preview.body.ok, true);
-  assert.deepEqual(delegated, ["snapshot.create"]);
+  assert.deepEqual(delegated, ["runtime.remove"]);
 });
 
 test("web stop escalates to owned-tree termination after a cooperative timeout", async () => {
@@ -1956,18 +1991,13 @@ function writePayload(pluginRoot: string, marker = "payload"): ValidatedComponen
     ["lib/client.js", "export {};\n"],
     ["lib/supervisor/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.supervisor)],
     ["lib/supervisor/index.js", "export {};\n"],
-    ["lib/supervisor/snapshot-worker.mjs", "export {};\n"],
+    ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"], true)],
     ["lib/view-bridge/cordis.patch.yml", `- insert:\n    - id: dsh-spaces-view-bridge\n      name: '${COMPONENT_PAYLOAD_PACKAGES["view-bridge"]}'\n      config: {}\n- id: settings\n  disabled: true\n- insert:\n    - id: dsh-spaces-settings\n      name: '${COMPONENT_PAYLOAD_PACKAGES["view-bridge"]}/settings'\n`],
     ["lib/view-bridge/lib/index.js", "export {};\n"],
     ["lib/view-bridge/lib/client.js", "export {};\n"],
     ["lib/view-bridge/lib/settings.js", "export {};\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
-    ["lib/browser/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.browser)],
-    ["lib/browser/cordis.patch.yml", "browser: dummy\n"],
-    ["lib/browser/lib/index.js", "export {};\n"],
-    ["lib/browser/lib/client.js", "export {};\n"],
-    ["lib/browser/lib/typert.host.js", "export {};\n"],
     ["lib/space-control.js", "export {};\n"],
     ["lib/supervisor/ui-engine/node_modules/playwright-core/package.json", `${JSON.stringify({ name: "playwright-core", version: "1.62.1" })}\n`],
     ["lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs", "export {};\n"],
@@ -1997,12 +2027,11 @@ function packNpmTar(sourceDir: string, destTgz: string): string {
 function packPayloadArtifacts(
   payload: ValidatedComponentPayload,
   destDir: string,
-): { pluginArtifact: string; viewBridgeArtifact: string; browserArtifact: string } {
+): { pluginArtifact: string; viewBridgeArtifact: string } {
   mkdirSync(destDir, { recursive: true });
   return {
     pluginArtifact: packNpmTar(payload.packageRoot, join(destDir, "plugin.tgz")),
     viewBridgeArtifact: packNpmTar(join(payload.packageRoot, "lib", "view-bridge"), join(destDir, "view.tgz")),
-    browserArtifact: packNpmTar(join(payload.packageRoot, "lib", "browser"), join(destDir, "browser.tgz")),
   };
 }
 
@@ -2313,7 +2342,7 @@ test("registered spaces keep their pin; unregistered profiles and stale meta sta
 
 test("a create following the main space fails in prepare when no main space is connected", async () => {
   const home = tempHome();
-  const handle = await startSupervisor(home, { runtimeRoot: join(home, "runtimes"), snapshotWorkerFile: writeFakeRuntimeWorker(home) });
+  const handle = await startSupervisor(home, { runtimeRoot: join(home, "runtimes"), runtimeInstallWorkerFile: writeFakeRuntimeWorker(home) });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   await mutate(handle.origin, cookie, "submit", {
     command: { kind: "space.create", input: { name: "follows-main" } },
@@ -2330,7 +2359,7 @@ test("a new space pins the host DSH version", async () => {
   const runtimeRoot = join(home, "runtimes");
   const handle = await startSupervisor(home, {
     runtimeRoot,
-    snapshotWorkerFile: writeFakeRuntimeWorker(home),
+    runtimeInstallWorkerFile: writeFakeRuntimeWorker(home),
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   const created = await mutate(handle.origin, cookie, "submit", {
@@ -2697,7 +2726,7 @@ test("startup performs no official plugin installs on the manager", async () => 
 
 test("bridge packages declare peer ranges covering the supported DSH minimum", () => {
   const root = dirname(fileURLToPath(import.meta.url));
-  for (const name of ["view-bridge", "browser"]) {
+  for (const name of ["view-bridge"]) {
     const pkg = JSON.parse(
       readFileSync(join(root, "..", "..", "packages", name, "package.json"), "utf8"),
     ) as { peerDependencies?: Record<string, string> };
@@ -2743,7 +2772,7 @@ test("a create that installs a missing runtime reports the install phase and res
   const runtimeRoot = join(home, "runtimes");
   const handle = await startSupervisor(home, {
     runtimeRoot,
-    snapshotWorkerFile: writeFakeRuntimeWorker(home),
+    runtimeInstallWorkerFile: writeFakeRuntimeWorker(home),
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   const submittedResponse = await mutate(handle.origin, cookie, "submit", {
@@ -2786,7 +2815,7 @@ test("a space.start submitted mid-install queues cleanly behind space.create and
   writeSpace(home, "running-one", {}, { dshVersion: "0.2.0-rc.2" });
   const handle = await startSupervisor(home, {
     runtimeRoot,
-    snapshotWorkerFile: writeFakeRuntimeWorker(home, true),
+    runtimeInstallWorkerFile: writeFakeRuntimeWorker(home, true),
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   await mutate(handle.origin, cookie, "submit", {
@@ -2825,7 +2854,7 @@ test("a create on the host runtime installs that version into the store and pins
   const runtimeRoot = join(home, "runtimes");
   const handle = await startSupervisor(home, {
     runtimeRoot,
-    snapshotWorkerFile: writeFakeRuntimeWorker(home),
+    runtimeInstallWorkerFile: writeFakeRuntimeWorker(home),
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   await mutate(handle.origin, cookie, "submit", {
@@ -2851,7 +2880,7 @@ test("space-scoped lifecycle plans execute across unrelated space mutations and 
   const handle = await startSupervisor(home, {
     now: () => new Date(nowMs),
     runtimeRoot,
-    snapshotWorkerFile: writeFakeRuntimeWorker(home, true),
+    runtimeInstallWorkerFile: writeFakeRuntimeWorker(home, true),
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   await mutate(handle.origin, cookie, "submit", {

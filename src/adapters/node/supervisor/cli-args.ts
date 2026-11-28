@@ -48,11 +48,7 @@ export function parseSupervisorArgs(argv: string[]): SupervisorCliOptions {
   if (flags["view-bridge-artifact"]) {
     options.viewBridgeArtifact = requirePath(flags["view-bridge-artifact"], "--view-bridge-artifact");
   }
-  if (flags["browser-artifact"]) {
-    options.browserArtifact = requirePath(flags["browser-artifact"], "--browser-artifact");
-  }
-  if (flags["snapshot-worker"]) options.snapshotWorkerFile = requirePath(flags["snapshot-worker"], "--snapshot-worker");
-  if (flags["snapshot-root"]) options.snapshotRoot = requirePath(flags["snapshot-root"], "--snapshot-root");
+  if (flags["runtime-install-worker"]) options.runtimeInstallWorkerFile = requirePath(flags["runtime-install-worker"], "--runtime-install-worker");
   if (flags["component-payload"]) {
     options.componentPayloadRoot = requirePath(flags["component-payload"], "--component-payload");
   }
@@ -72,9 +68,7 @@ export function supervisorCliArgs(options: SupervisorCliOptions): string[] {
   if (options.supervisorAssetRoot) args.push("--supervisor-asset-root", options.supervisorAssetRoot);
   if (options.pluginArtifact) args.push("--plugin-artifact", options.pluginArtifact);
   if (options.viewBridgeArtifact) args.push("--view-bridge-artifact", options.viewBridgeArtifact);
-  if (options.browserArtifact) args.push("--browser-artifact", options.browserArtifact);
-  if (options.snapshotWorkerFile) args.push("--snapshot-worker", options.snapshotWorkerFile);
-  if (options.snapshotRoot) args.push("--snapshot-root", options.snapshotRoot);
+  if (options.runtimeInstallWorkerFile) args.push("--runtime-install-worker", options.runtimeInstallWorkerFile);
   if (options.componentPayloadRoot) args.push("--component-payload", options.componentPayloadRoot);
   if (options.devCheckoutRoot) args.push("--dev-checkout", options.devCheckoutRoot);
   return args;
@@ -91,9 +85,7 @@ function flagName(token: string): string | undefined {
     "--supervisor-asset-root": "supervisor-asset-root",
     "--plugin-artifact": "plugin-artifact",
     "--view-bridge-artifact": "view-bridge-artifact",
-    "--browser-artifact": "browser-artifact",
-    "--snapshot-worker": "snapshot-worker",
-    "--snapshot-root": "snapshot-root",
+    "--runtime-install-worker": "runtime-install-worker",
     "--component-payload": "component-payload",
     "--dev-checkout": "dev-checkout",
     "--resume-mode": "resume-mode",

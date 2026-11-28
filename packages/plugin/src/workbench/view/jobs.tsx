@@ -12,7 +12,6 @@
 import React, { type ReactElement } from "react";
 import type { JobStatus, WorkbenchJob } from "../../../../../src/shared/workbench";
 import { StaggerItem, springSoft } from "../../../../../src/shared/ui/motion";
-import { BlueprintJobResult } from "../blueprint/apply";
 import { EmptyState } from "../empty-state";
 import { ImportResultCard } from "../product-ui";
 import { t, type WorkbenchLocale, type WorkbenchMessageKey } from "../i18n";
@@ -35,8 +34,6 @@ const JOB_KIND_KEYS: Record<string, WorkbenchMessageKey> = {
   "plugin.download": "jobs.kind.plugin.download",
   "plugin.library.remove": "jobs.kind.plugin.library.remove",
   "plugin.cleanup-manager": "jobs.kind.plugin.cleanup-manager",
-  "snapshot.create": "jobs.kind.snapshot.create",
-  "snapshot.delete": "jobs.kind.snapshot.delete",
   "runtime.remove": "jobs.kind.runtime.remove",
   "service.shutdown": "jobs.kind.service.shutdown",
   "settings.update": "jobs.kind.settings.update",
@@ -44,7 +41,6 @@ const JOB_KIND_KEYS: Record<string, WorkbenchMessageKey> = {
   "template.delete": "jobs.kind.template.delete",
   "template.create": "jobs.kind.template.create",
   "catalog.refresh": "jobs.kind.catalog.refresh",
-  "blueprint.apply": "jobs.kind.blueprint.apply",
   "plan.execute": "jobs.kind.plan.execute",
   "creator.create": "jobs.kind.creator.create",
   "control.execute": "jobs.kind.control.execute",
@@ -93,7 +89,6 @@ const JOB_PHASE_KEYS: Record<string, WorkbenchMessageKey> = {
   plugins: "jobs.phase.plugins",
   result: "jobs.phase.result",
   verify: "jobs.phase.verify",
-  snapshot: "jobs.phase.snapshot",
   shutdown: "jobs.phase.shutdown",
   done: "jobs.phase.done",
 };
@@ -130,8 +125,6 @@ export function jobMessageLabel(locale: WorkbenchLocale, message: string): strin
   if (!message || locale === "en" || /^DSH\s+/i.test(message)) return message;
   const exact: Record<string, string> = {
     "Stopping owned workspaces.": "正在停止托管空间",
-    "Creating a whole-home snapshot.": "正在创建整 Home 备份",
-    "Deleting the snapshot.": "正在删除备份",
     "Reinitializing the manager.": "正在重新初始化管理器",
     "Reading the main space model settings before writing.": "正在读取主空间模型配置",
   };
@@ -251,7 +244,6 @@ export function JobsList({
             {job.result?.product && (job.result.product.kind === "space.import" || job.result.product.kind === "template.create") ? (
               <ImportResultCard locale={locale} result={job.result.product.import} />
             ) : null}
-            <BlueprintJobResult locale={locale} job={job} />
             {job.canCancel ? (
               <button type="button" className="dsh-wb-btn" onClick={() => onCancel(job.id)}>
                 {t(locale, "jobs.cancel")}

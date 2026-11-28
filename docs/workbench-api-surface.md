@@ -24,8 +24,8 @@
 - `submit` / `preview` 携带 `{ serviceEpoch, expectedRevision }`，比较发生在 Supervisor 的串行执行边界。
 - 模型配置只通过封闭 command `space.models.sync` 或创建时的 `modelSource` 变更；手动同步在预览中携带主空间模型摘要，执行前重新读取并比较。运行中空间经自身 `settings` / `credentials` Remote 接口写入并保持运行，下一次请求生效；已停止或异常退出空间直接写配置文件。凭据值只进入内存和本机回环请求体，接口返回名称、设置状态和数量。
 - 产品读取与预览使用封闭的 `product(request)`，不接受任意方法名、路径或透传对象。
-- 新建空间使用配对的 `base` 与精确 `baseVersion`；版本查询按 base 返回，Browser 产品版本不能作为 DSH 框架版本。两者都省略的既有调用保留原默认语义；只传其中一个、未知 base 或冲突的旧 Browser 标记会被拒绝。本次为协议 2 的可选字段及封闭产品查询增量，不改变既有字段含义。
-- Spaces 蓝图工作流封存期间，`blueprint.source` / `generate` / `inspect` / `preview` / `apply` 返回 `workbench/unsupported`；保留旧 DTO 仅用于兼容识别和历史记录。
+- 新建空间使用配对的 `base` 与精确 `baseVersion`，当前只接受 `web`；版本查询按 base 返回。两者都省略的既有调用保留原默认语义；只传其中一个、未知 base 会被拒绝；`base: "browser"` 或旧的 `browser: true` 返回 `workbench/unsupported`（Browser base 已于 2026-11-28 移除）。
+- Spaces 蓝图工作流已于 2026-11-28 移除，`blueprint.*` 产品请求与 `blueprint.apply` 返回 `workbench/unsupported`。在线快照同日移除：`snapshot.create` / `snapshot.delete` 命令与计划返回 `workbench/unsupported`，`snapshots` / `snapshot` 读取方法已从 API 表删除。
 - Guide 属于独立服务与命名空间，不因名称相似而获得管理权限。`beginDesktopLaunch` 与 `desktopLaunchState` 都不带参数，仅身份确认的 Desktop 允许调用；普通 Web 和子空间拒绝。前者加入宿主按当前 Home 持有的一次 Desktop 启动，后者只读该次状态。两者都返回 Desktop 启动快照，不包含 Home 路径、命令或凭据，也不授予管理写入，不替代普通 Web 的显式初始化。
 - 已认证的管理通道可以只读调用 `startupStatus`。它观察 Supervisor 的启动状态，不改变 canonical `state` 的协议字段和含义。健康的旧 Supervisor 可以按现有 `state` 连接。尚未就绪且缺少 `startupStatus` 时，才是明确的兼容失败，不是另一次启动。不是所有缺少该接口的旧服务都因此被拒绝。
 

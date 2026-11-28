@@ -154,8 +154,6 @@ export function createWorkbenchRemote(connection: WorkbenchConnection): Workbenc
     preview: (request, context) => callWorkbench(connection, "preview", [request, context]),
     product: (request) => callWorkbench(connection, "product", [request]),
     plugins: (query) => callWorkbench(connection, "plugins", [query]),
-    snapshots: () => callWorkbench(connection, "snapshots", []),
-    snapshot: (id) => callWorkbench(connection, "snapshot", [id]),
     runtimes: () => callWorkbench(connection, "runtimes", []),
     backups: (spaceId) => callWorkbench(connection, "backups", [spaceId]),
   };

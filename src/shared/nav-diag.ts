@@ -15,7 +15,7 @@ const EVENTS = [
   "script-run", "replace-call",
 ] as const;
 const ROUTES = ["about-blank", "bootstrap", "native-portal", "view-entry", "loopback-other", "other", "invalid"] as const;
-const HASH_KINDS = ["none", "select", "selected", "rejected", "failed", "intent", "service-stop-preview", "browser", "other"] as const;
+const HASH_KINDS = ["none", "select", "selected", "rejected", "failed", "intent", "service-stop-preview" , "other"] as const;
 const TARGET_KINDS = ["settings", "space", "none"] as const;
 const STAGES = ["state", "view", "selection"] as const;
 const RESULTS = ["selected", "rejected"] as const;
@@ -81,7 +81,7 @@ export function createNavDiag(source: string, sink?: (row: NavDiagRecord) => voi
     "script-run": 1, "replace-call": 1
   };
   var routes = { "about-blank": 1, bootstrap: 1, "native-portal": 1, "view-entry": 1, "loopback-other": 1, other: 1, invalid: 1 };
-  var hashes = { none: 1, select: 1, selected: 1, rejected: 1, failed: 1, intent: 1, "service-stop-preview": 1, browser: 1, other: 1 };
+  var hashes = { none: 1, select: 1, selected: 1, rejected: 1, failed: 1, intent: 1, "service-stop-preview": 1, other: 1 };
   var targets = { settings: 1, space: 1, none: 1 };
   var stages = { state: 1, view: 1, selection: 1 };
   var results = { selected: 1, rejected: 1 };
@@ -147,7 +147,6 @@ export function createNavDiag(source: string, sink?: (row: NavDiagRecord) => voi
     if (hash === "#failed" || hash.indexOf("#failed/") === 0) return "failed";
     if (/^#intent\/create\/[1-9][0-9]{0,9}$/.test(hash)) return "intent";
     if (/^#service-stop-preview\/[1-9][0-9]{0,9}$/.test(hash)) return "service-stop-preview";
-    if (hash.indexOf("#browser/") === 0 || hash.indexOf("#browser-result/") === 0) return "browser";
     return "other";
   }
   function classifyTarget(value: any) {

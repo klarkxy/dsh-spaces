@@ -69,17 +69,11 @@ export function parsePlanRequest(input: unknown): WorkbenchPlanRequest {
       expectKeys(input, ["kind", "spaceId"]);
       return { kind, spaceId: parseSpaceId(input.spaceId) };
     }
-    case "snapshot.create": {
-      expectKeys(input, ["kind"]);
-      return { kind };
-    }
+    case "snapshot.create":
+    case "snapshot.delete":
     case "snapshot.restore":
     case "config.restore":
       throw new WorkbenchMaintenanceError("workbench/unsupported");
-    case "snapshot.delete": {
-      expectKeys(input, ["kind", "snapshotId"]);
-      return { kind, snapshotId: parseSnapshotId(input.snapshotId) };
-    }
     case "space.runtime.set": {
       expectKeys(input, ["kind", "spaceId", "version"]);
       return { kind, spaceId: parseSpaceId(input.spaceId), version: requireExactVersion(input.version) };
@@ -115,10 +109,6 @@ export function requestFromCommand(command: ResolvedCommand): WorkbenchPlanReque
       return { kind: command.kind, spaceId: command.spaceId, pluginId: command.pluginId, enabled: command.enabled };
     case "plugin.cleanup-manager":
       return { kind: command.kind, spaceId: command.spaceId };
-    case "snapshot.create":
-      return { kind: command.kind };
-    case "snapshot.delete":
-      return { kind: command.kind, snapshotId: command.snapshotId };
     case "space.runtime.set":
       return { kind: command.kind, spaceId: command.spaceId, version: command.version };
     case "runtime.remove":
@@ -167,13 +157,6 @@ function parsePackageName(value: unknown): string {
     throw new WorkbenchMaintenanceError("workbench/invalid-input");
   }
   rejectRawSpec(value);
-  return value;
-}
-
-function parseSnapshotId(value: unknown): string {
-  if (typeof value !== "string" || !value || value.length > 80 || value.includes("/") || value.includes("\\") || value.includes("..")) {
-    throw new WorkbenchMaintenanceError("workbench/invalid-input");
-  }
   return value;
 }
 

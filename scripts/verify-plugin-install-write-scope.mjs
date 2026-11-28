@@ -48,7 +48,6 @@ import {
   writeJson,
   writePnpmShim,
 } from "./lib/distribution-harness.mjs";
-import { copyLinkedTree } from "../src/adapters/node/snapshots/snapshot-store.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -357,14 +356,8 @@ function copyRoot(src, dest, fallbackRuntimeRoot) {
   mkdirSync(dirname(dest), { recursive: true });
   const st = lstatSync(src);
   if (st.isDirectory() && !st.isSymbolicLink()) {
-    try {
-      copyLinkedTree(src, dest, fallbackRuntimeRoot);
-      return { method: "copyLinkedTree" };
-    } catch (error) {
-      if (!String(error instanceof Error ? error.message : error).includes("External link")) throw error;
-      copyTreeRaw(src, dest);
-      return { method: "raw-external-links", error: error instanceof Error ? error.message : String(error) };
-    }
+    copyTreeRaw(src, dest);
+    return { method: "copyTreeRaw" };
   }
   if (st.isSymbolicLink()) {
     copyNodeRaw(src, dest);

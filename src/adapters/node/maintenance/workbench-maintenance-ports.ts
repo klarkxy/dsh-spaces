@@ -1,11 +1,10 @@
 import type { ProfileRegistry } from '../profile/profile-registry';
-import type { SnapshotExecutor } from '../snapshots/snapshot-executor';
 import type { RuntimeStore } from '../runtime/runtime-store';
 import type { DiagnosticsService } from '../diagnostics/diagnostics';
 import type { HomeOperationLock } from '../home/home-operation-lock';
 import type { ExactPluginSource } from '../../../shared/plugin-source';
 import type { ProfileStatus } from '../../../shared/types';
-import type { SnapshotRuntime } from '../../../shared/snapshots';
+import type { RuntimeLayout } from '../../../shared/runtime';
 import type { WorkbenchJobStep } from '../../../shared/workbench';
 import type { WorkbenchProductObservation } from '../../../shared/workbench-product';
 import type { WorkbenchJobContext } from './workbench-jobs';
@@ -37,7 +36,6 @@ export interface WorkbenchMaintenancePorts {
   home: string;
   registry: ProfileRegistry;
   lock: HomeOperationLock;
-  snapshots: SnapshotExecutor;
   runtimes: RuntimeStore;
   diagnostics: DiagnosticsService;
   managerId(): string | null;
@@ -57,7 +55,7 @@ export interface WorkbenchMaintenancePorts {
   stopSpace(spaceId: string): Promise<void>;
   stopAll(): Promise<void>;
   startSpace(spaceId: string): Promise<void>;
-  currentRuntime(): SnapshotRuntime;
+  currentRuntime(): RuntimeLayout;
   /** The host CLI that manages the Home; ordinary spaces may pin a different runtime. */
   hostRuntime(): { bin: string; version: string } | null;
   /** Refresh selected CLI resolver and re-establish the manager after maintenance. */

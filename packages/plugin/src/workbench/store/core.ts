@@ -22,11 +22,10 @@ import type {
   WorkbenchSpace,
   WorkbenchState,
 } from "../../../../../src/shared/workbench";
-import type { WorkbenchHomeSettings, WorkbenchProductObservation } from "../../../../../src/shared/workbench-product";
+import type { WorkbenchHomeSettings } from "../../../../../src/shared/workbench-product";
 import { localizeError, t, type WorkbenchLocale, type WorkbenchMessageKey } from "../i18n";
 import { isHomeSelection, persistWasEmpty, readPersist } from "../persistence";
 import { ViewSession, type ViewFrameState, type ViewMessageEvent } from "../view-session";
-import { BlueprintSession } from "../blueprint-session";
 import { errorCode, localLogMessage } from "./errors";
 import { createDefaultEnv } from "./env";
 import type {
@@ -40,7 +39,6 @@ import type {
 
 export abstract class WorkbenchCore {
   readonly views = new ViewSession();
-  readonly blueprint: BlueprintSession;
   protected readonly pendingViewRequests = new Set<string>();
   protected readonly env: WorkbenchEnv;
   protected readonly iframeWindows = new Map<string, unknown>();
@@ -85,21 +83,6 @@ export abstract class WorkbenchCore {
     this.persistEmpty = persistWasEmpty(this.env.storage);
     const persist = readPersist(this.env.storage);
     this.restoreId = this.env.disableAutoRestore || isHomeSelection(persist.selectedId) ? null : persist.selectedId;
-    this.blueprint = new BlueprintSession({
-      product: (request) => this.api.product(request),
-      submitApply: (planId, observation) => this.submitBlueprintApply(planId, observation),
-      uuid: () => this.env.uuid(),
-      now: () => this.env.now(),
-      downloadFile: (fileName, archiveBase64) => this.env.downloadFile(fileName, archiveBase64),
-      writeClipboard: (text) => this.env.writeClipboard(text),
-      locale: () => this.ui.locale,
-      canMutate: () => this.canMutate(),
-      serviceEpoch: () => this.ui.state?.serviceEpoch ?? null,
-      emit: () => {
-        this.ui = { ...this.ui, blueprint: this.blueprint.getSnapshot() };
-        for (const listener of this.listeners) listener();
-      },
-    });
     this.ui = {
       locale: persist.locale,
       theme: persist.theme,
@@ -145,8 +128,6 @@ export abstract class WorkbenchCore {
       catalogStatus: "idle",
       library: [],
       libraryStatus: "idle",
-      snapshots: [],
-      snapshotsStatus: "idle",
       runtimes: [],
       runtimesStatus: "idle",
       templates: [],
@@ -163,15 +144,10 @@ export abstract class WorkbenchCore {
       importDisplayName: "",
       lastProductOutcome: null,
       pluginOutcomeNotice: null,
-      blueprint: this.blueprint.getSnapshot(),
     };
   }
 
-  getSnapshot = (): WorkbenchUiState => {
-    const blueprint = this.blueprint.getSnapshot();
-    if (this.ui.blueprint !== blueprint) this.ui = { ...this.ui, blueprint };
-    return this.ui;
-  };
+  getSnapshot = (): WorkbenchUiState => this.ui;
 
   now = (): number => this.env.now();
 
@@ -202,7 +178,6 @@ export abstract class WorkbenchCore {
     this.unsubMessages?.();
     this.unsubVisibility = null;
     this.unsubMessages = null;
-    this.blueprint.abortPending();
   }
 
   protected stillOpen(cycle: number): boolean {
@@ -210,7 +185,7 @@ export abstract class WorkbenchCore {
   }
 
   protected patch(partial: Partial<WorkbenchUiState>): void {
-    this.ui = { ...this.ui, ...partial, blueprint: this.blueprint.getSnapshot() };
+    this.ui = { ...this.ui, ...partial };
     for (const listener of this.listeners) listener();
   }
 
@@ -275,12 +250,6 @@ export abstract class WorkbenchCore {
 
   abstract toggleMaintenance: () => void;
 
-  abstract blueprintSourceSpaces: () => WorkbenchSpace[];
-
-  abstract openBlueprintGenerate: (spaceId: string) => void;
-
-  abstract openBlueprintUse: () => void;
-
   abstract selectHome: () => void;
 
   abstract selectSpace: (spaceId: string) => void;
@@ -327,13 +296,13 @@ export abstract class WorkbenchCore {
 
   abstract reportFailure: (error: unknown) => void;
 
-  baseVersions = async (base: 'web' | 'browser') => {
+  baseVersions = async (base: 'web') => {
     const result = await this.api.product({ method: 'base.versions', base });
     if (result.method !== 'base.versions' || result.base !== base) throw new Error('Unexpected base version response.');
     return result;
   };
 
-  abstract createSpace: (input: { name: string; displayName?: string; icon?: string; modelSource?: 'main'|'local'; browser?: boolean; base?: 'web'|'browser'; baseVersion?: string }) => void;
+  abstract createSpace: (input: { name: string; displayName?: string; icon?: string; modelSource?: 'main'|'local'; baseVersion?: string }) => void;
 
   abstract updateSpace: (spaceId: string, patch: { displayName?: string; icon?: string; startWithDesktop?: boolean }) => void;
 
@@ -372,8 +341,6 @@ export abstract class WorkbenchCore {
   abstract removeLibraryItem: (libraryId: string) => void;
 
   abstract previewInstallSelected: (spaceId?: string) => void;
-
-  abstract loadSnapshots: () => Promise<void>;
 
   abstract loadRuntimes: () => Promise<void>;
 
@@ -469,8 +436,6 @@ export abstract class WorkbenchCore {
 
 
   protected abstract updateOrigin(spaceId: string): string | null;
-
-  protected abstract submitBlueprintApply(planId: string, observation: WorkbenchProductObservation): Promise<void>;
 
   protected abstract submit(command: WorkbenchCommand, options?: SubmitOptions): Promise<void>;
 

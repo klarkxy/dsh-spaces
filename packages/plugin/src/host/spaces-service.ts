@@ -6,7 +6,6 @@ import type { WorkbenchSpace } from "../../../../src/shared/workbench";
 import type { WorkbenchHostRuntime } from "./runtime";
 
 export interface SpacesRemoteConfig {
-  snapshotRoot?: string;
 }
 
 /**

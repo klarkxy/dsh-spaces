@@ -36,7 +36,7 @@ const HOST_PACKAGES = new Set<string>([
   ...FULL_SPACES_PACKAGES,
   // An older space keeps the retired bridge until its next start removes it.
   RETIRED_LLM_BRIDGE,
-  ...Object.entries(COMPONENT_PAYLOAD_PACKAGES).filter(([component]) => component !== "browser").map(([, name]) => name),
+  ...Object.values(COMPONENT_PAYLOAD_PACKAGES),
 ]);
 const SHARE_SOURCES = new Set<SpaceSharePluginSource>(["npm", "git", "manual", "unknown"]);
 

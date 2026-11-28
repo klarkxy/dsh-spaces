@@ -111,7 +111,3 @@ ${ATTENTION_RING_CSS}
 `;
 
 /** Styles of the official Browser tab inside a native space. */
-export const NATIVE_BROWSER_CSS = `
-.dsh-native-browser-tab { position: absolute; display: flex; border: 0; background: #fff; z-index: 1; }
-.dsh-native-browser-tab[hidden] { display: none; }
-`;

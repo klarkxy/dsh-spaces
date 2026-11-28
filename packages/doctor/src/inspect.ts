@@ -300,7 +300,7 @@ export function findingsFromInspect(input: {
     findings.push("Leftover instances are live or identity-ambiguous. Directories were not swapped and PIDs were not killed.");
   }
   if (Array.isArray(input.toolchain.missing) && input.toolchain.missing.length) {
-    findings.push("Trusted snapshotRoot/runtimeRoot/cli fields are missing. Pass flags; production app data was not guessed.");
+    findings.push("Trusted runtimeRoot/cli fields are missing. Pass flags; production app data was not guessed.");
   }
   return findings;
 }

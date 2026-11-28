@@ -45,7 +45,7 @@ export class SpacesPlugin {
 
   constructor(ctx: Context, config: SpacesRemoteConfig = {}, runtime?: WorkbenchHostRuntime) {
     assertSupportedNode();
-    this.runtime = runtime ?? runtimeFromContext(ctx, config);
+    this.runtime = runtime ?? runtimeFromContext(ctx);
     const diagnostic = hostDiagnosticLogger(this.runtime);
     diagnostic?.info("host.plugin-loaded", "Spaces host plugin loaded.", { role: this.runtime.identity.role, profile: this.runtime.identity.profileId });
     if (diagnostic) ctx.effect(() => attachHostDiagnosticLogger(ctx, diagnostic));

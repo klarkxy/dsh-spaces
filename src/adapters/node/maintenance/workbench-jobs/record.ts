@@ -97,9 +97,6 @@ export function publicResult(value: unknown): WorkbenchJobResult | undefined {
   if (!isPlainObject(value)) return undefined;
   const result: WorkbenchJobResult = {};
   if (typeof value.spaceId === "string" && ENTITY_ID_RE.test(value.spaceId)) result.spaceId = value.spaceId;
-  if (typeof value.snapshotId === "string" && ENTITY_ID_RE.test(value.snapshotId)) {
-    result.snapshotId = value.snapshotId;
-  }
   if (typeof value.runtimeVersion === "string" && isExactRuntimeVersion(value.runtimeVersion)) {
     result.runtimeVersion = value.runtimeVersion;
   }
@@ -131,7 +128,6 @@ function parseStrictResult(value: unknown): WorkbenchJobResult | undefined {
   if (!isPlainObject(value)) return undefined;
   const allowed = new Set([
     "spaceId",
-    "snapshotId",
     "runtimeVersion",
     "dshVersion",
     "view",
@@ -142,9 +138,6 @@ function parseStrictResult(value: unknown): WorkbenchJobResult | undefined {
   ]);
   if (Object.keys(value).some((key) => !allowed.has(key))) return undefined;
   if (value.spaceId !== undefined && (typeof value.spaceId !== "string" || !ENTITY_ID_RE.test(value.spaceId))) {
-    return undefined;
-  }
-  if (value.snapshotId !== undefined && (typeof value.snapshotId !== "string" || !ENTITY_ID_RE.test(value.snapshotId))) {
     return undefined;
   }
   if (value.runtimeVersion !== undefined) {

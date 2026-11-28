@@ -4,11 +4,11 @@
 
 ## 1. 产品边界
 
-DSH Spaces 是安装进兼容 DSH Web 或 Desktop 的多空间插件，没有独立客户端，也不修改官方 SDK。Git 仓库根包和预构建插件 tarball 均携带完整组件组；蓝图协议包可以独立安装和使用的边界见 [BLUEPRINT](blueprint.md)。
+DSH Spaces 是安装进兼容 DSH Web 或 Desktop 的多空间插件，没有独立客户端，也不修改官方 SDK。Git 仓库根包和预构建插件 tarball 均携带完整组件组。
 
 产品面向单机、单用户和同一 OS 用户信任域。空间隔离用于分离插件组合、会话、工作数据和管理权限，不构成恶意插件沙箱、多租户隔离或跨机器高可用。
 
-普通空间先确定 base 及其产品版本，再组合扩展插件。当前只开放 Web base，对应官方 DSH Web 发行版。Browser base 的独立产品版本、框架依赖及扩展实现保留，但创建、启动和原生展示入口封存，不属于本次发行开放能力。模板和分享保留 base 身份，不进行旧空间迁移。
+普通空间先确定 base 及其产品版本，再组合扩展插件。当前只有 Web base，对应官方 DSH Web 发行版。Browser base 已于 2026-11-28 移除：既有 Browser 空间仍显示在列表中并可删除，启动时返回 `workbench/unsupported`，空间与数据原样保留。模板和分享保留 base 身份，不进行旧空间迁移。
 
 ## 2. 角色与职责
 
@@ -20,7 +20,6 @@ DSH Spaces 是安装进兼容 DSH Web 或 Desktop 的多空间插件，没有独
 | 普通空间 | 独立 DSH 进程、插件组合、会话和工作数据 | 不暴露管理 Remote，不启动第二个 Supervisor |
 | view bridge | 视图握手和受权的空间间消息能力 | 不承担管理或模型配置职责 |
 | Creator channel | 身份确认主空间经受权工具发起一次空间创建 | 不开放任意管理命令、任意现有空间目标或模型数据面 |
-| Browser bridge | Browser Space 的界面与受权浏览器能力 | 不提供任意网页读取、脚本执行或管理通道 |
 
 主应用、`spaces-hub` 和普通注册空间是不同角色。普通空间成员资格只认 Spaces 注册项；不能仅凭目录存在或名称相似把其他 profile 当作普通空间。
 
@@ -83,7 +82,7 @@ Supervisor 签发有期限、单次使用并绑定父来源和通道的入口票
 | 本地轮换诊断日志 | `<Home>/.dsh-spaces-control/logs/` | 同步追加、脱敏、单进程源写入；7 天/100 MiB 滚动，归档按保留上限清理 |
 | 组件制品与选择 | Home 外的受控工具区域 | 同组制品校验与正常启动/维护 |
 
-Spaces 不扫描并收养其他 profile。直接创建、普通模板和 `.dshspace` 分享导入可以复用创建语义，但格式解析、空间定义发布、插件安装、配置写入和空间启动仍是不同阶段。Spaces 内蓝图创建工作流当前封存，不参与这些入口。
+Spaces 不扫描并收养其他 profile。直接创建、普通模板和 `.dshspace` 分享导入可以复用创建语义，但格式解析、空间定义发布、插件安装、配置写入和空间启动仍是不同阶段。
 
 ## 5. 身份、并发与失败
 
@@ -143,13 +142,13 @@ Supervisor 用主空间绑定的 CLI 执行 `dsh --profile <main> --dump-config`
 
 ## 8. 制品、版本与升级
 
-主发行包保持项目级身份 `dsh-spaces`。默认直接安装 Git 仓库根地址：安装器在获得本插件构建授权后运行根包 `prepare`，生成完整组件组并按 `files` 白名单安装。构建依赖留在准备阶段，安装后的主包不依赖被排除的源码目录或本地 Blueprint workspace。Git 安装路径位于 `node_modules`，不会触发开发检出模式；Supervisor 仍按组件摘要暂存并使用同组制品。具体命令见[标准安装](plugin-standard-install.md#git-source-install)。npm 发行包由已发布 GitHub Release 触发，在标签提交完成 CI、打包、发布及公开字节核对；正式版使用 latest，预发布版使用 next。手动打包继续提供可审阅的 tarball，流程见 [npm 发布](npm-publishing.md)。公共插件清单保存在本仓库 `catalog/`，接受独立作者提交；目录贡献无需核心包发布权限。目录生成只读取 npm 元数据，不运行插件代码；收录不代表实际兼容性认证。
+主发行包保持项目级身份 `dsh-spaces`。默认直接安装 Git 仓库根地址：安装器在获得本插件构建授权后运行根包 `prepare`，生成完整组件组并按 `files` 白名单安装。构建依赖留在准备阶段，安装后的主包不依赖被排除的源码目录。Git 安装路径位于 `node_modules`，不会触发开发检出模式；Supervisor 仍按组件摘要暂存并使用同组制品。具体命令见[标准安装](plugin-standard-install.md#git-source-install)。npm 发行包由已发布 GitHub Release 触发，在标签提交完成 CI、打包、发布及公开字节核对；正式版使用 latest，预发布版使用 next。手动打包继续提供可审阅的 tarball，流程见 [npm 发布](npm-publishing.md)。公共插件清单保存在本仓库 `catalog/`，接受独立作者提交；目录贡献无需核心包发布权限。目录生成只读取 npm 元数据，不运行插件代码；收录不代表实际兼容性认证。
 
-Spaces 以同一构建的不可变组件组发行 Supervisor、管理插件、view bridge、Browser 和安装 worker。制品按版本与摘要校验，不混用不同构建。
+Spaces 以同一构建的不可变组件组发行 Supervisor、管理插件、view bridge 和运行时安装 worker。制品按版本与摘要校验，不混用不同构建。
 
 当前目标宿主和默认新空间运行时为 `@deepseek-ai/dsh` **0.2.2-rc.1**（Cordis 4.1.0、loader 1.1.0、schemastery 3.19）；普通空间最低运行时为 0.2.0-rc.2。宿主自身要求 Node ≥24.9；本项目 engines 为 Node 24.21+ 的 24.x 或 26.x。宿主插件声明的 peer 范围接受 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.2-rc.1；官方升级指南只记录到 v0.2.2-alpha.3，rc.1 差异（Cordis `internal/config` 首参由 config 改为 fiber、`agent/request` 标记 deprecated、`GenerateOptions.purpose` 改为生产方声明合并、fs-observation-policy 默认禁用并新增 `apply_patch`）以版本锁定源码为补充依据。这些语义差异不改变本产品的授权、隔离和失败政策。
 
-`@klarkxy/dsh-dev-index` 作为 canonical 行随宿主插件和 view bridge 的组合 patch 预装：主空间与每个 Web 子空间都获得该工具插件，Browser base 在其 profile patch 中显式禁用同一行 id。
+`@klarkxy/dsh-dev-index` 作为 canonical 行随宿主插件和 view bridge 的组合 patch 预装：主空间与每个 Web 子空间都获得该工具插件。
 
 升级 Spaces 的正常路径是：
 
@@ -161,16 +160,14 @@ Spaces 以同一构建的不可变组件组发行 Supervisor、管理插件、vi
 
 应用内自我更新、一次性启动器交接和旧恢复命令不是现行能力。
 
-## 9. 快照与外部进程
+## 9. 备份与外部进程
 
-备份支持创建、查看和删除，不支持产品内恢复。创建备份会停止受管空间，但 Supervisor 无法发现从未登记的手工 DSH 进程，因此快照的一致性范围只能是“已停止已知受管空间后的副本”，不能宣称所有潜在外部写者均已停止。
+在线全库备份（Home 快照）已于 2026-11-28 移除：产品内不再创建、列出或删除快照，也从未提供恢复。用户已有的快照目录（默认在 Home 同级的 `<home>-snapshots`）不读取、不删除、不移动。单空间迁移使用 `.dshspace` 分享归档；空间详情仍列出该空间自己的配置备份。
 
-不通过扫描端口、猜测 Home、收养进程或强制终止来补齐这个边界。需要更强保证时，必须依赖可证明的上游实例登记或写租约能力。
+Supervisor 无法发现从未登记的手工 DSH 进程。不通过扫描端口、猜测 Home、收养进程或强制终止来补齐这个边界。需要更强保证时，必须依赖可证明的上游实例登记或写租约能力。
 
 ## 10. 扩展边界
 
-蓝图描述插件组合或配置配方，不是备份、签名、兼容认证或执行脚本。独立 Creator 的当前 profile 归并与 Spaces 的新空间创建是不同执行语义，不能因共享格式而承诺得到相同结果。
-
-**Spaces 内蓝图工作流当前封存。** 蓝图创建、生成、预览、应用和分享码导入导出暂停，公共请求返回 `workbench/unsupported`；普通模板与 `.dshspace` 分享归档继续可用。独立蓝图包、协议和既有文件保留，待 Spaces 核心系统稳定后再评估唤醒。
-
 新能力必须明确目标、来源身份、方法、权限、资源限制、取消和失败语义。发现不授予权限；管理能力不能借普通视图或 LLM 通道绕过 Home 写权。未实现的通用能力不应出现在现行架构或产品 discovery 中。
+
+Spaces 内蓝图工作流已于 2026-11-28 移除（此前自 2026-10-25 起封存），旧客户端的蓝图请求返回 `workbench/unsupported`。历史协议见 [归档](archive/blueprint-20261128.md)。

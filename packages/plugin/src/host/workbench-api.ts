@@ -15,7 +15,6 @@ import {
   mutationContextSchema,
   pluginsQuerySchema,
   requestIdSchema,
-  snapshotIdSchema,
   spaceIdSchema,
   workbenchCommandSchema,
   workbenchJobSchema,
@@ -25,7 +24,6 @@ import {
   workbenchProductRequestSchema,
   workbenchProductResultSchema,
   workbenchRuntimeListSchema,
-  workbenchSnapshotSchema,
   workbenchSpaceDetailSchema,
   workbenchStartupStatusSchema,
   workbenchStateSchema,
@@ -108,16 +106,6 @@ export const WORKBENCH_API_CODECS: {
       query: { schema: pluginsQuerySchema, typeSymbol: "dsh-spaces#workbench/plugins:query" },
     },
     result: { schema: workbenchPluginListSchema, typeSymbol: "dsh-spaces/types#WorkbenchPlugin[]" },
-  },
-  snapshots: {
-    params: {},
-    result: { schema: workbenchSnapshotSchema.array(), typeSymbol: "dsh-spaces/types#WorkbenchSnapshot[]" },
-  },
-  snapshot: {
-    params: {
-      id: { schema: snapshotIdSchema, typeSymbol: "dsh-spaces#workbench/snapshot:id" },
-    },
-    result: { schema: workbenchSnapshotSchema, typeSymbol: "dsh-spaces/types#WorkbenchSnapshot" },
   },
   runtimes: {
     params: {},

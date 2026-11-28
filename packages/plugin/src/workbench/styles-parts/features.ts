@@ -2,7 +2,7 @@
  * Workbench feature rules.
  *
  * Home, LLM and log rules that exist today, plus the material of the feature
- * surfaces: blueprint cards, product steps, the LLM connection rows, the
+ * surfaces: product steps, the LLM connection rows, the
  * loading shimmer and the status badges.
  *
  * The rules use the `--wb-*` variables of the workbench, which the shared
@@ -66,100 +66,14 @@ export const WORKBENCH_FEATURES_CSS = `
   100% { box-shadow: 0 0 0 0 transparent; }
 }
 
-/* --- Blueprint ------------------------------------------------------------ */
-.dsh-wb-blueprint-inspect,
-.dsh-wb-blueprint-preview,
-.dsh-wb-blueprint-output,
-.dsh-wb-blueprint-inputs { display: flex; flex-direction: column; gap: 10px; }
-.dsh-wb-blueprint-cards {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-.dsh-wb-blueprint-card-row { display: block; }
-.dsh-wb-blueprint-card {
-  padding: 10px 0;
-  border: 0;
-  border-bottom: 0.5px solid var(--wb-hairline, rgba(255,255,255,0.08));
-  border-radius: 0;
-  background: transparent;
-  transition: background-color var(--wb-dur-fast, 120ms) var(--wb-ease-standard, cubic-bezier(0.2,0,0,1));
-}
-.dsh-wb-blueprint-card-row:hover .dsh-wb-blueprint-card {
-  background: var(--wb-hover, rgba(255,255,255,0.04));
-}
-.dsh-wb-blueprint-input-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.dsh-wb-blueprint-diagnostics { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.dsh-wb-blueprint-diagnostic {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  padding: 8px 0;
-  border: 0;
-  border-bottom: 0.5px solid var(--wb-hairline, rgba(255,255,255,0.08));
-  border-radius: 0;
-  background: transparent;
-}
-.dsh-wb-blueprint-dot {
-  width: 8px;
-  height: 8px;
-  flex: none;
-  margin-top: 5px;
-  border-radius: 50%;
-  background: var(--wb-faint, #6e7378);
-}
-.dsh-wb-blueprint-dot[data-severity="error"],
-.dsh-wb-blueprint-dot[data-status="failed"] { background: var(--wb-danger, #e05252); }
-.dsh-wb-blueprint-dot[data-severity="warning"],
-.dsh-wb-blueprint-dot[data-status="not-run"] { background: var(--wb-warn, #d9a441); }
-.dsh-wb-blueprint-dot[data-severity="info"],
-.dsh-wb-blueprint-dot[data-status="succeeded"] { background: var(--wb-ok, #39bf83); }
-.dsh-wb-dl dd[data-blueprint-stage] { display: flex; gap: 8px; align-items: flex-start; }
-.dsh-wb-blueprint-apply { gap: 6px 12px; }
-.dsh-wb-blueprint-create { display: flex; flex-direction: column; gap: 10px; }
-.dsh-wb-blueprint-notes { display: flex; flex-direction: column; gap: 6px; }
-.dsh-wb-blueprint-package-list { display: flex; flex-direction: column; gap: 6px; }
-.dsh-wb-blueprint-binding-list { display: flex; flex-direction: column; gap: 10px; }
-.dsh-wb-blueprint-package {
-  padding: 8px 0;
-  border: 0;
-  border-bottom: 0.5px solid var(--wb-hairline, rgba(255,255,255,0.08));
-  border-radius: 0;
-  background: transparent;
-}
-.dsh-wb-blueprint-package:hover {
-  background: var(--wb-hover, rgba(255,255,255,0.04));
-}
-.dsh-wb-blueprint-tab { position: relative; }
-.dsh-wb-blueprint-tab[aria-selected="true"] { border-bottom-color: transparent; }
-.dsh-wb-blueprint-tab-indicator {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--wb-accent, #4c8dff);
-}
 @supports selector(::details-content) {
-  details.dsh-wb-form::details-content,
-  [data-blueprint-inspect="true"] details::details-content {
+  details.dsh-wb-form::details-content {
     block-size: auto;
     overflow: clip;
     opacity: 1;
     transition: block-size var(--wb-dur-slow, 360ms) var(--wb-ease-standard, cubic-bezier(0.2,0,0,1)), opacity var(--wb-dur-base, 200ms) var(--wb-ease-standard, cubic-bezier(0.2,0,0,1)), content-visibility var(--wb-dur-slow, 360ms) allow-discrete;
   }
-  details.dsh-wb-form:not([open])::details-content,
-  [data-blueprint-inspect="true"] details:not([open])::details-content { opacity: 0; }
+  details.dsh-wb-form:not([open])::details-content { opacity: 0; }
 }
 
 /* --- Space templates ------------------------------------------------------

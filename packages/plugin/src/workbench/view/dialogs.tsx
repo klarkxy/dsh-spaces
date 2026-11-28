@@ -131,7 +131,7 @@ function CreationFailedDialog({ locale, controller, jobId }: { locale: Workbench
 }
 
 /** The plan kinds whose confirm button is destructive even when the server did not flag the plan. */
-const PLAN_DANGER_KINDS = new Set<string>(["space.delete", "plugin.remove", "snapshot.delete", "runtime.remove"]);
+const PLAN_DANGER_KINDS = new Set<string>(["space.delete", "plugin.remove", "runtime.remove"]);
 
 function PlanDialog({
   locale,
@@ -199,14 +199,6 @@ function PlanDialog({
     title = t(locale, "plan.title.pluginCleanup", { space: named([request.spaceId]) });
     body = t(locale, "plugins.cleanupHint");
     confirmLabel = t(locale, "plan.confirm.cleanup");
-  } else if (kind === "snapshot.create") {
-    title = t(locale, "plan.title.snapshotCreate");
-    body = t(locale, "snapshots.createHint");
-    confirmLabel = t(locale, "plan.confirm.backup");
-  } else if (kind === "snapshot.delete") {
-    title = t(locale, "plan.title.snapshotDelete");
-    body = t(locale, "plan.body.snapshotDelete");
-    confirmLabel = t(locale, "plan.confirm.deleteBackup");
   } else if (kind === "runtime.remove") {
     title = t(locale, "plan.title.runtimeRemove", { version: request.version });
     body = t(locale, "runtime.hint");
@@ -226,7 +218,6 @@ function PlanDialog({
     !lifecycle &&
     !livePluginPlan &&
     kind !== "space.delete" &&
-    kind !== "snapshot.create" &&
     kind !== "space.models.sync";
   if (stopsAndRestores) {
     const key = kind === "plugin.cleanup-manager" ? "plan.confirm.stopAndCleanup"

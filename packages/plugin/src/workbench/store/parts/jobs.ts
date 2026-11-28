@@ -25,7 +25,6 @@ export abstract class JobPart extends RequestPart {
   }
 
   protected onProductJob(job: WorkbenchJob): void {
-    if (job.kind === "blueprint.apply") this.blueprint.onApplyJob(job);
     if (ACTIVE_JOB.has(job.status)) return;
     for (const [key, requestId] of [...this.intentRequestIds.entries()]) {
       if (requestId === job.requestId) this.intentRequestIds.delete(key);

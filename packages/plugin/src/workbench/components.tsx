@@ -6,9 +6,8 @@
  * stable entry point that every other module and test imports.
  */
 
-import React, { useEffect, type ReactElement } from "react";
+import React, { type ReactElement } from "react";
 import { MotionRoot } from "../../../../src/shared/ui/motion";
-import { installBrowserRelay } from "./browser-relay";
 import { t } from "./i18n";
 import { isSettingsOverlay } from "./store";
 import { WORKBENCH_CSS } from "./styles";
@@ -31,7 +30,6 @@ export { SettingsDialog } from "./view/settings";
 export { SpaceMenu } from "./view/menu";
 
 export function WorkbenchView({ ui, controller, homeUrl, contained = false, nativeSurface = false, systemPage, requestServiceStop }: WorkbenchViewProps): ReactElement {
-  useEffect(() => installBrowserRelay(controller), [controller]);
   const locale = ui.locale;
   const visibleSystemPage = ui.selected === "home" ? systemPage : null;
   const settingsModal = isSettingsOverlay(ui.overlay);

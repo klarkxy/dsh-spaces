@@ -121,7 +121,6 @@ export interface NativeShellTexts {
   guestNavigatedAway: string;
   invalidPortalAddress: string;
   portalFailureNoDetail: string;
-  browserResultFailed: string;
   hostRpcFailed: string;
   hostRpcConnectionSuffix: string;
   failureTime: string;
@@ -260,7 +259,6 @@ const texts: Record<SpacesLocale, NativeShellTexts> = {
     guestNavigatedAway: "空间页面跳转到了空间入口之外。",
     invalidPortalAddress: "观察到无效的空间页面地址。",
     portalFailureNoDetail: "空间页面报告了失败，但未提供原因。",
-    browserResultFailed: "空间页面的浏览器回执未能送达。",
     hostRpcFailed: "宿主通信中断（{endpoint}{state}）。",
     hostRpcConnectionSuffix: "，连接状态：{state}",
     failureTime: "失败时间：",
@@ -397,7 +395,6 @@ const texts: Record<SpacesLocale, NativeShellTexts> = {
     guestNavigatedAway: "The space page navigated away from the Spaces entry.",
     invalidPortalAddress: "The observed space page address was invalid.",
     portalFailureNoDetail: "The space page reported a failure without a reason.",
-    browserResultFailed: "The space page's browser result could not be delivered.",
     hostRpcFailed: "Host RPC interrupted ({endpoint}{state}).",
     hostRpcConnectionSuffix: ", connection: {state}",
     failureTime: "Failed at: ",

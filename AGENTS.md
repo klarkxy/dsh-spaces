@@ -59,8 +59,7 @@ Development and tests use `.sandbox/dsh-home` or another non-real `DSH_SPACES_HO
 Run `pnpm run check:test-lists`, `pnpm run typecheck`, `pnpm run typecheck:spaces`,
 `pnpm run typecheck:tests` and
 `pnpm run build`, then the test groups: `pnpm test`, `pnpm run test:spaces`,
-`pnpm run test:workbench`, `pnpm run test:workbench:recovery`, `pnpm run test:llm`,
-`pnpm run test:blueprints` and `pnpm run test:browser`.
+`pnpm run test:workbench`, `pnpm run test:workbench:recovery`, `pnpm run test:llm`.
 `test:workbench:browser` needs Playwright Chromium. `pnpm run check:all` runs the
 checks above plus browser tests and package preflight, with logs and an isolated
 Home. Windows rename checks require a writable temporary directory outside the

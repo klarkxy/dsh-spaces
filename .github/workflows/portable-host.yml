@@ -8,7 +8,6 @@ on:
       - 'src/adapters/node/*/workbench*'
       - 'src/adapters/node/supervisor/**'
       - 'src/adapters/node/maintenance/**'
-      - 'src/adapters/node/blueprint/**'
       - 'src/shared/space-host.ts'
       - 'tests/native/portable-host*'
       - 'tests/ui/portable-host-dom*'
@@ -44,6 +43,5 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
 
-      - run: pnpm run build:blueprint
       - run: pnpm run typecheck:spaces && pnpm run typecheck
       - run: node --import tsx --test tests/native/portable-host.test.ts tests/products/workbench-plugin.test.ts tests/spaces/spaces-host.test.ts tests/ui/workbench-ui.test.tsx tests/server/workbench-http-port.test.ts

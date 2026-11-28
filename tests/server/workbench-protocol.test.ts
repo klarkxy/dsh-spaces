@@ -97,7 +97,7 @@ test("space detail carries the target model state without credential values", ()
   const detail = {
     space: { id: "space-demo", displayName: "Demo", isHost: false, hasWebApp: true, status: "running" },
     models: { status: "incomplete", routeNames: ["gw"], defaultModel: null, missingCredentials: ["GW_KEY"] },
-    plugins: [], snapshots: [], diagnostics: [],
+    plugins: [], diagnostics: [],
   };
   assert.equal(workbenchSpaceDetailSchema.safeParse(detail).success, true);
   assert.equal(workbenchSpaceDetailSchema.safeParse({ ...detail, models: { ...detail.models, secret: "credential-value" } }).success, false);

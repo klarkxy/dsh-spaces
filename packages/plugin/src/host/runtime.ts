@@ -70,7 +70,6 @@ const HANDOFF_FAILED = "The workbench entry handoff could not be minted.";
 const ENTRY_UNAVAILABLE = WORKBENCH_ENTRY_UNAVAILABLE;
 
 export interface WorkbenchHostRuntimeOptions extends HostIdentityInput {
-  snapshotRoot?: string;
   payloadRoot?: string;
   toolsRoot?: string;
   supervisorTimeoutMs?: number;
@@ -81,7 +80,6 @@ export interface WorkbenchHostRuntimeOptions extends HostIdentityInput {
 }
 
 export class WorkbenchHostRuntime {
-  readonly snapshotRoot?: string;
   private endpoint: SupervisorEndpoint | null = null;
   private api: WorkbenchApi | null = null;
   private readonly attachedListeners=new Set<(endpoint:SupervisorEndpoint)=>Promise<void>>();
@@ -113,7 +111,6 @@ export class WorkbenchHostRuntime {
 
   constructor(options: WorkbenchHostRuntimeOptions = {}) {
     this.options = options;
-    this.snapshotRoot = typeof options.snapshotRoot === "string" ? options.snapshotRoot : undefined;
   }
 
   get allowRealHome(): boolean {
@@ -683,7 +680,6 @@ export class WorkbenchHostRuntime {
       execPath: this.options.execPath,
       payloadRoot: this.options.payloadRoot ?? defaultPayloadRoot(),
       toolsRoot: this.options.toolsRoot ?? defaultToolsRoot(home),
-      snapshotRoot: this.snapshotRoot,
       allowRealHome: this.options.allowRealHome === true,
       allowColdStart,
       startDesktopSpaces: launchOptions.startDesktopSpaces === true,
@@ -1103,7 +1099,7 @@ function launchReasons(source: unknown): string[] {
   return reasons.slice(0, 32);
 }
 
-export function runtimeFromContext(ctx: Context, config: { snapshotRoot?: string } = {}): WorkbenchHostRuntime {
+export function runtimeFromContext(ctx: Context): WorkbenchHostRuntime {
   return new WorkbenchHostRuntime({
     home: process.env.DSH_HOME?.trim() || join(homedir(), ".dsh"),
     allowRealHome: true,
@@ -1111,6 +1107,5 @@ export function runtimeFromContext(ctx: Context, config: { snapshotRoot?: string
     env: process.env,
     execPath: process.execPath,
     baseUrl: typeof ctx.baseUrl === "string" ? ctx.baseUrl : undefined,
-    snapshotRoot: config.snapshotRoot,
   });
 }

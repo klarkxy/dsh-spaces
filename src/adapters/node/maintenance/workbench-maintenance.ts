@@ -3,7 +3,7 @@
  *
  * The implementation lives in focused parts under `./workbench-maintenance/`:
  * shared state and helpers (`core`), plugin batch operations
- * (`plugin-batch`), snapshot flows (`snapshots`), runtime and toolchain
+ * (`plugin-batch`), runtime and toolchain
  * switching (`runtime`), preview and plan construction (`plans`), guarded
  * execution phases (`execution`), and the public service (`service`).
  */

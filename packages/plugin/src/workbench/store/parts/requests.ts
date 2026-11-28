@@ -8,7 +8,6 @@
 
 import type { WorkbenchCommand, WorkbenchJob, WorkbenchPlanRequest } from "../../../../../../src/shared/workbench";
 import type { WorkbenchMutationContext } from "../../../../../../src/shared/workbench";
-import type { WorkbenchProductObservation } from "../../../../../../src/shared/workbench-product";
 import { localizeError } from "../../i18n";
 import { ACTIVE_JOB, AUTO_CONFIRM_KINDS } from "../constants";
 import { errorCode, intentKey } from "../errors";
@@ -132,42 +131,6 @@ export abstract class RequestPart extends CommandPart {
     if (this.ui.overlay?.type === "rename") return "rename";
     if (this.ui.overlay?.type === "icon") return "icon";
     return workbenchRequestOrigin(this.ui, { kind: "space.update", spaceId });
-  }
-
-  protected async submitBlueprintApply(
-    planId: string,
-    observation: WorkbenchProductObservation,
-  ): Promise<void> {
-    if (!this.canMutate()) {
-      this.rejectReadonly();
-      throw Object.assign(new Error("workbench/read-only"), { code: "workbench/read-only" });
-    }
-    const command: WorkbenchCommand = { kind: "blueprint.apply", planId };
-    const key = intentKey(command);
-    if (this.intentInflight.has(key)) return;
-    const requestId = this.intentRequestIds.get(key) ?? this.env.uuid();
-    this.intentRequestIds.set(key, requestId);
-    this.intentInflight.add(key);
-    this.blueprint.trackApplyRequest(planId, requestId);
-    const cycle = this.cycle;
-    const requestSurface = this.requestSurface;
-    try {
-      const job = await this.api.submit(command, requestId, observation);
-      if (!this.stillOpen(cycle)) return;
-      this.mergeJob(job);
-      this.noteCreated(job);
-      this.onProductJob(job);
-      if (!ACTIVE_JOB.has(job.status)) this.intentRequestIds.delete(key);
-      await this.poll();
-    } catch (error) {
-      if (!this.stillOpen(cycle)) return;
-      if (requestSurface === this.requestSurface) {
-        this.patch({ commandError: localizeError(this.ui.locale, errorCode(error)) });
-      }
-      throw error;
-    } finally {
-      this.intentInflight.delete(key);
-    }
   }
 
   protected async submit(command: WorkbenchCommand, options: SubmitOptions = {}): Promise<void> {

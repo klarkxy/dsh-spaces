@@ -22,7 +22,6 @@ export interface BoundCli {
 export interface ResolvedResources {
   cli?: BoundCli;
   cliError?: "CLI_NOT_ABSOLUTE" | "RUNTIME_UNBOUND";
-  snapshotRoot?: string;
   runtimeRoot?: string;
   toolchainRoot?: string;
   toolchain: Json;
@@ -117,32 +116,24 @@ export function resolveResources(home: string, flags: Record<string, string>): R
     }
   }
 
-  const snapshotRoot = flags.snapshotRoot
-    ? trustAbsoluteDir(flags.snapshotRoot)
-    : trustAbsoluteDir(file.record?.snapshotRoot);
   const runtimeRoot = flags.runtimeRoot
     ? trustAbsoluteDir(flags.runtimeRoot)
     : trustAbsoluteDir(file.record?.runtimeRoot);
   const toolchainRoot = trustAbsoluteDir(file.record?.toolchainRoot);
 
-  if (flags.snapshotRoot && !snapshotRoot) {
-    throw fail(EXIT.usage, "USAGE", "--snapshot-root must be an existing real directory.");
-  }
   if (flags.runtimeRoot && !runtimeRoot) {
     throw fail(EXIT.usage, "USAGE", "--runtime-root must be an existing real directory.");
   }
-  if (!snapshotRoot) missing.push("snapshot-root");
   if (!runtimeRoot) missing.push("runtime-root");
   if (!cli) missing.push("cli");
 
   const toolchain: Json = {
     ...file.status,
-    hasSnapshotRoot: Boolean(snapshotRoot),
     hasRuntimeRoot: Boolean(runtimeRoot),
     ...(cli ? { dshVersion: cli.version } : {}),
     ...(missing.length ? { missing } : {}),
   };
 
-  return { cli, cliError, snapshotRoot, runtimeRoot, toolchainRoot, toolchain, missing };
+  return { cli, cliError, runtimeRoot, toolchainRoot, toolchain, missing };
 }
 

@@ -13,7 +13,7 @@ import { CONTAINED_MANAGEMENT_PARAM } from "../../../../src/shared/space-host";
 import { HostShellController } from "./host-shell-state";
 import { desktopBrowserBridge, NativeHostController, type DesktopBrowserBridge } from "./ui/native-controller";
 import { NativeHostShell } from "./ui/native-shell";
-import { NATIVE_HOST_CSS, NATIVE_BROWSER_CSS } from "./ui/native-styles";
+import { NATIVE_HOST_CSS } from "./ui/native-styles";
 import { PortableHostShell, HostShellPanel, HOST_SHELL_CSS } from "./host-shell";
 import { homeViewUrl, isHomeView } from "./home-view";
 import { guideText, inferSpacesLocale, type SpacesLocale } from "./i18n";
@@ -114,7 +114,7 @@ export function mountNativeHostOverlay(
   };
   ctx.effect(() => () => active.stop());
   if (typeof document !== "undefined") {
-    ctx.effect(() => mountStaticClientStyle(document, "dsh-spaces", "host-shell.css", HOST_SHELL_CSS + NATIVE_HOST_CSS + NATIVE_BROWSER_CSS));
+    ctx.effect(() => mountStaticClientStyle(document, "dsh-spaces", "host-shell.css", HOST_SHELL_CSS + NATIVE_HOST_CSS));
   }
   ctx.slots.inject("shell.overlay", () => ctx.slots.register(
     { name: "shell.overlay", id: "dsh-spaces-native-shell" }, () => {

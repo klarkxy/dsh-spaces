@@ -34,7 +34,6 @@ export interface SpaceDetail {
   models: SpaceModelConfig;
   space: SpaceSummary;
   plugins: Array<{ name: string; version: string | null }>;
-  snapshots: Array<{ id: string; createdAt: string; runtimeVersion: string | null }>;
   diagnostics: Array<{ level: "info" | "warning" | "error"; code: string; message: string }>;
 }
 

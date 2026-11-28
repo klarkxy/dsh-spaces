@@ -10,11 +10,11 @@ DSH Spaces 是兼容宿主内的多空间插件，发行单元只有插件 tarba
 
 | 对象 | 责任 | 非责任 |
 | --- | --- | --- |
-| 宿主 | 原应用界面、布局插槽、窗口、自己的运行时 | 不把私有组件交给蓝图安装 |
+| 宿主 | 原应用界面、布局插槽、窗口、自己的运行时 | 不把私有组件交给模板或分享安装 |
 | 空间 | WebUI 端点、配置和数据范围、运行归属 | 不是单纯一个 iframe |
 | 空间视图 | 显示、隐藏、导航、就绪握手 | 不提供数据隔离或自动启动权限 |
 | 管理服务 | 经授权创建、配置、启停受管空间 | 不因某页面显示空间栏而授予它管理权限 |
-| 蓝图 | 新空间的插件组合和配置配方 | 不选外层浏览器、宿主品牌或替换宿主外壳 |
+| 模板与分享 | 新空间的插件组合和配置配方 | 不选外层浏览器、宿主品牌或替换宿主外壳 |
 
 产品面向单机、单用户和同一 OS 用户信任域。空间隔离用于分离插件组合、会话、工作数据和管理权限，不构成恶意插件沙箱、多租户隔离或跨机器高可用。
 
@@ -34,7 +34,7 @@ Home 仍由管理工作台提供，保留默认首页（原生 Home）。宿主�
 
 普通宿主通过已认证的宿主能力请求一份受限展示入口。宿主验证封闭请求对象，经既有 Node 管理通道向管理服务申请入口票据；浏览器不能直接调用该内部申请入口。
 
-管理服务签发有界、单次、60 秒的入口票据，绑定父来源和随机通道。票据通过一次性入口地址兑换既有 HttpOnly、SameSite=Strict 的 operator Cookie；父页面不获得可复用的 Node 管理凭据或 Cookie。该一次性入口地址本身属于临时认证材料，不得写入日志、蓝图或持久配置。兑换后的文档限期可重载；已加载会话继续使用正常会话认证，没有持久票据或跨重启续接。
+管理服务签发有界、单次、60 秒的入口票据，绑定父来源和随机通道。票据通过一次性入口地址兑换既有 HttpOnly、SameSite=Strict 的 operator Cookie；父页面不获得可复用的 Node 管理凭据或 Cookie。该一次性入口地址本身属于临时认证材料，不得写入日志、模板或持久配置。兑换后的文档限期可重载；已加载会话继续使用正常会话认证，没有持久票据或跨重启续接。
 
 实际嵌入链：
 
@@ -47,7 +47,7 @@ Home 仍由管理工作台提供，保留默认首页（原生 Home）。宿主�
 
 这条链保留既有视图桥的精确父来源，避免把受保护的子页面直接搬到任意父来源。展示页向外发送裁剪的空间目录、切换结果和错误状态。外层只可选择目录中运行中的空间或 Home（官方 Desktop 另有固定的设置系统目标）；没有提交、预览、启动、停止、安装或脚本转发。
 
-Browser Space 的原生展示消息、浏览器租约和 guest 实现保留在仓库中，但在 0.5.0 中封存：创建、启动、工作台转接和原生展示入口均不开放，不能作为当前宿主合同或验收门槛。普通 Web 的 iframe 展示边界仍适用于开放能力；封存实现不改变管理权限。
+Browser base 及其原生展示消息、浏览器租约和 guest 实现已于 2026-11-28 移除。普通 Web 的 iframe 展示边界不变。
 
 官方 Desktop 的用户点击空间表示打开并在需要时启动；侧栏显示运行状态，右键可启动、关闭或重启单个受管子空间。这个显式入口由身份已验证的 Desktop 宿主单独转接，不经展示消息授予管理权；拒绝主空间、管理空间、外来空间、维护状态及过期服务纪元，关闭和重启只执行目标空间的非破坏性正常计划。连续点击不重复提交，观察失败不重发，完成后尊重用户后续导航。通用嵌入宿主仍从真正的管理界面启动未运行空间。所有写入继续由管理服务经运行代次/状态版本、计划和单写者规则处理。
 
@@ -67,7 +67,7 @@ The default adapter occupies the additive host layout seat and requires its expl
 
 Display role and management authority are independent. The generic embedded rail receives a bounded inventory and selects running views. The verified Desktop host additionally forwards explicit open/start/stop/restart requests for one managed child through the authenticated management service; its presentation relay grants no management authority. The original application is not adopted as a managed profile.
 
-A contained manager preserves the existing origin chain to its children and suppresses a duplicate space rail. The Home surface and ordinary template/share editor remain the same implementation. Blueprint workflows in Spaces are sealed; neither blueprints nor host adapters install the outer shell or select iframe versus a native view.
+A contained manager preserves the existing origin chain to its children and suppresses a duplicate space rail. The Home surface and ordinary template/share editor remain the same implementation. Host adapters do not install the outer shell or select iframe versus a native view.
 
 The Web transport requires same-site HTTP loopback cookies. The official Desktop experiment uses its authenticated native guest carrier and two fixed system destinations; its tested version and limits are recorded separately. Remote deployments and arbitrary third-party layouts remain uncertified. A new adapter must prove authentication, embedding policies, layout cleanup, exact-source messaging and runtime ownership without broadening the core management API. Lack of an adapter must be visible before initialization writes.
 

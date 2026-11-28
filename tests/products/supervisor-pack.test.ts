@@ -53,18 +53,13 @@ function writeV2Plugin(pluginRoot: string): string {
     ["lib/client.js", "export {};\n"],
     ["lib/supervisor/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.supervisor)],
     ["lib/supervisor/index.js", "export {};\n"],
-    ["lib/supervisor/snapshot-worker.mjs", "export {};\n"],
+    ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"])],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/lib/index.js", "export {};\n"],
     ["lib/view-bridge/lib/client.js", "export {};\n"],
     ["lib/view-bridge/lib/settings.js", "export {};\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
-    ["lib/browser/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.browser)],
-    ["lib/browser/cordis.patch.yml", "browser: dummy\n"],
-    ["lib/browser/lib/index.js", "export {};\n"],
-    ["lib/browser/lib/client.js", "export {};\n"],
-    ["lib/browser/lib/typert.host.js", "export {};\n"],
     ["lib/space-control.js", "export {};\n"],
     ["lib/supervisor/ui-engine/node_modules/playwright-core/package.json", `${JSON.stringify({ name: "playwright-core", version: "1.62.1" })}\n`],
     ["lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs", "export {};\n"],
@@ -178,7 +173,6 @@ test("bootstrap links a source checkout without staging, pointer writes, or pack
   for (const flag of [
     SUPERVISOR_CLI_FLAGS.pluginArtifact,
     SUPERVISOR_CLI_FLAGS.viewBridgeArtifact,
-    SUPERVISOR_CLI_FLAGS.browserArtifact,
   ]) {
     assert.equal(argv.includes(flag), false, flag);
   }

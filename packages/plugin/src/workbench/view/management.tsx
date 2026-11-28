@@ -9,14 +9,13 @@
  */
 
 import React, { type ReactElement } from "react";
-import type { WorkbenchSnapshot, WorkbenchSpace } from "../../../../../src/shared/workbench";
+import type { WorkbenchSpace } from "../../../../../src/shared/workbench";
 import { StaggerItem, springSoft } from "../../../../../src/shared/ui/motion";
-import { SPACES_BLUEPRINT_SEALED } from "../../../../../src/shared/blueprint-sealed";
 import { SpaceTemplatesPage } from "../templates/page";
 import { SpaceGlyph } from "../space-glyph";
 import { EmptyState } from "../empty-state";
 import { InlineErrors } from "../inline-error";
-import { formatDateTime, formatMegabytes, t, type WorkbenchLocale } from "../i18n";
+import { formatDateTime, t, type WorkbenchLocale } from "../i18n";
 import { requestOriginMounted, type WorkbenchController } from "../store";
 import { CopyButton, statusKey, type WorkbenchViewProps } from "./shared";
 import { JobsList, jobKindLabel, jobMessageLabel, jobPhaseLabel, jobStatusLabel } from "./jobs";
@@ -27,7 +26,6 @@ export function ManagementContent({ ui, controller, requestServiceStop }: Workbe
   return (
     <>
       {(ui.settingsTab === "overview" ||
-        ui.settingsTab === "snapshots" ||
         ui.settingsTab === "runtime" ||
         ui.settingsTab === "advanced") && (
         <OverviewTab ui={ui} controller={controller} requestServiceStop={requestServiceStop} />
@@ -38,7 +36,7 @@ export function ManagementContent({ ui, controller, requestServiceStop }: Workbe
       {ui.settingsTab === "plugins" && (ui.detailSpaceId
         ? <SpaceDetailPage ui={ui} controller={controller} spaceId={ui.detailSpaceId} />
         : <SpacesTab ui={ui} controller={controller} />)}
-      {ui.settingsTab === "templates" || ui.settingsTab === "blueprints" ? (
+      {ui.settingsTab === "templates" ? (
         <SpaceTemplatesPage ui={ui} controller={controller} />
       ) : null}
     </>
@@ -130,11 +128,10 @@ function AutoResumeStatus({ ui, controller }: { ui: WorkbenchViewProps["ui"]; co
   </p>;
 }
 
-type MaintenanceSubTab = "overview" | "snapshots" | "runtime" | "advanced";
+type MaintenanceSubTab = "overview" | "runtime" | "advanced";
 
 const MAINTENANCE_TABS: Array<[MaintenanceSubTab, Parameters<typeof t>[1]]> = [
   ["overview", "settings.nav.overview"],
-  ["snapshots", "settings.nav.backups"],
   ["runtime", "settings.nav.runtime"],
   ["advanced", "settings.nav.service"],
 ];
@@ -145,7 +142,7 @@ function OverviewTab({ ui, controller, requestServiceStop }: WorkbenchViewProps)
   const writable = controller.canMutate();
   const busy = controller.isBusy();
   const subTab: MaintenanceSubTab =
-    ui.settingsTab === "snapshots" || ui.settingsTab === "runtime" || ui.settingsTab === "advanced"
+    ui.settingsTab === "runtime" || ui.settingsTab === "advanced"
       ? ui.settingsTab
       : "overview";
   if (!state) return <p className="dsh-wb-muted">{t(locale, "app.loading")}</p>;
@@ -252,18 +249,6 @@ function OverviewTab({ ui, controller, requestServiceStop }: WorkbenchViewProps)
         <JobsList locale={locale} jobs={state.jobs} onCancel={controller.cancelJob} />
       </div>
       <div
-        id="maintenance-panel-snapshots"
-        role="tabpanel"
-        aria-labelledby="maintenance-tab-snapshots"
-        className="dsh-wb-maintenance-panel"
-        data-maintenance-tab="snapshots"
-        hidden={subTab !== "snapshots"}
-      >
-        <section className="dsh-wb-maintenance-section" data-maintenance-section="backups">
-          <SnapshotsTab ui={ui} controller={controller} />
-        </section>
-      </div>
-      <div
         id="maintenance-panel-runtime"
         role="tabpanel"
         aria-labelledby="maintenance-tab-runtime"
@@ -359,11 +344,6 @@ function SpacesTab({ ui, controller }: WorkbenchViewProps): ReactElement {
         <button type="button" className="dsh-wb-btn primary" disabled={!writable} onClick={controller.openCreate}>
           {t(locale, "app.newSpace")}
         </button>
-        {!SPACES_BLUEPRINT_SEALED ? (
-          <button type="button" className="dsh-wb-btn" disabled={!writable} onClick={controller.openBlueprintUse}>
-            {t(locale, "blueprints.createFrom")}
-          </button>
-        ) : null}
       </div>
       <InlineErrors ui={ui} origin="spaces" />
       {spaces.length === 0 ? (
@@ -434,77 +414,6 @@ function SpaceListRow({
       >
         ⋯
       </button>
-    </div>
-  );
-}
-
-function SnapshotsTab({ ui, controller }: WorkbenchViewProps): ReactElement {
-  const locale = ui.locale;
-  const writable = controller.canMutate();
-  return (
-    <>
-      <p className="dsh-wb-muted" data-snapshots-offline-hint="true">{t(locale, "snapshots.offlineHint")}</p>
-      <div className="dsh-wb-actions">
-        <button
-          type="button"
-          className="dsh-wb-btn primary"
-          disabled={!writable}
-          onClick={() => controller.preview({ kind: "snapshot.create" })}
-        >
-          {t(locale, "snapshots.create")}
-        </button>
-      </div>
-      {ui.snapshotsStatus === "error" ? (
-        <p className="dsh-wb-alert" role="alert">
-          {ui.readError.snapshots ?? t(locale, "app.genericError")}
-        </p>
-      ) : null}
-      {ui.snapshots.length === 0 && ui.snapshotsStatus === "ready" ? (
-        <EmptyState testId="backups" title={t(locale, "snapshots.empty")} />
-      ) : null}
-      {ui.snapshots.map((snapshot, index) => (
-        <StaggerItem key={snapshot.id} transition={{ ...springSoft, delay: index * 0.035 }}>
-          <SnapshotRow snapshot={snapshot} locale={locale} writable={writable} controller={controller} />
-        </StaggerItem>
-      ))}
-    </>
-  );
-}
-
-function SnapshotRow({
-  snapshot,
-  locale,
-  writable,
-  controller,
-}: {
-  snapshot: WorkbenchSnapshot;
-  locale: WorkbenchLocale;
-  writable: boolean;
-  controller: WorkbenchController;
-}): ReactElement {
-  return (
-    <div className="dsh-wb-space-row">
-      <span>
-        {formatDateTime(locale, snapshot.createdAt)} · DSH {snapshot.runtimeVersion} · {formatMegabytes(locale, snapshot.bytes)}
-        {" · "}
-        <code>{snapshot.id}</code>
-        <br />
-        <small>
-          {t(locale, "snapshots.spaces")}: {snapshot.spaceIds.map((id) => controller.space(id)?.displayName ?? id).join(", ") || "—"}
-          {snapshot.restorable ? "" : ` · ${t(locale, "snapshots.notRestorable")}`}
-        </small>
-      </span>
-      <div className="dsh-wb-actions">
-        <CopyButton locale={locale} className="dsh-wb-btn" text={snapshot.id} label={t(locale, "snapshots.copyId")} />
-        <button
-          type="button"
-          className="dsh-wb-btn danger"
-          disabled={!writable}
-          onClick={() => controller.preview({ kind: "snapshot.delete", snapshotId: snapshot.id })}
-        >
-          {t(locale, "snapshots.delete")}
-        </button>
-      </div>
     </div>
   );
 }

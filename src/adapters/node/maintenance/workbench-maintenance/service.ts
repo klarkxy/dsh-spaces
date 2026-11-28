@@ -6,14 +6,13 @@ import type {
   WorkbenchPlanRequest,
   WorkbenchPlugin,
   WorkbenchRuntime,
-  WorkbenchSnapshot,
 } from "../../../../shared/workbench";
 import { readPluginLibrary } from "../../products/plugin-library";
 import type { WorkbenchJobContext, WorkbenchJobResult } from "../workbench-jobs";
 import { MaintenanceExecution } from "./execution";
 import { HANDOFF_KINDS } from "./constants";
 import { WorkbenchMaintenanceError } from "./errors";
-import { publicBackup, publicPlugin, publicSnapshot } from "./projections";
+import { publicBackup, publicPlugin } from "./projections";
 import { isGuardedPackage, isNpmPackageId, parsePlanRequest } from "./validation";
 import { unique } from "./util";
 
@@ -140,23 +139,6 @@ export class WorkbenchMaintenance extends MaintenanceExecution {
     }
     list.sort((a, b) => a.title.localeCompare(b.title) || a.packageName.localeCompare(b.packageName));
     return list.map(publicPlugin);
-  }
-
-  async snapshots(): Promise<WorkbenchSnapshot[]> {
-    try {
-      return this.ports.snapshots.list().map(publicSnapshot);
-    } catch (error) {
-      throw this.fail(error, "snapshots.list");
-    }
-  }
-
-  async snapshot(id: string): Promise<WorkbenchSnapshot> {
-    if (typeof id !== "string" || !id) throw new WorkbenchMaintenanceError("workbench/invalid-input");
-    try {
-      return publicSnapshot(this.ports.snapshots.preview(id));
-    } catch (error) {
-      throw this.fail(error, "snapshots.preview", "workbench/not-found");
-    }
   }
 
   async runtimes(): Promise<WorkbenchRuntime[]> {

@@ -1,5 +1,4 @@
-import { assertBrowserRelease, profileBase } from '../profile/space-base';
-import { SPACES_BROWSER_SEALED } from '../../../shared/browser-sealed';
+import { profileBase } from '../profile/space-base';
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { lt as semverLt } from "semver";
@@ -69,7 +68,7 @@ export class SupervisorSpaceLifecycle {
       if (!this.host.runs.views.has(id)) throw new WorkbenchPublicError("workbench/unavailable");
       return { spaceId: id, view: await this.host.view(id) };
     }
-    if (SPACES_BROWSER_SEALED && profileBase(this.host.home, id) === 'browser') throw new WorkbenchPublicError('workbench/unsupported');
+    if (profileBase(this.host.home, id) === 'browser') throw new WorkbenchPublicError('workbench/unsupported', 'Browser spaces are no longer supported by this Spaces version. The space and its data were left unchanged.');
     if (id !== this.host.managerId()) await this.host.ensureViewBridge(id);
     const gen = this.host.runs.nextGeneration(id);
     const channel = randomBytes(8).toString("hex");
@@ -124,11 +123,9 @@ export class SupervisorSpaceLifecycle {
     const spaceRuntime = this.host.resolveSpaceRuntime(spaceId);
     this.log.info("space.runtime-selected", "Space runtime selected.", { space: spaceId, version: spaceRuntime.version });
     if (profileBase(this.host.home, spaceId) === 'browser') {
-      if (SPACES_BROWSER_SEALED) throw new WorkbenchPublicError('workbench/unsupported');
-      assertBrowserRelease(this.host.home, spaceId, spaceRuntime.version);
-      const incompatible = unmetProfileDshRequirements(join(this.host.home, 'profiles', spaceId), spaceRuntime.version);
-      if (incompatible.length) throw new WorkbenchPublicError('workbench/incompatible', cliLoadError(spaceRuntime.version, incompatible));
-    } else if (this.host.options.componentPayloadRoot) {
+      throw new WorkbenchPublicError('workbench/unsupported', 'Browser spaces are no longer supported by this Spaces version. The space and its data were left unchanged.');
+    }
+    if (this.host.options.componentPayloadRoot) {
       if (!["stopped", "crashed"].includes(this.host.statusOf(spaceId))) throw new WorkbenchPublicError("workbench/conflict");
       await this.host.lock.run("space.components-align", () => diagnosticStep(this.log, "space.components-align", { space: spaceId }, async () => {
         // Bundled dependencies become profile-level bundle entries; they must

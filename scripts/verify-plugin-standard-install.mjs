@@ -1307,7 +1307,6 @@ async function main() {
     const root = join(home, "profiles", WEB_PROFILE, "node_modules", CANONICAL_NAME);
     const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     assert.equal(manifest.main, "./packages/plugin/lib/index.js");
-    assert.equal(manifest.dependencies?.["@klarkxy/dsh-blueprint"], undefined);
     for (const rel of PLUGIN_REQUIRED) {
       assert.ok(existsSync(join(root, "packages", "plugin", rel)), `Git root package is missing ${rel}`);
     }

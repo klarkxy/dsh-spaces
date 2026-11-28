@@ -12,10 +12,6 @@ const common = { bundle: true, format: 'esm', target: 'es2022', logLevel: 'info'
 const diagnosticBuild = { define: { __DSH_SPACES_LOG_LEVEL__: JSON.stringify(distribution ? 'info' : 'debug') } };
 const nodeRequire = 'import { createRequire as __spacesCreateRequire } from "node:module"; const require = __spacesCreateRequire(import.meta.url);';
 
-// Spaces consumes the independently packaged Blueprint protocol, including v1.
-const blueprintBuild = spawnSync(process.execPath, [at('packages/blueprint/scripts/build.mjs')], { cwd: root, stdio: 'inherit', windowsHide: true });
-if (blueprintBuild.status !== 0) throw new Error('Blueprint build failed', { cause: blueprintBuild.error });
-
 async function buildNodeCli(entryPoint, outfile, extra = {}) {
   const source = await readFile(at(entryPoint), 'utf8');
   const banner = source.startsWith('#!') ? nodeRequire : `#!/usr/bin/env node\n${nodeRequire}`;
@@ -25,7 +21,7 @@ async function buildNodeCli(entryPoint, outfile, extra = {}) {
 }
 
 async function buildClient(packageName, entryPoint, outfile) {
-  const client = await build({ ...common, platform: 'browser', format: 'cjs', jsx: 'automatic', external: ['@deepseek-ai/*', 'react', 'react/*'], entryPoints: [entryPoint], write: false, metafile: true });
+  const client = await build({ ...common, platform: 'browser', format: 'cjs', jsx: 'automatic', minify: distribution, external: ['@deepseek-ai/*', 'react', 'react/*'], entryPoints: [entryPoint], write: false, metafile: true });
   const clientJs = client.outputFiles.find(file => file.path.endsWith('.js') || file.path === '<stdout>');
   if (!clientJs || client.outputFiles.length !== 1) throw new Error('The client must bundle its styles and code into one host module');
   for (const path of Object.keys(client.metafile.inputs)) {
@@ -54,13 +50,6 @@ await build({ ...common, ...diagnosticBuild, platform: 'node', external: sdkExte
 await buildClient('@dsh-spaces/view-bridge', 'packages/view-bridge/src/client.ts', 'packages/view-bridge/lib/client.js');
 await copyFile(at('LICENSE'), at('packages/view-bridge/LICENSE'));
 
-await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire }, external: sdkExternal,
-  entryPoints: ['packages/browser/src/index.ts'], outfile: 'packages/browser/lib/index.js' });
-await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire }, external: sdkExternal,
-  entryPoints: ['packages/browser/src/typert.host.ts'], outfile: 'packages/browser/lib/typert.host.js' });
-await buildClient('@dsh-spaces/browser', 'packages/browser/src/client.tsx', 'packages/browser/lib/client.js');
-await copyFile(at('LICENSE'), at('packages/browser/LICENSE'));
-
 // The retired LLM bridge payload and main-image entry are no longer built;
 // drop their outputs from earlier builds so the plugin package stays exact.
 await rm(at('packages/plugin/lib/llm-bridge'), { recursive: true, force: true });
@@ -84,11 +73,10 @@ await cp(at('node_modules/playwright-core'), at('packages/supervisor/lib/ui-engi
 // to itself (see src/adapters/node/supervisor/ui-playwright.ts).
 await buildNodeCli('packages/supervisor/src/index.ts', 'packages/supervisor/lib/index.js');
 await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire },
-  entryPoints: ['src/adapters/node/snapshots/snapshot-worker.ts'], outfile: 'packages/supervisor/lib/snapshot-worker.mjs' });
+  entryPoints: ['src/adapters/node/runtime/runtime-install-worker.ts'], outfile: 'packages/supervisor/lib/runtime-install-worker.mjs' });
 await copyFile(at('LICENSE'), at('packages/supervisor/LICENSE'));
 
 // These immutable program resources are copied out of profiles before launch.
-// A running executor is never replaced by a Home snapshot restore.
 await rm(at('packages/plugin/lib/supervisor'), { recursive: true, force: true });
 await cp(at('packages/supervisor/lib'), at('packages/plugin/lib/supervisor'), { recursive: true });
 await copyFile(at('packages/supervisor/package.json'), at('packages/plugin/lib/supervisor/package.json'));
@@ -96,11 +84,6 @@ await rm(at('packages/plugin/lib/view-bridge/lib'), { recursive: true, force: tr
 await cp(at('packages/view-bridge/lib'), at('packages/plugin/lib/view-bridge/lib'), { recursive: true });
 for (const file of ['package.json', 'cordis.patch.yml', 'LICENSE']) {
   await copyFile(at(`packages/view-bridge/${file}`), at(`packages/plugin/lib/view-bridge/${file}`));
-}
-await rm(at('packages/plugin/lib/browser/lib'), { recursive: true, force: true });
-await cp(at('packages/browser/lib'), at('packages/plugin/lib/browser/lib'), { recursive: true });
-for (const file of ['package.json', 'cordis.patch.yml', 'LICENSE']) {
-  await copyFile(at(`packages/browser/${file}`), at(`packages/plugin/lib/browser/${file}`));
 }
 await writeSpacesComponentPayload();
 await copyFile(at('packages/plugin/lib/supervisor/manifest.json'), at('packages/supervisor/lib/manifest.json'));

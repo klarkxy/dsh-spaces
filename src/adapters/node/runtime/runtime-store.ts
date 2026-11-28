@@ -17,7 +17,7 @@ import { ProcessTerminationError } from "./terminate-process";
 import { assertNotRealHome } from "../home/home-guard";
 import { currentDiagnosticLogger } from "../diagnostics/operation-log";
 import { isAuthorizedProductHome } from "../home/home-guard";
-import { runSnapshotWorker } from "../snapshots/snapshot-executor";
+import { runRuntimeInstallWorker } from "./runtime-install-worker-client";
 import { npmPackumentUrl, npmRegistry, sourceEnv } from "../products/package-source";
 import {
   nodeExecutable,
@@ -56,7 +56,6 @@ export type RegistryFetcher = (
 export interface RuntimeStoreOptions {
   installWorker?: { file: string; home: string };
   root: string;
-  snapshotRoot?: string;
   source: () => PackageSource;
   run?: RunProcessFn;
   fetch?: RegistryFetcher;
@@ -110,7 +109,6 @@ function defaultFetch(url: string, init?: { signal?: AbortSignal; headers?: Reco
  */
 export class RuntimeStore {
   private readonly root: string;
-  private readonly snapshotRoot?: string;
   private readonly source: () => PackageSource;
   private readonly run: RunProcessFn;
   private readonly fetchImpl: RegistryFetcher;
@@ -120,7 +118,6 @@ export class RuntimeStore {
 
   constructor(options: RuntimeStoreOptions) {
     this.root = resolve(options.root);
-    this.snapshotRoot = options.snapshotRoot ? resolve(options.snapshotRoot) : undefined;
     assertNotRealHome(this.root);
     this.source = options.source;
     this.customRun = Boolean(options.run);
@@ -165,10 +162,10 @@ export class RuntimeStore {
     }
     currentDiagnosticLogger()?.info("runtime.install-started", "Runtime installation requested.", { version: exact, source: this.source(), worker: Boolean(this.installWorker && !this.customRun) });
     const work = this.installWorker && !this.customRun
-      ? runSnapshotWorker<InstalledRuntime>(this.installWorker.file, {
+      ? runRuntimeInstallWorker<InstalledRuntime>(this.installWorker.file, {
         operation: "runtimeInstall", home: this.installWorker.home,
         allowProductHome: isAuthorizedProductHome(this.installWorker.home),
-        root: this.snapshotRoot, runtimeRoot: this.root, version: exact,
+        runtimeRoot: this.root, version: exact,
         packageSource: this.source(), toolchainRoot: toolchainRoot(),
       })
       : this.installOnce(exact);

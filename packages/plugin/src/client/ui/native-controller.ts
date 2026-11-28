@@ -1,12 +1,9 @@
 import { isNativeSpaceTarget, parseNativeSpaceHash, parseNativePortalFailureHash, portalFailureDetail,
   parsePortalSnapshot, nativeCreateIntentHash, parseNativeCreateIntent, nativeDetailIntentHash, parseNativeDetailIntent, PORTAL_SPACE_RE,
   type NativeSpaceTarget, type PortalSnapshot, type PortalFailure, type PortalCreation } from "../../../../../src/shared/space-host";
-import { BROWSER_RESULT, nativeBrowserFragment, parseNativeBrowserFragment, type BrowserRelay } from "../../../../../src/shared/browser-guest";
 import type { ResumeSpacesMode } from "../../../../../src/shared/types";
 import type { ClientFailureReport, ClientFailureStage, DesktopSpaceAction, WorkbenchGuideApi, WorkbenchReturnTarget } from "../../types";
 import { publicGuideDetail } from "../guide-detail";
-import { NativeBrowserHost } from "../native-browser-host";
-import { SPACES_BROWSER_SEALED } from "../../../../../src/shared/browser-sealed";
 import type { DesktopLaunchState } from "../../types";
 import { WorkbenchRemoteError } from "../workbench-remote";
 import { nativeTexts } from "./native-texts";
@@ -20,7 +17,7 @@ const LAUNCH_BUSY = new Set<DesktopLaunchState["phase"]>(["discovering", "prepar
 /**
  * The desktop (Electron) host controller.
  *
- * It owns the native guest lifetime and the browser relay. It never touches
+ * It owns the native guest lifetime. It never touches
  * the DOM of the guest itself: the guest is appended to the container it is
  * given, and the container is positioned by the shell. Nothing here may
  * remount, resize or re-place a native view.
@@ -88,8 +85,6 @@ export class NativeHostController {
   private opening?: Promise<void>;
   private container?: HTMLElement;
   private nativeUrl?: string;
-  private browser?: NativeBrowserHost;
-  private browserRequest?: string;
   private readySpaces = new Map<string, number>();
   private failedSpaces = new Map<string, number>();
   private navigationGeneration?: number;
@@ -273,7 +268,6 @@ export class NativeHostController {
     this.started = true;
     this.container = container;
     this.activityPoller?.start();
-    if (!SPACES_BROWSER_SEALED) this.browser = new NativeBrowserHost(this.bridge, container);
     const generation = ++this.launchGeneration;
     try {
       const role = await this.guideApi.role();
@@ -411,7 +405,6 @@ export class NativeHostController {
     this.select("@settings");
   }
   showCurrent = () => {
-    this.browserRequest = undefined; this.browser?.hide();
     this.sequence++; this.desiredGuest = 0; clearTimeout(this.selectionTimer);
     this.createIntent = false; this.detailIntentSpaceId = null; this.intent = null;
     this.patch({ selected: "current", pending: null, guide: false, navigationIntent: null, createHandoff: false });
@@ -458,8 +451,7 @@ export class NativeHostController {
     if (this.state.phase === "ready" && this.state.selected === "@settings" && !this.state.pending &&
         !this.state.guide && !this.state.operation && this.guest && this.nativeUrl) {
       this.clearNavigationIntent();
-      this.browserRequest = undefined; this.browser?.hide();
-      this.guest.focus();
+        this.guest.focus();
       this.handOverDetailIntent(spaceId);
       return;
     }
@@ -501,7 +493,6 @@ export class NativeHostController {
     if (!target.startsWith("@") && !running && this.guideApi.spaceAction) {
       void this.spaceAction(target, "open"); return;
     }
-    this.browserRequest = undefined; this.browser?.hide();
     if (!target.startsWith("@") && !running) {
       this.patch({ guide: true, error: nativeTexts().spaceNotRunning, detail: null }); return;
     }
@@ -590,7 +581,6 @@ export class NativeHostController {
       this.navNavigateNoted = true;
       this.navNote("user-select", { targetKind: target === "@settings" ? "settings" : "space" });
     }
-    this.browserRequest = undefined; this.browser?.hide();
     const requestId = ++this.sequence;
     this.desiredGuest = requestId;
     const generation = target.startsWith("@") ? undefined : this.state.inventory?.spaces.find(row => row.id === target)?.generation;
@@ -760,14 +750,6 @@ export class NativeHostController {
       this.fail(failure ? portalFailureDetail(failure) : nativeTexts().portalFailureNoDetail, failure, undefined, "portal");
       return;
     }
-    if (url.hash.startsWith("#browser/")) {
-      const request = parseNativeBrowserFragment(url.hash, "browser");
-      if (request && this.browserRequest !== request.requestId) {
-        this.browserRequest = request.requestId;
-        void this.presentBrowser(request, url.href);
-      }
-      return;
-    }
     // Create and detail intents are requests, never answers and never failures.
     if (parseNativeCreateIntent(url.hash) !== null || parseNativeDetailIntent(url.hash) !== null) return;
     const answer = parseNativeSpaceHash(url.hash);
@@ -817,21 +799,6 @@ export class NativeHostController {
         if (this.guest?.getURL() !== intent) this.patch({ guide: true, error: nativeTexts().spaceSettingsFailed, detail: null });
       } catch { this.patch({ guide: true, error: nativeTexts().spaceSettingsFailed, detail: null }); }
     });
-  }
-  private async presentBrowser(request: BrowserRelay, requestUrl: string) {
-    const identity = request.identity, inventory = this.state.inventory;
-    if (!this.browser || identity.serviceEpoch !== inventory?.serviceEpoch || !inventory.spaces.some(row =>
-      row.id === identity.spaceId && row.id !== inventory.managerId && row.generation === identity.generation && row.status === "running")) return;
-    if (request.kind === "hide") { this.browser.hide(identity); return; }
-    const result = this.state.phase !== "ready" || this.state.pending || this.state.selected === "current" || this.state.guide
-      ? { source: BROWSER_RESULT, requestId: request.requestId, ok: false, error: "not-visible" } as const
-      : await this.browser.present(request);
-    if (this.stopped || this.browserRequest !== request.requestId || !this.guest || this.guest.getURL() !== requestUrl) return;
-    const fragment = nativeBrowserFragment("browser-result", result);
-    if (!fragment) return;
-    const responseUrl = this.nativeUrl + fragment;
-    try { await this.guest.loadURL(responseUrl); }
-    catch (error) { if (!this.stopped && this.guest?.getURL() !== responseUrl && this.browserRequest === request.requestId) this.fail(nativeTexts().browserResultFailed, null, undefined, "browser-relay", error); }
   }
   private clearNavigationIntent() {
     this.intent = null; this.createIntent = false; this.detailIntentSpaceId = null;
@@ -918,7 +885,6 @@ export class NativeHostController {
     this.visibilityDocument = undefined; this.visibilityListener = undefined; this.visibilityChangedAt = null;
     this.sequence++; clearTimeout(this.pollTimer); clearTimeout(this.launchTimer); clearTimeout(this.selectionTimer);
     clearTimeout(this.noticeTimer);
-    this.browserRequest = undefined; this.browser?.stop();
     this.guest?.remove(); this.guest = undefined;
     const lease = this.lease; this.lease = undefined;
     if (lease) void this.bridge.release(lease).catch(() => console.error("Spaces native guest release failed."));
