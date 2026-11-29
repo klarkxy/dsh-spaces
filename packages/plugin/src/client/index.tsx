@@ -1,6 +1,7 @@
 import { createElement, type CSSProperties, type ReactElement } from "react";
 import type { Context } from "@deepseek-ai/cordis";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
+import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
@@ -17,23 +18,27 @@ import { guideText, inferSpacesLocale, type SpacesLocale } from "./i18n";
 import { publicGuideDetail } from "./guide-detail";
 import { SpacesPanelIcon } from "./icon";
 import type { WorkbenchGuideApi } from "../types";
+import type { PortalSnapshot } from "../../../../src/shared/space-host";
+import { publicWorkbenchErrorMessage } from "../../../../src/shared/workbench-errors";
+import { TYPERT_REMOTE } from "../typert.remote-client";
 import {
   createWorkbenchGuideRemote,
   readHostHint,
+  WorkbenchRemoteError,
 } from "./workbench-remote";
 /** Panel identity shared by the sidebar entry and the main panel key. */
 export const SPACES_PANEL_ID = "dsh-spaces";
 /** English fallback; live sidebar text comes from the label thunk. */
 export const SPACES_PANEL_LABEL = "Workbench";
 
-export const inject = ["slots", "connection"];
+export const inject = ["slots", "connection", "remote"];
 
 /**
  * The actual manager owns the management application. Other compatible top-level
  * clients add an in-place rail without replacing their root or gaining manager Remotes.
  * Embedded workspace children retain only their lightweight view bridge.
  */
-export function apply(ctx: Context): void {
+export async function apply(ctx: Context): Promise<(() => Promise<void>) | void> {
   const connection: ConnectionHandle = ctx.get("connection");
   const hint = readHostHint();
   // Presentation markers do not grant rights. Manager identity still comes from the Host.
@@ -44,8 +49,25 @@ export function apply(ctx: Context): void {
   const guide = createWorkbenchGuideRemote(connection);
   const nativeBridge = desktopBrowserBridge();
   if (nativeBridge) {
-    mountNativeHostOverlay(ctx, guide, nativeBridge);
-    return;
+    const unmount = await ctx.remote.$mount(TYPERT_REMOTE);
+    const mounted = ctx.inject(["remote.workbenchGuide"], inner => {
+      const streamed: WorkbenchGuideApi = {
+        ...guide,
+        observePresentation: signal => observePresentationStream(inner.remote.workbenchGuide, signal),
+      };
+      mountNativeHostOverlay(inner, streamed, nativeBridge);
+    });
+    try {
+      await mounted;
+    } catch (error) {
+      await mounted.dispose();
+      await unmount();
+      throw error;
+    }
+    return async () => {
+      await mounted.dispose();
+      await unmount();
+    };
   }
   const host = new HostShellController(guide);
   if (typeof document !== "undefined") ctx.effect(() => mountStaticClientStyle(document, "dsh-spaces", "host-shell.css", HOST_SHELL_CSS));
@@ -70,6 +92,37 @@ export function apply(ctx: Context): void {
       createElement(MotionRoot, null, createElement(ReturnToWorkbenchPanel, { host })),
     ),
   );
+}
+
+type PresentationStreamItem = { type: "snapshot"; snapshot: PortalSnapshot } | { type: "ping" };
+type ObservePresentationRemote = {
+  observePresentation(signal?: AbortSignal): AsyncIterable<PresentationStreamItem> & { dispose(): void };
+};
+
+function presentationStreamError(error: unknown): WorkbenchRemoteError {
+  const endpoint = "workbenchGuide/observePresentation";
+  if (error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string") {
+    const code = (error as { code: string }).code;
+    const message = publicWorkbenchErrorMessage(code, (error as { message?: unknown }).message);
+    if (message !== null) return new WorkbenchRemoteError(code, message, { endpoint, failureKind: "backend-error" });
+  }
+  return new WorkbenchRemoteError(null, "The workbench request failed.", { endpoint, failureKind: "rpc-transport" });
+}
+
+async function* observePresentationStream(remote: ObservePresentationRemote, signal: AbortSignal): AsyncGenerator<PresentationStreamItem> {
+  let handle: (AsyncIterable<PresentationStreamItem> & { dispose(): void }) | null = null;
+  try {
+    handle = remote.observePresentation(signal);
+    for await (const item of handle) {
+      if (signal.aborted) return;
+      yield item;
+    }
+  } catch (error) {
+    if (signal.aborted) return;
+    throw presentationStreamError(error);
+  } finally {
+    handle?.dispose();
+  }
 }
 
 /**

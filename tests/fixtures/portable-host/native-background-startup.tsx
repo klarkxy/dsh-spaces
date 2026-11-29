@@ -5,6 +5,7 @@ import { NativeHostShell } from "../../../packages/plugin/src/client/ui/native-s
 import { NATIVE_HOST_CSS } from "../../../packages/plugin/src/client/ui/native-styles";
 import { HOST_SHELL_CSS } from "../../../packages/plugin/src/client/host-shell";
 import type { DesktopLaunchPhase, DesktopLaunchState } from "../../../packages/plugin/src/types";
+import { presentationStreamFromRead } from "../../helpers/presentation-stream.ts";
 
 const epoch = "a".repeat(64);
 const requested = new URLSearchParams(location.search).get("phase");
@@ -54,6 +55,10 @@ const api = {
     counts.directory += 1;
     return { serviceEpoch: epoch, managerId: "hub", spaces: [{ id: "coding", displayName: "Coding", status: "stopped", generation: 0 }] };
   },
+  observePresentation: presentationStreamFromRead(async () => {
+    counts.directory += 1;
+    return { serviceEpoch: epoch, managerId: "hub", spaces: [{ id: "coding", displayName: "Coding", status: "stopped", generation: 0 }] };
+  }),
   initialize: async () => { counts.oldInitialize += 1; throw Error("must not initialize"); },
   bootstrap: async () => { throw Error("must not bootstrap"); },
   spaceAction: async () => { counts.child += 1; throw Error("must not autostart a child"); },

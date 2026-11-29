@@ -65,7 +65,12 @@ export class NativeHostController {
   private stopped = false;
   private started = false;
   private lifetime = new AbortController();
-  private pollTimer?: ReturnType<typeof setTimeout>;
+  private directoryController?: AbortController;
+  private directoryWatchdog?: ReturnType<typeof setTimeout>;
+  private firstDirectory?: Promise<void>;
+  private directoryStreamNeeded = false;
+  private firstDirectoryResolve?: () => void;
+  private firstDirectoryReject?: (error: unknown) => void;
   private launchTimer?: ReturnType<typeof setTimeout>;
   private selectionTimer?: ReturnType<typeof setTimeout>;
   private noticeTimer?: ReturnType<typeof setTimeout>;
@@ -115,7 +120,11 @@ export class NativeHostController {
     const visibilityDocument = typeof document === "undefined" ? undefined : document;
     if (visibilityDocument && typeof visibilityDocument.addEventListener === "function") {
       this.visibilityDocument = visibilityDocument;
-      this.visibilityListener = () => { this.visibilityChangedAt = new Date().toISOString(); };
+      this.visibilityListener = () => {
+        this.visibilityChangedAt = new Date().toISOString();
+        if (visibilityDocument.visibilityState === "hidden") this.abortDirectoryStream();
+        else if (!this.stopped && (this.state.phase === "ready" || this.directoryStreamNeeded)) this.openDirectoryStream();
+      };
       visibilityDocument.addEventListener("visibilitychange", this.visibilityListener);
     }
   }
@@ -272,7 +281,8 @@ export class NativeHostController {
     try {
       const role = await this.guideApi.role();
       if (this.stopped || generation !== this.launchGeneration) return;
-      if (role.unavailable || !role.profileId || !this.guideApi.presentationSnapshot) return this.fail(this.reasonText(role.reasons), null, undefined, "role");
+      if (role.unavailable || !role.profileId) return this.fail(this.reasonText(role.reasons), null, undefined, "role");
+      if (!this.guideApi.observePresentation) return this.fail(nativeTexts().desktopLaunchUnsupported, null, undefined, "launch");
       if (this.readOnlyLaunch) {
         if (!this.guideApi.desktopLaunchState) return this.fail(nativeTexts().desktopLaunchUnsupported, null, undefined, "reload-surface");
         const snapshot = await this.guideApi.desktopLaunchState();
@@ -288,19 +298,79 @@ export class NativeHostController {
       if (!this.stopped && generation === this.launchGeneration) this.fail(this.detailOf(error), null, undefined, this.readOnlyLaunch ? "reload-surface" : "launch", error);
     }
   }
-  private async readDirectory() {
-    if (this.stopped || this.launchSettled === false || this.state.phase === "failed" || this.state.phase === "service-stopped") return;
-    const version = this.directoryVersion;
-    try {
-      const snapshot = parsePortalSnapshot(await this.guideApi.presentationSnapshot!());
-      if (this.stopped) return;
-      if (!snapshot) throw Error("presentation snapshot rejected");
-      if (this.acceptedDirectoryMismatch(snapshot)) { this.fail(nativeTexts().launchObservationEnded, null, undefined, "directory-poll"); return; }
-      if (this.state.inventory && snapshot.serviceEpoch !== this.state.inventory.serviceEpoch) throw Error("presentation snapshot epoch changed");
-      if (version === this.directoryVersion) this.patch({ phase: "ready", inventory: snapshot });
-      this.pollTimer = setTimeout(() => { void this.readDirectory(); }, LAUNCH_POLL_MS);
-    } catch (error) { this.fail(this.detailOf(error), null, undefined, "directory-poll", error); }
+  private resolveFirstDirectory(): void {
+    const resolve = this.firstDirectoryResolve;
+    this.firstDirectoryResolve = undefined;
+    this.firstDirectoryReject = undefined;
+    resolve?.();
   }
+
+  private rejectFirstDirectory(error: unknown): void {
+    const reject = this.firstDirectoryReject;
+    this.firstDirectoryResolve = undefined;
+    this.firstDirectoryReject = undefined;
+    reject?.(error);
+  }
+
+  private abortDirectoryStream(): void {
+    this.directoryVersion++;
+    this.directoryController?.abort();
+    this.directoryController = undefined;
+    clearTimeout(this.directoryWatchdog);
+    this.directoryWatchdog = undefined;
+  }
+
+  private openDirectoryStream(): void {
+    if (this.stopped || this.state.phase === "failed" || this.state.phase === "service-stopped") return;
+    if (!this.guideApi.observePresentation) { this.fail(nativeTexts().desktopLaunchUnsupported, null, undefined, "launch"); return; }
+    if (this.visibilityDocument?.visibilityState === "hidden") return;
+    this.abortDirectoryStream();
+    const controller = new AbortController();
+    this.directoryController = controller;
+    const version = this.directoryVersion;
+    this.armDirectoryWatchdog(controller);
+    void this.consumeDirectoryStream(controller, version);
+  }
+
+  private armDirectoryWatchdog(controller: AbortController): void {
+    clearTimeout(this.directoryWatchdog);
+    this.directoryWatchdog = setTimeout(() => {
+      if (this.directoryController === controller && !controller.signal.aborted && !this.stopped) {
+        this.fail(nativeTexts().directoryStreamStalled, null, undefined, "directory-stream");
+      }
+    }, 45_000);
+  }
+
+  private async consumeDirectoryStream(controller: AbortController, version: number): Promise<void> {
+    try {
+      for await (const item of this.guideApi.observePresentation!(controller.signal)) {
+        if (this.directoryController !== controller || controller.signal.aborted || this.stopped) return;
+        this.armDirectoryWatchdog(controller);
+        if (item.type !== "snapshot") continue;
+        const snapshot = parsePortalSnapshot(item.snapshot);
+        if (!snapshot) throw Error("presentation snapshot rejected");
+        if (this.acceptedDirectoryMismatch(snapshot)) {
+          const error = Error("presentation snapshot launch identity changed");
+          this.fail(nativeTexts().launchObservationEnded, null, undefined, "directory-stream", error);
+          return;
+        }
+        if (this.state.inventory && snapshot.serviceEpoch !== this.state.inventory.serviceEpoch) throw Error("presentation snapshot epoch changed");
+        if (version === this.directoryVersion) {
+          this.patch({ phase: "ready", inventory: snapshot });
+          this.directoryStreamNeeded = false;
+          this.resolveFirstDirectory();
+        }
+      }
+      if (this.directoryController === controller && !controller.signal.aborted && !this.stopped) {
+        const error = Error("The Spaces service state stream ended.");
+        this.fail(this.detailOf(error), null, undefined, "directory-stream", error);
+      }
+    } catch (error) {
+      if (this.directoryController !== controller || controller.signal.aborted || this.stopped) return;
+      this.fail(this.detailOf(error), null, undefined, "directory-stream", error);
+    }
+  }
+
   private async applyLaunch(snapshot: DesktopLaunchState, generation: number) {
     if (this.stopped || generation !== this.launchGeneration) return;
     // A live observer reports the change and stops. A replaced generation never reaches here.
@@ -314,7 +384,14 @@ export class NativeHostController {
     this.launchSettled = true;
     clearTimeout(this.launchTimer);
     if (phase === "ready") {
-      await this.readDirectory();
+      this.directoryStreamNeeded = true;
+      this.firstDirectory = new Promise<void>((resolvePromise, rejectPromise) => {
+        this.firstDirectoryResolve = resolvePromise;
+        this.firstDirectoryReject = rejectPromise;
+      });
+      this.openDirectoryStream();
+      try { await this.firstDirectory; }
+      catch { return; }
       if (this.stopped || generation !== this.launchGeneration || this.state.phase !== "ready") return;
       this.consumeIntent();
       return;
@@ -546,7 +623,6 @@ export class NativeHostController {
       const snapshot = parsePortalSnapshot(await this.guideApi.spaceAction(request));
       if (this.stopped) return;
       if (!snapshot || snapshot.serviceEpoch !== inventory.serviceEpoch) throw Error("The space service changed during the operation.");
-      this.directoryVersion++;
       this.patch({ inventory: snapshot, operation: null, ...(enter && intent === this.sequence ? { pending: spaceId } : {}) });
       const name = snapshot.spaces.find(row => row.id === spaceId)?.displayName ?? spaceId;
       if (action === "stop") this.notify(nativeTexts().spaceStoppedNotice.replace("{name}", name));
@@ -868,6 +944,7 @@ export class NativeHostController {
     this.launchSettled = true;
     this.intent = null; this.createIntent = false; this.detailIntentSpaceId = null; this.desiredGuest = 0;
     const guide = this.state.guide || this.state.selected !== "current" || this.state.pending !== null;
+    this.rejectFirstDirectory(cause ?? new Error(detail ?? "Directory observation failed."));
     const failedAt = new Date().toISOString();
     this.patch({ phase: "failed", pending: null, operation: null, inventory: null, selected: "current", guide,
       navigationIntent: null, createHandoff: false, error: nativeTexts().serviceUnavailable, detail, failedAt,
@@ -883,7 +960,7 @@ export class NativeHostController {
       this.visibilityDocument.removeEventListener("visibilitychange", this.visibilityListener);
     }
     this.visibilityDocument = undefined; this.visibilityListener = undefined; this.visibilityChangedAt = null;
-    this.sequence++; clearTimeout(this.pollTimer); clearTimeout(this.launchTimer); clearTimeout(this.selectionTimer);
+    this.sequence++; this.rejectFirstDirectory(new Error("Directory observation stopped.")); this.abortDirectoryStream(); clearTimeout(this.launchTimer); clearTimeout(this.selectionTimer);
     clearTimeout(this.noticeTimer);
     this.guest?.remove(); this.guest = undefined;
     const lease = this.lease; this.lease = undefined;

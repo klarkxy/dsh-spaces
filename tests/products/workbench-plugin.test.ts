@@ -343,7 +343,7 @@ test("ordinary and corrupt profiles register only the guide Remote", () => {
   const ctx = pluginContext();
   const runtime = new WorkbenchHostRuntime(identityInput(home, "notes"));
   const plugin = new SpacesPlugin(ctx, {}, runtime);
-  assert.deepEqual(methodsOf(plugin.guide), ["previewServiceRestart", "previewServiceStop", "stopService", "restartService", "role", "hostActivity", "spaceAction", "spaceActivity", "presentationSnapshot", "bootstrap", "returnTarget", "portalTarget", "initialize", "beginDesktopLaunch", "desktopLaunchState", "reportClientFailure"]);
+  assert.deepEqual(methodsOf(plugin.guide), ["previewServiceRestart", "previewServiceStop", "stopService", "restartService", "role", "hostActivity", "spaceAction", "spaceActivity", "presentationSnapshot", "observePresentation", "bootstrap", "returnTarget", "portalTarget", "initialize", "beginDesktopLaunch", "desktopLaunchState", "reportClientFailure"]);
   assert.equal(plugin.guide.typertRemote.namespace, "workbenchGuide");
 });
 
@@ -369,7 +369,7 @@ test("a legacy manager profile registers only the guide Remote and never bootstr
   assert.equal(bootstraps, 0);
   assert.equal((plugin as { manager?: unknown }).manager, undefined);
   assert.equal((plugin as { spaces?: unknown }).spaces, undefined);
-  assert.deepEqual(methodsOf(plugin.guide), ["previewServiceRestart", "previewServiceStop", "stopService", "restartService", "role", "hostActivity", "spaceAction", "spaceActivity", "presentationSnapshot", "bootstrap", "returnTarget", "portalTarget", "initialize", "beginDesktopLaunch", "desktopLaunchState", "reportClientFailure"]);
+  assert.deepEqual(methodsOf(plugin.guide), ["previewServiceRestart", "previewServiceStop", "stopService", "restartService", "role", "hostActivity", "spaceAction", "spaceActivity", "presentationSnapshot", "observePresentation", "bootstrap", "returnTarget", "portalTarget", "initialize", "beginDesktopLaunch", "desktopLaunchState", "reportClientFailure"]);
 });
 
 test("guide bootstrap refuses damaged identity and does not clear locks", async () => {
@@ -2013,6 +2013,149 @@ test("presentationSnapshot appends supervisor facts to a state transport failure
   } finally { await fixture.close(); }
 });
 
+async function presentationRuntime(
+  home: string,
+  stateEvents: (signal: AbortSignal) => AsyncIterable<unknown>,
+  mutateState?: (state: ReturnType<typeof v2State>) => void,
+) {
+  writeProfile(home, "notes");
+  const bearer = "a".repeat(64), epochRef = { value: HEX64_A };
+  const fixture = await startFixture({ bearer, epochRef });
+  const handle = leaseWeb(home, fixture.origin);
+  epochRef.value = deriveServiceEpoch(handle.owner.nonce);
+  writeEndpointFile(join(home, HOME_CONTROL_DIR_NAME, SUPERVISOR_ENDPOINT_FILE),
+    v2Endpoint(home, fixture.origin, bearer, handle.owner.nonce));
+  const runtime = new WorkbenchHostRuntime({
+    ...identityInput(home, "notes"), supervisorTimeoutMs: 3000,
+    connect: () => ({
+      state: async () => {
+        const state = v2State(epochRef.value);
+        mutateState?.(state);
+        return state;
+      },
+      startupStatus: async () => ({
+        serviceEpoch: epochRef.value,
+        managerId: "spaces-hub",
+        phase: "ready" as const,
+        reasons: [] as string[],
+        failure: null,
+      }),
+      stateEvents,
+    }) as never,
+  });
+  return { runtime, fixture, handle, epochRef };
+}
+
+test("observePresentation maps states to filtered snapshots and forwards pings", async () => {
+  const home = tempDir("dsh-observe-stream-");
+  let epochValue = "";
+  const events = async function*(): AsyncGenerator<unknown> {
+    const state = v2State(epochValue);
+    const webRow = { ...state.spaces[0], id: "web-space", displayName: "Web", isHost: false, hasWebApp: true };
+    const nativeOnly = { ...state.spaces[0], id: "native-only", displayName: "Native", isHost: false, hasWebApp: false };
+    state.spaces.push(webRow, nativeOnly);
+    yield { type: "state", state };
+    yield { type: "ping" };
+  };
+  const fixture = await presentationRuntime(home, events);
+  epochValue = fixture.epochRef.value;
+  try {
+    const iterator = fixture.runtime.observePresentation(new AbortController().signal)[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    const second = await iterator.next();
+    assert.equal(first.done, false);
+    assert.equal(second.done, false);
+    if (first.done || second.done) throw Error("unreachable");
+    assert.equal(first.value.type, "snapshot");
+    assert.deepEqual(first.value.snapshot.spaces.map((row: { id: string }) => row.id), ["spaces-hub", "web-space"]);
+    assert.deepEqual(second.value, { type: "ping" });
+    await iterator.return?.(undefined);
+  } finally { await fixture.fixture.close(); }
+});
+
+test("observePresentation ends on maintenance failure, unavailable facts, and stream end", async () => {
+  const maintenanceHome = tempDir("dsh-observe-maintenance-");
+  const maintenance = await presentationRuntime(maintenanceHome, async function*() {
+    const state = v2State(HEX64_A);
+    state.maintenance = true;
+    state.jobs = [{ id: "job-1", kind: "plan.execute", status: "failed", error: { message: "PLAN_FAILED_PUBLIC" } }] as never;
+    yield { type: "state", state };
+  });
+  try {
+    await assert.rejects(async () => {
+      for await (const item of maintenance.runtime.observePresentation(new AbortController().signal)) void item;
+    }, /PLAN_FAILED_PUBLIC/);
+  } finally { await maintenance.fixture.close(); }
+
+  const unavailableHome = tempDir("dsh-observe-unavailable-");
+  const unavailable = await presentationRuntime(unavailableHome, async function*() {
+    throw new RemoteError("workbench/unavailable", "STREAM_TRANSPORT_PUBLIC", {});
+  });
+  try {
+    await assert.rejects(async () => {
+      for await (const item of unavailable.runtime.observePresentation(new AbortController().signal)) void item;
+    }, (error: unknown) => {
+      assert.ok(error instanceof RemoteError);
+      assert.equal(error.code, "workbench/unavailable");
+      assert.ok(error.message.startsWith("STREAM_TRANSPORT_PUBLIC"), error.message);
+      assert.match(error.message, /Supervisor PID \d+ is alive/);
+      return true;
+    });
+  } finally { await unavailable.fixture.close(); }
+
+  const endHome = tempDir("dsh-observe-end-");
+  const ended = await presentationRuntime(endHome, async function*() {});
+  try {
+    await assert.rejects(async () => {
+      for await (const item of ended.runtime.observePresentation(new AbortController().signal)) void item;
+    }, (error: unknown) => {
+      assert.ok(error instanceof RemoteError);
+      assert.equal(error.code, "workbench/unavailable");
+      assert.match(error.message, /The Spaces service state stream ended\./);
+      return true;
+    });
+  } finally { await ended.fixture.close(); }
+});
+
+test("observePresentation uses the same confirmed-identity gate as presentationSnapshot", async () => {
+  const home = tempDir("dsh-observe-identity-");
+  const runtime = new WorkbenchHostRuntime({ ...identityInput(home, "notes") });
+  await assert.rejects(runtime.presentationSnapshot(), /The workbench entry is not available yet/);
+  await assert.rejects(async () => {
+    for await (const item of runtime.observePresentation(new AbortController().signal)) void item;
+  }, /The workbench entry is not available yet/);
+});
+
+test("guide observePresentation forwards runtime items and wraps stream failures", async () => {
+  const home = tempDir("dsh-guide-stream-");
+  writeProfile(home, "notes");
+  const runtime = new WorkbenchHostRuntime(identityInput(home, "notes"));
+  const snapshot = { serviceEpoch: HEX64_A, managerId: "spaces-hub", spaces: [] };
+  runtime.observePresentation = async function*() {
+    yield { type: "snapshot", snapshot };
+    yield { type: "ping" };
+  };
+  const plugin = new SpacesPlugin(pluginContext(), {}, runtime);
+  const items = [];
+  for await (const item of plugin.guide.observePresentation(new AbortController().signal)) items.push(item);
+  assert.deepEqual(items, [{ type: "snapshot", snapshot }, { type: "ping" }]);
+
+  runtime.observePresentation = async function*() { throw new Error("fixture stream failure Authorization: Bearer guide-secret"); };
+  await assert.rejects(async () => {
+    for await (const item of plugin.guide.observePresentation(new AbortController().signal)) void item;
+  }, (error: unknown) => {
+    assert.ok(error instanceof RemoteError);
+    assert.equal(error.code, "workbench/unavailable");
+    assert.match(error.message, /fixture stream failure/);
+    return true;
+  });
+  const file = join(diagnosticLogDirectory(home), "host.jsonl");
+  const rows = existsSync(file)
+    ? readFileSync(file, "utf8").trim().split(String.fromCharCode(10)).map(line => JSON.parse(line) as { event?: string; context?: { method?: string } })
+    : [];
+  assert.ok(rows.some(row => row.event === "host.guide-failed" && row.context?.method === "observePresentation"));
+});
+
 test("a failed guide call writes a host.guide-failed diagnostic record with the remote name", async () => {
   const home = tempDir("dsh-guide-log-");
   writeProfile(home, "notes");
@@ -2064,7 +2207,7 @@ test("WorkbenchRemoteError carries bounded transport metadata and flushes client
 
   const report = {
     surface: "desktop-native" as const,
-    stage: "directory-poll" as const,
+    stage: "directory-stream" as const,
     detail: "Host RPC interrupted",
     failedAt: "2026-11-24T02:30:00.000Z",
     rpcEndpoint: "workbenchGuide/presentationSnapshot",
@@ -2184,7 +2327,7 @@ test("workbenchGuide/reportClientFailure writes sanitized host.client-failed ent
 
   const withoutVisibility = await plugin.guide.reportClientFailure({
     surface: "desktop-native",
-    stage: "directory-poll",
+    stage: "directory-stream",
     detail: "no visibility evidence",
     failedAt: "2026-11-24T02:30:00.500Z",
   });
@@ -2201,7 +2344,7 @@ test("workbenchGuide/reportClientFailure writes sanitized host.client-failed ent
   for (let i = 0; i < 30; i += 1) {
     const next = await plugin.guide.reportClientFailure({
       surface: "desktop-native",
-      stage: "directory-poll",
+      stage: "directory-stream",
       detail: "repeat",
       failedAt: "2026-11-24T02:30:01.000Z",
     });
@@ -2209,7 +2352,7 @@ test("workbenchGuide/reportClientFailure writes sanitized host.client-failed ent
   }
   const capped = await plugin.guide.reportClientFailure({
     surface: "desktop-native",
-    stage: "directory-poll",
+    stage: "directory-stream",
     detail: "over-limit",
     failedAt: "2026-11-24T02:30:02.000Z",
   });

@@ -294,8 +294,7 @@ export abstract class RequestPart extends CommandPart {
         if (!this.stateEventsCurrent(controller) || !this.stillOpen(cycle)) return;
         this.armStateEventsWatchdog(controller);
         if (item.type !== "state") continue;
-        const generation = ++this.stateGeneration;
-        if (this.stateReadFailed || this.shutdownRequested || generation !== this.stateGeneration) return;
+        ++this.stateGeneration;
         this.applyState(item.state);
       }
       if (this.stateEventsCurrent(controller) && this.stillOpen(cycle)) {

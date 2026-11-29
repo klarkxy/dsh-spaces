@@ -4,6 +4,7 @@ import { NativeHostController } from "../../../packages/plugin/src/client/ui/nat
 import { NativeHostShell } from "../../../packages/plugin/src/client/ui/native-shell";
 import { NATIVE_HOST_CSS } from "../../../packages/plugin/src/client/ui/native-styles";
 import { HOST_SHELL_CSS } from "../../../packages/plugin/src/client/host-shell";
+import { presentationStreamFromRead } from "../../helpers/presentation-stream.ts";
 
 const readyLaunch = {
   operationId: "launch-one", phase: "ready" as const, serviceEpoch: "aa".repeat(32), managerId: "hub", reasons: [] as string[], failure: null,
@@ -17,6 +18,11 @@ const controller = new NativeHostController({
     if (!response.ok) throw Error(await response.text());
     return response.json();
   },
+  observePresentation: presentationStreamFromRead(async () => {
+    const response = await fetch("/directory");
+    if (!response.ok) throw Error(await response.text());
+    return response.json();
+  }),
   initialize: async () => { throw Error("Unexpected launch"); },
   spaceActivity: async () => ({ activity: "idle", generation: 1 }),
   spaceAction: async request => {

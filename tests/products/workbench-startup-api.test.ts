@@ -8,6 +8,7 @@ import { WORKBENCH_API_CODECS } from "../../packages/plugin/src/host/workbench-a
 import { createWorkbenchHttpClient, WORKBENCH_HTTP_METHODS } from "../../packages/plugin/src/host/workbench-http.ts";
 import { workbenchStartupStatusSchema } from "../../packages/plugin/src/host/workbench-schemas.ts";
 import { TYPERT } from "../../packages/plugin/src/typert.host.ts";
+import { TYPERT_REMOTE } from "../../packages/plugin/src/typert.remote-client.ts";
 import type { WorkbenchStartupStatus } from "../../packages/plugin/src/types.ts";
 
 const EPOCH = "ab".repeat(32);
@@ -57,6 +58,19 @@ test("startupStatus is a readonly canonical method", () => {
   const names = TYPERT.invocations.map((row) => `${row.namespace}/${row.method}`);
   assert.equal(names.some((name) => name.startsWith("workbench/")), false);
   assert.equal(names.includes("workbenchGuide/bootstrap"), true);
+  const observe = TYPERT.invocations.find((row) => row.namespace === "workbenchGuide" && row.method === "observePresentation");
+  assert.ok(observe);
+  assert.equal(observe.mode, "stream");
+  assert.deepEqual(observe.cancellation, { parameter: "signal" });
+  assert.deepEqual(observe.parameters, []);
+  const remoteObserve = TYPERT_REMOTE.descriptors.find((row) => row.namespace === "workbenchGuide" && row.method === "observePresentation");
+  assert.ok(remoteObserve);
+  assert.equal(remoteObserve.mode, "stream");
+  assert.deepEqual(remoteObserve.cancellation, { parameter: "signal" });
+  const snapshot = TYPERT.invocations.find((row) => row.namespace === "workbenchGuide" && row.method === "presentationSnapshot");
+  assert.ok(snapshot);
+  assert.equal(snapshot.mode, undefined);
+  assert.equal(snapshot.cancellation, undefined);
 });
 
 test("startup status codec accepts published bounds and rejects extras", () => {
@@ -253,4 +267,122 @@ test("standalone stateEvents maps backend, error-event, transport, and malformed
       return true;
     });
   }
+});
+
+
+function hostV2State(epoch: string) {
+  return {
+    protocolVersion: 2 as const,
+    serviceEpoch: epoch,
+    revision: "cd".repeat(32),
+    availability: "ready" as const,
+    role: "manager" as const,
+    managerId: "spaces-hub",
+    owner: { kind: "web" as const, since: "2026-11-01T00:00:00.000Z" },
+    writable: true,
+    mode: "verified-full" as const,
+    dshVersion: "0.2.0-rc.2",
+    maintenance: false,
+    reasons: [],
+    spaces: [{
+      id: "spaces-hub",
+      displayName: "Manager",
+      isHost: true,
+      hasWebApp: true,
+      icon: "",
+      status: "running" as const,
+      generation: 1,
+      managed: true,
+      dshVersion: null,
+      startWithDesktop: false,
+    }],
+    jobs: [],
+  };
+}
+
+test("host stateEvents uses the bearer SSE endpoint and validates state frames", async () => {
+  const state = hostV2State(EPOCH);
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const api = createWorkbenchHttpClient({
+    endpoint,
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init });
+      return eventsResponse([
+        "event: state",
+        "data: " + JSON.stringify(state),
+        "",
+        "event: ping",
+        "data: {}",
+        "",
+        "",
+      ].join(String.fromCharCode(10)));
+    },
+  });
+  const items = [];
+  for await (const item of api.stateEvents(new AbortController().signal)) items.push(item);
+  assert.deepEqual(items, [{ type: "state", state }, { type: "ping" }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.url, `${ORIGIN}/api/workbench/events`);
+  assert.equal(calls[0]?.init.method, "GET");
+  assert.equal(calls[0]?.init.redirect, "error");
+  const headers = calls[0]?.init.headers as Record<string, string>;
+  assert.equal(headers.authorization, `Bearer ${BEARER}`);
+  assert.equal(headers.accept, "text/event-stream");
+  assert.equal(headers.origin, ORIGIN);
+});
+
+test("host stateEvents maps schema-invalid, error-event, non-200 and malformed frames", async () => {
+  const invalidState = createWorkbenchHttpClient({
+    endpoint,
+    fetch: async () => eventsResponse([
+      "event: state",
+      "data: " + JSON.stringify({ ...hostV2State(EPOCH), extra: true }),
+      "",
+      "",
+    ].join(String.fromCharCode(10))),
+  });
+  await assert.rejects(async () => {
+    for await (const item of invalidState.stateEvents(new AbortController().signal)) void item;
+  }, (error: unknown) => error instanceof RemoteError && error.code === "workbench/unavailable" && /expected result/.test(error.message));
+
+  const eventFailure = createWorkbenchHttpClient({
+    endpoint,
+    fetch: async () => eventsResponse([
+      "event: error",
+      "data: " + JSON.stringify({ code: "workbench/forbidden", message: "event forbidden" }),
+      "",
+      "",
+    ].join(String.fromCharCode(10))),
+  });
+  await assert.rejects(async () => {
+    for await (const item of eventFailure.stateEvents(new AbortController().signal)) void item;
+  }, (error: unknown) => error instanceof RemoteError && error.code === "workbench/forbidden" && error.message === "event forbidden");
+
+  const nonOk = createWorkbenchHttpClient({
+    endpoint,
+    fetch: async () => Response.json({ ok: false, error: { code: "workbench/unavailable", message: "stream unavailable" } }, { status: 503 }),
+  });
+  await assert.rejects(async () => {
+    for await (const item of nonOk.stateEvents(new AbortController().signal)) void item;
+  }, (error: unknown) => error instanceof RemoteError && error.code === "workbench/unavailable" && error.message === "stream unavailable");
+
+  const malformed = createWorkbenchHttpClient({
+    endpoint,
+    fetch: async () => eventsResponse(["event: state", "data: {broken", "", ""].join(String.fromCharCode(10))),
+  });
+  await assert.rejects(async () => {
+    for await (const item of malformed.stateEvents(new AbortController().signal)) void item;
+  }, (error: unknown) => error instanceof RemoteError && error.code === "workbench/unavailable");
+});
+
+test("host stateEvents ends quietly when its own signal is already aborted", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const api = createWorkbenchHttpClient({
+    endpoint,
+    fetch: async () => { throw Object.assign(new Error("aborted"), { name: "AbortError" }); },
+  });
+  const items = [];
+  for await (const item of api.stateEvents(controller.signal)) items.push(item);
+  assert.deepEqual(items, []);
 });

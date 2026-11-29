@@ -1,7 +1,7 @@
 import type { ResumeSpacesMode } from "../../../src/shared/types";
 import type { PortalSnapshot, SpaceHostAudience } from "../../../src/shared/space-host";
 import type { DesktopSpaceAction } from "./types";
-import type { RemoteResult, TypertRemoteContribution } from "@deepseek-ai/dsh-typert-protocol";
+import type { RemoteResult, RemoteStreamHandle, TypertRemoteContribution } from "@deepseek-ai/dsh-typert-protocol";
 import type {
   ClientFailureReport,
   DesktopLaunchState,
@@ -19,6 +19,7 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
     spaceActivity: (spaceId: string, serviceEpoch: string) => Promise<RemoteResult<{ activity: "idle" | "busy" | "unknown"; generation: number }>>;
     hostActivity: () => Promise<RemoteResult<{ attention: "required" | "none" | "unknown"; working: "busy" | "idle" | "unknown" }>>;
     presentationSnapshot: () => Promise<RemoteResult<PortalSnapshot>>;
+    observePresentation: (signal?: AbortSignal) => RemoteStreamHandle<{ type: "snapshot"; snapshot: PortalSnapshot } | { type: "ping" }, never>;
     spaceAction: (request: DesktopSpaceAction) => Promise<RemoteResult<PortalSnapshot>>;
     role: () => Promise<RemoteResult<WorkbenchGuideRole>>;
     bootstrap: () => Promise<RemoteResult<WorkbenchBootstrapResult>>;
@@ -37,6 +38,7 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
     "workbenchGuide/spaceActivity": (spaceId: string, serviceEpoch: string) => Promise<RemoteResult<{ activity: "idle" | "busy" | "unknown"; generation: number }>>;
     "workbenchGuide/hostActivity": () => Promise<RemoteResult<{ attention: "required" | "none" | "unknown"; working: "busy" | "idle" | "unknown" }>>;
     "workbenchGuide/presentationSnapshot": () => Promise<RemoteResult<PortalSnapshot>>;
+    "workbenchGuide/observePresentation": (signal?: AbortSignal) => RemoteStreamHandle<{ type: "snapshot"; snapshot: PortalSnapshot } | { type: "ping" }, never>;
     "workbenchGuide/spaceAction": (request: DesktopSpaceAction) => Promise<RemoteResult<PortalSnapshot>>;
     "workbenchGuide/role": () => Promise<RemoteResult<WorkbenchGuideRole>>;
     "workbenchGuide/bootstrap": () => Promise<RemoteResult<WorkbenchBootstrapResult>>;
@@ -64,6 +66,8 @@ export const TYPERT_REMOTE: TypertRemoteContribution = {
     namespace: row.namespace,
     method: row.method,
     invocation: row.invocation,
+    ...(row.mode === undefined ? {} : { mode: row.mode }),
+    ...(row.cancellation === undefined ? {} : { cancellation: row.cancellation }),
     parameters: row.parameters,
     result: row.result,
     sourceLocation: row.sourceLocation,

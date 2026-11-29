@@ -21,7 +21,7 @@ function invalidResponse(endpoint: string): WorkbenchRemoteError {
   return new WorkbenchRemoteError(null, GENERIC_ERROR_MESSAGE, { endpoint, failureKind: "invalid-response" });
 }
 
-function transportError(_error: unknown, endpoint: string): WorkbenchRemoteError {
+function transportError(endpoint: string): WorkbenchRemoteError {
   return new WorkbenchRemoteError(null, GENERIC_ERROR_MESSAGE, { endpoint, failureKind: "rpc-transport" });
 }
 
@@ -106,7 +106,7 @@ async function* stateEvents(fetchImpl: typeof fetch, signal: AbortSignal): Async
     });
   } catch (error) {
     if (signal.aborted) return;
-    throw transportError(error, EVENTS_ENDPOINT);
+    throw transportError(EVENTS_ENDPOINT);
   }
   if (!response.ok) await eventStreamRequestError(response);
   if (!(response.headers.get("content-type") ?? "").toLowerCase().includes("text/event-stream")) {
@@ -129,7 +129,7 @@ async function* stateEvents(fetchImpl: typeof fetch, signal: AbortSignal): Async
     if (signal.aborted) return;
     if (error instanceof WorkbenchRemoteError) throw error;
     if (error instanceof Error && error.name === "WorkbenchEventsInvalid") throw invalidResponse(EVENTS_ENDPOINT);
-    throw transportError(error, EVENTS_ENDPOINT);
+    throw transportError(EVENTS_ENDPOINT);
   }
 }
 

@@ -19,6 +19,7 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 - A failed Creator registration (for example `creator/conflict`) is reported for that call only; the next tool call issues a new registration instead of replaying the old failure until restart (issue #28).
 - A `creator/conflict` now names the main host profile that holds the Home and says to close it first; a Home still serves only one main host (issue #28).
 - The workbench and portal now receive Supervisor state over a single `GET /api/workbench/events` SSE stream instead of polling; a dropped or 45-second silent stream is a terminal failure, and hidden pages close the stream and open a new one when visible again (issue #29).
+- The Desktop native space sidebar now receives the directory over a host-forwarded typert stream of the Supervisor SSE state instead of polling; a dropped or 45-second silent stream is a terminal failure (issue #29).
 
 ### Removed
 

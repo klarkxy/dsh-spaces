@@ -6,7 +6,7 @@ import { bindDshCli, isCompatibleDshCliVersion } from "../../../../src/adapters/
 import { publicReason } from "../../../../src/adapters/node/runtime/start-failure";
 import type { ResumeSpacesMode } from "../../../../src/shared/types";
 import type { WorkbenchStartupFailure } from "../../../../src/shared/workbench-startup";
-import type { WorkbenchApi, WorkbenchState } from "../../../../src/shared/workbench";
+import type { WorkbenchState } from "../../../../src/shared/workbench";
 import { WORKBENCH_ENTRY_UNAVAILABLE } from "../../../../src/shared/workbench-errors";
 import type {
   DesktopLaunchState,
@@ -25,7 +25,7 @@ import {
   type ClientFailureReport,
   type DesktopSpaceAction,
 } from "../types";
-import { createWorkbenchHttpClient, mintSupervisorHandoff, mintSupervisorPortal, type WorkbenchHttpClientOptions } from "./workbench-http";
+import { createWorkbenchHttpClient, mintSupervisorHandoff, mintSupervisorPortal, type WorkbenchHttpClientApi, type WorkbenchHttpClientOptions } from "./workbench-http";
 import {
   copyFailure,
   joinLaunch,
@@ -78,13 +78,13 @@ export interface WorkbenchHostRuntimeOptions extends HostIdentityInput {
   supervisorTimeoutMs?: number;
   execPath?: string;
   bootstrap?: (options: SupervisorBootstrapOptions) => ReturnType<typeof bootstrapSupervisor>;
-  connect?: (options: WorkbenchHttpClientOptions) => WorkbenchApi;
+  connect?: (options: WorkbenchHttpClientOptions) => WorkbenchHttpClientApi;
   fetch?: WorkbenchHttpClientOptions["fetch"];
 }
 
 export class WorkbenchHostRuntime {
   private endpoint: SupervisorEndpoint | null = null;
-  private api: WorkbenchApi | null = null;
+  private api: WorkbenchHttpClientApi | null = null;
   private readonly attachedListeners=new Set<(endpoint:SupervisorEndpoint)=>Promise<void>>();
   private readonly stoppedListeners = new Set<(previousEpoch: string | null) => Promise<void>>();
   private serviceRestart?: DesktopServiceRestart;
@@ -223,7 +223,8 @@ export class WorkbenchHostRuntime {
     return this.snapshotFromState(await this.readPresentationState());
   }
 
-  private async readPresentationState(): Promise<WorkbenchState> {
+  /** Shared read-only presentation gate: confirmed identity plus attachment to an existing supervisor. */
+  private async presentationAccess(): Promise<HostIdentity> {
     this.assertNotRestarting();
     const identity = this.identity;
     if (!identity.confirmed || identity.recoveryRequired || !identity.home) throw new Error(ENTRY_UNAVAILABLE);
@@ -234,19 +235,43 @@ export class WorkbenchHostRuntime {
         throw new Error("reasons" in attached ? [ENTRY_UNAVAILABLE, ...attached.reasons].join(" ") : ENTRY_UNAVAILABLE);
       }
       await this.remember(attached.endpoint);
-
     }
+    return identity;
+  }
+
+  private presentationError(error: unknown, home: string): unknown {
+    if (error instanceof RemoteError && error.code === "workbench/unavailable") {
+      return new RemoteError(
+        error.code,
+        `${error.message} ${describeSupervisorFacts(home, this.allowRealHome, this.endpoint)}`,
+        error.details,
+      );
+    }
+    return error;
+  }
+
+  private async readPresentationState(): Promise<WorkbenchState> {
+    const identity = await this.presentationAccess();
     try {
       return await this.api!.state();
     } catch (error) {
-      if (error instanceof RemoteError && error.code === "workbench/unavailable") {
-        throw new RemoteError(
-          error.code,
-          `${error.message} ${describeSupervisorFacts(identity.home, this.allowRealHome, this.endpoint)}`,
-          error.details,
-        );
+      throw this.presentationError(error, identity.home!);
+    }
+  }
+
+  /** Stream read-only presentation snapshots; the renderer owns the terminal watchdog. */
+  async *observePresentation(signal: AbortSignal): AsyncGenerator<{ type: "snapshot"; snapshot: PortalSnapshot } | { type: "ping" }> {
+    const identity = await this.presentationAccess();
+    try {
+      for await (const item of this.api!.stateEvents(signal)) {
+        if (signal.aborted) return;
+        if (item.type === "ping") yield { type: "ping" };
+        else yield { type: "snapshot", snapshot: this.snapshotFromState(item.state) };
       }
-      throw error;
+      if (!signal.aborted) throw new RemoteError("workbench/unavailable", "The Spaces service state stream ended.", {});
+    } catch (error) {
+      if (signal.aborted) return;
+      throw this.presentationError(error, identity.home!);
     }
   }
 
@@ -886,7 +911,7 @@ export class WorkbenchHostRuntime {
     });
   }
 
-  private async attachReady(endpoint: SupervisorEndpoint, api: WorkbenchApi, generation: number, record?: DesktopLaunchRecord): Promise<void> {
+  private async attachReady(endpoint: SupervisorEndpoint, api: WorkbenchHttpClientApi, generation: number, record?: DesktopLaunchRecord): Promise<void> {
     if (record) {
       updateLaunch(record, (row) => {
         if (row.phase === "failed" || row.phase === "stopped" || row.phase === "ready") return;

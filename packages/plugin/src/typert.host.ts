@@ -68,18 +68,25 @@ function invocation(
   file: string,
   parameters: ReturnType<typeof param>[],
   resultSpec: ReturnType<typeof result>,
+  stream = false,
 ) {
   return {
     id: `dsh-spaces#${service}/${method}`,
     service,
     namespace: service,
     method,
+    ...(stream ? { mode: "stream" as const, cancellation: { parameter: "signal" as const } } : {}),
     invocation: { kind: "direct" as const },
     parameters,
     result: resultSpec,
     sourceLocation: source(file),
   };
 }
+
+const presentationStreamItemSchema = z.union([
+  z.object({ type: z.literal("snapshot"), snapshot: z.unknown().refine(value => parsePortalSnapshot(value) !== null) }).strict(),
+  z.object({ type: z.literal("ping") }).strict(),
+]);
 
 const resumeModeSchema = z.enum(["running-and-policy", "policy-only", "none"]);
 const guideFile = "packages/plugin/src/host/workbench-guide.ts";
@@ -92,6 +99,7 @@ export const TYPERT = {
     invocation("workbenchGuide", "presentationSnapshot", guideFile, [], result("dsh-spaces#PortalSnapshot", z.unknown().refine(value => parsePortalSnapshot(value) !== null))),
     invocation("workbenchGuide", "spaceActivity", guideFile, [param("spaceId", spaceIdSchema, "string"), param("serviceEpoch", z.string().regex(/^[a-f0-9]{64}$/), "string")], result("dsh-spaces#SpaceActivity", z.object({ activity: z.enum(["idle", "busy", "unknown"]), generation: z.number().int().nonnegative() }).strict())),
     invocation("workbenchGuide", "spaceAction", guideFile, [param("request", z.unknown().refine(validDesktopSpaceAction), "dsh-spaces/types#DesktopSpaceAction")], result("dsh-spaces#PortalSnapshot", z.unknown().refine(value => parsePortalSnapshot(value) !== null))),
+    invocation("workbenchGuide", "observePresentation", guideFile, [], result("dsh-spaces#PresentationStreamItem", presentationStreamItemSchema), true),
     invocation("workbenchGuide", "bootstrap", guideFile, [], result("dsh-spaces/types#WorkbenchBootstrapResult", workbenchBootstrapResultSchema)),
     invocation("workbenchGuide", "returnTarget", guideFile, [], result("dsh-spaces/types#WorkbenchReturnTarget", workbenchReturnTargetSchema)),
     invocation("workbenchGuide", "portalTarget", guideFile, [param("audience", z.object({ parentOrigin: z.string().max(128), channel: z.string().regex(/^[a-f0-9]{32}$/) }).strict().refine(value => parseSpaceHostAudience(value) !== null), "dsh-spaces#SpaceHostAudience")], result("dsh-spaces/types#WorkbenchReturnTarget", workbenchReturnTargetSchema)),

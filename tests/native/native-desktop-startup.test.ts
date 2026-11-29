@@ -5,6 +5,7 @@ import { parseNativeCreateIntent, type PortalSnapshot } from "../../src/shared/s
 import { NativeHostController } from "../../packages/plugin/src/client/ui/native-controller.ts";
 import { nativeTexts } from "../../packages/plugin/src/client/ui/native-texts.ts";
 import type { DesktopLaunchPhase, DesktopLaunchState, WorkbenchGuideApi, WorkbenchReturnTarget } from "../../packages/plugin/src/types.ts";
+import { controlledPresentationStream, presentationStreamFromRead } from "../helpers/presentation-stream.ts";
 
 const EPOCH = "a".repeat(64);
 const OTHER_EPOCH = "c".repeat(64);
@@ -53,6 +54,7 @@ function harness(t: TestContext, options: { phase?: DesktopLaunchPhase; empty?: 
   Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => new Guest() } });
   t.after(() => previousDocument ? Object.defineProperty(globalThis, "document", previousDocument) : Reflect.deleteProperty(globalThis, "document"));
   const directory: PortalSnapshot = { serviceEpoch: options.directoryEpoch ?? EPOCH, managerId: options.directoryManager === undefined ? "hub" : options.directoryManager, spaces: [] };
+  const directoryStream = controlledPresentationStream(() => structuredClone(directory));
   const api = {
     role: async () => ({ role: "workspace" as const, profileId: "desktop", managerId: options.empty ? null : "hub", unavailable: false, reasons: [] as string[] }),
     beginDesktopLaunch: async () => {
@@ -67,6 +69,7 @@ function harness(t: TestContext, options: { phase?: DesktopLaunchPhase; empty?: 
       return structuredClone(launch);
     },
     presentationSnapshot: async () => { calls.directory++; return structuredClone(directory); },
+    observePresentation: signal => { calls.directory++; return directoryStream.observe(signal); },
     initialize: async () => { calls.initialize++; throw Error("must not initialize"); },
     bootstrap: async () => { calls.bootstrap++; throw Error("must not bootstrap"); },
     portalTarget: async () => ({ available: false, unavailable: false, origin: null, path: null, reasons: [] }),
@@ -90,7 +93,10 @@ function harness(t: TestContext, options: { phase?: DesktopLaunchPhase; empty?: 
   return { controller, api, bridge, calls, operations, acquired, portalHeld, begun, container,
     update: (phase: DesktopLaunchPhase, extra?: Partial<DesktopLaunchState>) => { launch = launchRecord(phase, extra); },
     start: () => controller.start(container),
-    next: async () => { t.mock.timers.tick(1500); await flush(); } };
+    next: async () => { t.mock.timers.tick(1500); await flush(); },
+    directoryStream,
+    directory,
+  };
 }
 
 test("empty Home begins once and keeps main through every startup phase", async t => {
@@ -330,6 +336,7 @@ test("a confirmed manual restart returns a new controller for the supplied recor
     },
     desktopLaunchState: async () => launch,
     presentationSnapshot: async () => ({ serviceEpoch: nextEpoch, managerId: "hub", spaces: [] }),
+    observePresentation: presentationStreamFromRead(async () => ({ serviceEpoch: nextEpoch, managerId: "hub", spaces: [] })),
     initialize: async () => { throw Error("must not initialize"); },
     bootstrap: async () => { throw Error("must not bootstrap"); },
     portalTarget: async () => ({ available: false, unavailable: false, origin: null, path: null, reasons: [] }),
@@ -409,6 +416,165 @@ test("the first directory is published when epoch and manager match the launch",
   assert.equal(matched.controller.getSnapshot().inventory?.managerId, "hub");
 });
 
+test("a later stream error or stream end fails the ready directory without retrying", async t => {
+  for (const mode of ["error", "end"] as const) await t.test(mode, async subtest => {
+    const f = harness(subtest, { phase: "ready" });
+    await f.start();
+    assert.equal(f.controller.getSnapshot().phase, "ready");
+    if (mode === "error") f.directoryStream.fail(Error("controlled stream failure"));
+    else f.directoryStream.end();
+    await flush();
+    assert.equal(f.controller.getSnapshot().phase, "failed", mode);
+    assert.equal(f.controller.getSnapshot().inventory, null, mode);
+    if (mode === "error") assert.match(f.controller.getSnapshot().detail ?? "", /controlled stream failure/);
+    else assert.match(f.controller.getSnapshot().detail ?? "", /state stream ended/);
+    assert.equal(f.directoryStream.opens, 1, mode);
+    subtest.mock.timers.tick(10000); await flush();
+    assert.equal(f.directoryStream.opens, 1, mode);
+    assert.equal(f.calls.begin, 1, mode);
+  });
+});
+
+test("the 45 second directory watchdog fails once and does not reopen", async t => {
+  const f = harness(t, { phase: "ready" });
+  await f.start();
+  assert.equal(f.controller.getSnapshot().phase, "ready");
+  t.mock.timers.tick(44999); await flush();
+  assert.equal(f.controller.getSnapshot().phase, "ready");
+  t.mock.timers.tick(1); await flush();
+  assert.equal(f.controller.getSnapshot().phase, "failed");
+  assert.equal(f.controller.getSnapshot().detail, nativeTexts().directoryStreamStalled);
+  t.mock.timers.tick(45000); await flush();
+  assert.equal(f.directoryStream.opens, 1);
+});
+
+test("hidden aborts the directory stream, visible reopens it, and stop aborts the replacement", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const listeners = new Map<string, Set<() => void>>();
+  class Guest extends EventTarget {
+    setAttribute() {} remove() {} focus() {}
+    async loadURL() {}
+  }
+  const fakeDocument = {
+    visibilityState: "visible" as "visible" | "hidden",
+    createElement: () => new Guest(),
+    addEventListener: (name: string, fn: () => void) => listeners.set(name, new Set([...(listeners.get(name) ?? []), fn])),
+    removeEventListener: (name: string, fn: () => void) => listeners.get(name)?.delete(fn),
+  };
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: fakeDocument });
+  t.after(() => previousDocument ? Object.defineProperty(globalThis, "document", previousDocument) : Reflect.deleteProperty(globalThis, "document"));
+  const setVisibility = (state: "visible" | "hidden") => {
+    fakeDocument.visibilityState = state;
+    for (const fn of [...(listeners.get("visibilitychange") ?? [])]) fn();
+  };
+  const stream = controlledPresentationStream(() => ({ serviceEpoch: EPOCH, managerId: "hub", spaces: [] }));
+  const controller = new NativeHostController({
+    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+    beginDesktopLaunch: async () => launchRecord("ready"),
+    desktopLaunchState: async () => launchRecord("ready"),
+    presentationSnapshot: async () => { throw Error("must not read"); },
+    observePresentation: (signal: AbortSignal) => stream.observe(signal),
+    initialize: async () => { throw Error("must not initialize"); },
+    bootstrap: async () => { throw Error("must not bootstrap"); },
+    portalTarget: async () => ({ available: false, unavailable: false, origin: null, path: null, reasons: [] }),
+    returnTarget: async () => { throw Error("must not open"); },
+  } as never, { acquire: async () => { throw Error("must not acquire"); }, release: async () => {} });
+  t.after(() => controller.stop());
+  setVisibility("hidden");
+  const starting = controller.start({ append() {} } as unknown as HTMLElement);
+  await flush();
+  assert.equal(stream.opens, 0, "hidden launch waits before the first directory frame");
+  setVisibility("visible");
+  await starting;
+  assert.equal(controller.getSnapshot().phase, "ready");
+  assert.equal(stream.opens, 1);
+  setVisibility("hidden"); await flush();
+  assert.equal(stream.closes, 1);
+  t.mock.timers.tick(45000); await flush();
+  assert.equal(controller.getSnapshot().phase, "ready", "hidden time does not fire the watchdog");
+  setVisibility("visible"); await flush();
+  assert.equal(stream.opens, 2);
+  stream.push({ serviceEpoch: EPOCH, managerId: "hub", spaces: [{ id: "coding", displayName: "Coding", status: "running", generation: 2 }] });
+  await flush();
+  assert.equal(controller.getSnapshot().inventory?.spaces[0]?.generation, 2);
+  controller.stop(); await flush();
+  assert.equal(stream.closes, 2);
+});
+
+function silentPresentationStream() {
+  const stream = { opens: 0, closes: 0 };
+  return {
+    ...stream,
+    get opens() { return stream.opens; },
+    get closes() { return stream.closes; },
+    observe(signal: AbortSignal): AsyncIterable<never> {
+      stream.opens += 1;
+      return (async function*() {
+        await new Promise<void>(resolve => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        stream.closes += 1;
+      })();
+    },
+  };
+}
+
+function silentStreamHarness(reports: Array<{ stage?: string }>) {
+  const stream = silentPresentationStream();
+  const calls = { portal: 0, acquire: 0 };
+  const controller = new NativeHostController({
+    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+    beginDesktopLaunch: async () => launchRecord("ready"),
+    desktopLaunchState: async () => launchRecord("ready"),
+    presentationSnapshot: async () => { throw Error("must not read"); },
+    observePresentation: (signal: AbortSignal) => stream.observe(signal),
+    initialize: async () => { throw Error("must not initialize"); },
+    bootstrap: async () => { throw Error("must not bootstrap"); },
+    portalTarget: async () => { calls.portal += 1; return { ...PORTAL, reasons: [] }; },
+    returnTarget: async () => { throw Error("must not open"); },
+    reportClientFailure: async (report: { stage?: string }) => { reports.push(report); return { recorded: true }; },
+  } as never, { acquire: async () => { calls.acquire += 1; throw Error("must not acquire"); }, release: async () => {} });
+  return { controller, stream, calls };
+}
+
+test("the first-frame watchdog settles the launch without consuming the intent", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reports: Array<{ stage?: string }> = [];
+  const f = silentStreamHarness(reports);
+  t.after(() => f.controller.stop());
+  f.controller.openCreate();
+  const starting = f.controller.start({ append() {} } as unknown as HTMLElement);
+  await flush();
+  assert.equal(f.stream.opens, 1);
+  t.mock.timers.tick(45000);
+  await starting;
+  await flush();
+  assert.equal(f.controller.getSnapshot().phase, "failed");
+  assert.equal(f.controller.getSnapshot().detail, nativeTexts().directoryStreamStalled);
+  assert.equal(reports[0]?.stage, "directory-stream");
+  assert.equal(f.calls.portal, 0);
+  assert.equal(f.calls.acquire, 0);
+});
+
+test("stop before the first directory frame settles the launch without consuming the intent", async t => {
+  const reports: Array<{ stage?: string }> = [];
+  const f = silentStreamHarness(reports);
+  f.controller.openCreate();
+  const starting = f.controller.start({ append() {} } as unknown as HTMLElement);
+  await flush();
+  assert.equal(f.stream.opens, 1);
+  f.controller.stop();
+  await starting;
+  await flush();
+  assert.equal(f.stream.closes, 1);
+  assert.equal(f.controller.disposedBeforeTerminal, true);
+  assert.equal(reports.length, 0);
+  assert.equal(f.calls.portal, 0);
+  assert.equal(f.calls.acquire, 0);
+});
+
 test("reloadSurface reads launch state and directory without calling beginDesktopLaunch or restartService", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let directoryShouldFail = true;
@@ -422,6 +588,11 @@ test("reloadSurface reads launch state and directory without calling beginDeskto
       if (directoryShouldFail) throw Error("TRANSIENT_DIRECTORY_FAIL");
       return { serviceEpoch: EPOCH, managerId: "hub", spaces: [{ id: "hub", displayName: "Spaces", status: "running", generation: 1 }, { id: "coding", displayName: "Coding", status: "running", generation: 2 }] };
     },
+    observePresentation: presentationStreamFromRead(async () => {
+      directories++;
+      if (directoryShouldFail) throw Error("TRANSIENT_DIRECTORY_FAIL");
+      return { serviceEpoch: EPOCH, managerId: "hub", spaces: [{ id: "hub", displayName: "Spaces", status: "running", generation: 1 }, { id: "coding", displayName: "Coding", status: "running", generation: 2 }] };
+    }),
     initialize: async () => { initializes++; throw Error("must not initialize"); },
     bootstrap: async () => { throw Error("must not bootstrap"); },
     restartService: async () => { restarts++; throw Error("must not restart"); },

@@ -82,6 +82,7 @@ export interface WorkbenchGuideApi {
   previewServiceRestart?(): Promise<WorkbenchServiceRestartPreview>;
   restartService?(confirmationId: string, resumeMode?: ResumeSpacesMode): Promise<WorkbenchBootstrapResult>;
   presentationSnapshot?(): Promise<import("../../../src/shared/space-host").PortalSnapshot>;
+  observePresentation?(signal: AbortSignal): AsyncIterable<{ type: "snapshot"; snapshot: import("../../../src/shared/space-host").PortalSnapshot } | { type: "ping" }>;
   /** Read-only raw activity of the native space this client runs in; the client composes the light. The signal bounds one read. */
   hostActivity?(signal?: AbortSignal): Promise<{ attention: "required" | "none" | "unknown"; working: "busy" | "idle" | "unknown" }>;
   /** Explicit audience-bound presentation entry; no management operations. */
@@ -102,7 +103,7 @@ export const CLIENT_FAILURE_STAGES = [
   "role",
   "launch",
   "launch-poll",
-  "directory-poll",
+  "directory-stream",
   "portal",
   "guest-bootstrap",
   "guest-load",

@@ -109,6 +109,16 @@ export class WorkbenchGuideHost extends TypertRemoteService {
     catch (error) { this.logFailure("presentationSnapshot", error); throw new RemoteError("workbench/unavailable", reportedOrFallback(error instanceof Error ? error.message : undefined, "The space directory is unavailable."), {}); }
   }
 
+  @Remote({ name: "observePresentation", mode: "stream" })
+  async *observePresentation(signal: AbortSignal): AsyncGenerator<{ type: "snapshot"; snapshot: import("../../../../src/shared/space-host").PortalSnapshot } | { type: "ping" }> {
+    try {
+      for await (const item of this.runtime.observePresentation(signal)) yield item;
+    } catch (error) {
+      this.logFailure("observePresentation", error);
+      throw new RemoteError("workbench/unavailable", reportedOrFallback(error instanceof Error ? error.message : undefined, "The space directory is unavailable."), {});
+    }
+  }
+
   @Remote("bootstrap")
   async bootstrap(): Promise<WorkbenchBootstrapResult> {
     try {

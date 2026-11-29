@@ -15,6 +15,7 @@ import { validDesktopSpaceAction } from "../../packages/plugin/src/types.ts";
 import { readWelcomeNotice, writeWelcomeNotice } from "../../src/adapters/node/home/welcome-notice.ts";
 import { WorkbenchHostRuntime } from "../../packages/plugin/src/host/runtime.ts";
 import type { WorkbenchApi, WorkbenchState, WorkbenchPlan } from "../../src/shared/workbench.ts";
+import type { WorkbenchHttpClientApi } from "../../packages/plugin/src/host/workbench-http.ts";
 
 function fixture(t: TestContext, live = true) {
   const home = mkdtempSync(join(tmpdir(), "dsh-manual-restart-"));
@@ -35,6 +36,7 @@ function fixture(t: TestContext, live = true) {
   const resumeModes: unknown[] = [];
   const saved = join(home, ".dsh-spaces-control", "jobs", "shutdown-job.json");
   const api = { state: async () => state,
+    stateEvents: async function*() {},
     preview: async () => ({ id: "shutdown-plan-" + ++plans, kind: "service.shutdown", title: "shutdown", scope: "controller",
       affectedSpaceIds: state.spaces.map(s => s.id), runningSpaceIds: state.spaces.filter(s => s.status === "running").map(s => s.id),
       changes: [], destructive: true, expiresAt: new Date(Date.now() + 300000).toISOString(), serviceEpoch: state.serviceEpoch, stateRevision: state.revision } satisfies WorkbenchPlan),
@@ -46,7 +48,7 @@ function fixture(t: TestContext, live = true) {
       if (status === "succeeded" && release) { handle?.release(); handle = undefined; unlinkSync(endpointFile); }
       return { id: "shutdown-job" };
     },
-  } as unknown as WorkbenchApi;
+  } as unknown as WorkbenchHttpClientApi;
   const fetchState = async () => new Response(JSON.stringify({ ok: true, value: state }), { headers: { "content-type": "application/json" } });
   const operation = () => new DesktopServiceRestart({ home, allowRealHome: false, assertDesktop() {}, fetch: fetchState, connect: () => api, timeoutMs: 50,
     launch: async (epoch, _missing, resumeMode) => { starts++; resumeModes.push(resumeMode); assert.equal(owner.inspect().held, false); if (live) assert.equal(epoch, endpoint.serviceEpoch);
@@ -212,7 +214,7 @@ test("verified Desktop runtime attaches without bootstrap and excludes concurren
   const api = { ...f.api, state: async () => { reads++; return f.state; }, submit: async (command: unknown, requestId: string) => {
     assert.deepEqual(command, { kind: "space.start", spaceId: "coding" }); starts++; f.state.spaces[1].status = "running";
     return { id: "start-job", requestId, status: "succeeded" };
-  } } as unknown as WorkbenchApi;
+  } } as unknown as WorkbenchHttpClientApi;
   const runtime = new WorkbenchHostRuntime({ home: f.home, argv: [process.execPath, bin, "--profile", "desktop"], baseUrl: pathToFileURL(dir).href,
     env: { DSH_HOME: f.home }, fetch: f.fetchState, connect: () => api, bootstrap: async () => { throw Error("must not bootstrap"); } });
   const request = { spaceId: "coding", action: "open" as const, serviceEpoch: f.state.serviceEpoch };

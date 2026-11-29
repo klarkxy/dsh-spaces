@@ -29,7 +29,6 @@ export class WorkbenchStateEvents {
   private tickTimer: NodeJS.Timeout | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private reading: Promise<void> | null = null;
-  private readAgain = false;
   private closed = false;
 
   constructor(
@@ -108,24 +107,14 @@ export class WorkbenchStateEvents {
   /** Start a read now, or coalesce this subscription with the in-flight one. */
   private kick(): void {
     if (this.closed || this.subscribers.size === 0) return;
-    if (this.reading) {
-      this.readAgain = true;
-      return;
-    }
+    if (this.reading) return;
     this.reading = this.readLoop().finally(() => {
       this.reading = null;
     });
   }
 
   private async readLoop(): Promise<void> {
-    do {
-      this.readAgain = false;
-      await this.tick();
-      // A subscriber that joined before the in-flight write already received
-      // that read. Only one that crossed the write boundary still needs its
-      // immediate first state.
-    } while (this.readAgain && [...this.subscribers].some((subscriber) => subscriber.lastText === undefined) &&
-      !this.closed && this.subscribers.size > 0);
+    await this.tick();
   }
 
   private async tick(): Promise<void> {

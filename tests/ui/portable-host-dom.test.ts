@@ -655,6 +655,7 @@ test("DOM: mountNativeHostOverlay handles slot unmount/remount, same-commit key 
         import React, { useEffect, useState } from "react";
         import { createRoot } from "react-dom/client";
         import { mountNativeHostOverlay } from "./packages/plugin/src/client/index.tsx";
+        import { presentationStreamFromRead } from "./tests/helpers/presentation-stream.ts";
         const launch = { operationId: "launch-one", phase: "ready" as const, serviceEpoch: ${JSON.stringify(EPOCH)}, managerId: "hub", reasons: [] as string[], failure: null };
         const guide = {
           role: async () => ({ role: "workspace" as const, profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] as string[] }),
@@ -665,6 +666,11 @@ test("DOM: mountNativeHostOverlay handles slot unmount/remount, same-commit key 
             if (!response.ok) throw Error(await response.text());
             return response.json();
           },
+          observePresentation: presentationStreamFromRead(async () => {
+            const response = await fetch("/directory");
+            if (!response.ok) throw Error(await response.text());
+            return response.json();
+          }),
           initialize: async () => { throw Error("unused"); },
           bootstrap: async () => { throw Error("unused"); },
           portalTarget: async () => ({ available: false, unavailable: false, origin: null, path: null, reasons: [] }),

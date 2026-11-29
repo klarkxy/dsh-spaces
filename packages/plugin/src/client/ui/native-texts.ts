@@ -110,6 +110,7 @@ export interface NativeShellTexts {
   guestContent: string;
   desktopLaunchUnsupported: string;
   launchObservationEnded: string;
+  directoryStreamStalled: string;
   selectionDeadline: string;
   selectionStageSuffix: string;
   selectionLoadMismatch: string;
@@ -248,6 +249,7 @@ const texts: Record<SpacesLocale, NativeShellTexts> = {
     guestContent: "空间内容",
     desktopLaunchUnsupported: "无法读取启动状态，空间服务是否已启动无法确认。",
     launchObservationEnded: "启动状态已变化，本次启动观察已结束。",
+    directoryStreamStalled: "空间服务停止了目录更新。",
     selectionDeadline: "90 秒内未收到空间页面的选择应答。",
     selectionStageSuffix: "（已到达阶段：{stages}）",
     selectionLoadMismatch: "空间页面未能完成选择跳转。",
@@ -384,6 +386,7 @@ const texts: Record<SpacesLocale, NativeShellTexts> = {
     guestContent: "Space content",
     desktopLaunchUnsupported: "Startup state is unavailable; whether the space service started could not be confirmed.",
     launchObservationEnded: "Startup state changed; launch observation ended.",
+    directoryStreamStalled: "The Spaces service stopped sending directory updates.",
     selectionDeadline: "The space page did not answer the selection within 90 seconds.",
     selectionStageSuffix: " (Stages reached: {stages})",
     selectionLoadMismatch: "The space page could not complete the selection navigation.",
