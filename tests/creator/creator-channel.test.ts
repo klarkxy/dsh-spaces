@@ -129,6 +129,9 @@ function makePorts(home: string, options: {
   revision?: () => string;
   hasComponent?: SupervisorCreatorPorts["hasComponent"];
   startSpace?: SupervisorCreatorPorts["startSpace"];
+  bases?: SpaceBaseCreation;
+  ensureViewBridge?: SupervisorCreatorPorts["ensureViewBridge"];
+  syncMainModels?: SupervisorCreatorPorts["syncMainModels"];
 } = {}): PortsFixture {
   const lifecycle = new SupervisorLifecycle(() => {});
   let ownerAlive = true;
@@ -182,7 +185,7 @@ function makePorts(home: string, options: {
     }
     throw new Error(`unsupported spec ${spec}`);
   });
-  const bases = {
+  const bases = options.bases ?? {
     prepare: async (_base: string, _requested: string | undefined, onInstall?: (v: string) => void) => ({
       base: "web",
       baseVersion: "0.2.0-rc.2",
@@ -224,8 +227,8 @@ function makePorts(home: string, options: {
     registeredSpaceIds: () => inventory.listSpaces().map((row) => row.id),
     maintenance: () => false,
     hasComponent: options.hasComponent ?? (() => false),
-    ensureViewBridge: async () => undefined,
-    syncMainModels: async () => ({ mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }),
+    ensureViewBridge: options.ensureViewBridge ?? (async () => undefined),
+    syncMainModels: options.syncMainModels ?? (async () => ({ mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] })),
     installedRuntimeBin: () => join(home, "cli", "lib", "bin.js"),
     startSpace: options.startSpace ?? (async (spaceId) => { started.push(spaceId); return { spaceId }; }),
     pluginAdd,
@@ -595,6 +598,73 @@ test("a component that disappears between preview and execute fails the job at p
   ]);
   assert.deepEqual(fx.created, [], "no profile was created");
   assert.equal(existsSync(join(home, "hub", "space-fading", "llm-policy.json")), false);
+});
+
+test("Creator stops before frozen plugins and start when models sync fails, preserving partial results", async () => {
+  const home = tempHome();
+  writeProfile(home, "web");
+  const calls: string[] = [];
+  const bases = {
+    prepare: async () => {
+      calls.push("prepare");
+      return {
+        base: "web",
+        baseVersion: "0.2.0-rc.2",
+        runtimeVersion: "0.2.0-rc.2",
+        runCli: async () => ({ code: 0, stdout: "", stderr: "" }),
+      };
+    },
+  } as unknown as SpaceBaseCreation;
+  const fx = makePorts(home, {
+    bases,
+    hasComponent: () => true,
+    ensureViewBridge: async (spaceId) => { calls.push(`view-bridge:${spaceId}`); },
+    syncMainModels: async () => {
+      calls.push("models-sync");
+      throw new Error("main model export failed exactly");
+    },
+    pluginAdd: async () => {
+      calls.push("plugin");
+      throw new Error("the frozen plugin must not run after models-sync fails");
+    },
+    startSpace: async () => {
+      calls.push("start");
+      throw new Error("start must not run after models-sync fails");
+    },
+  });
+  await serve(fx);
+  const listener = await startIdentityServer({ home, profile: "web" });
+  const issued = await issue(fx, listener);
+  const scope = issued.scopes.creator!;
+  const preview = await call(fx, "createPreview", scope, {
+    input: {
+      name: "partial-models",
+      modelSource: "main",
+      startAfterCreate: true,
+      plugins: [{ npm: { packageName: "dsh-plugin-a", version: "1.2.3" } }],
+    },
+  });
+  assert.equal(preview.body.ok, true, JSON.stringify(preview.body));
+  const plan = preview.body.value as CreatorPlan;
+  const execution = await call(fx, "createExecute", scope, { planId: plan.id, requestId: "req-partial-models" });
+  assert.equal(execution.body.ok, true, JSON.stringify(execution.body));
+  const finished = await jobSettled(fx, scope, (execution.body.value as WorkbenchJob).id);
+  assert.equal(finished.status, "failed");
+  assert.equal(finished.phase, "models-sync");
+  assert.equal(finished.result?.spaceId, "space-partial-models");
+  assert.deepEqual(finished.result?.steps?.map((row) => [row.step, row.status, row.packageName]), [
+    ["prepare", "done", undefined],
+    ["create", "done", undefined],
+    ["view-bridge", "done", undefined],
+    ["models-sync", "failed", undefined],
+    ["plugin", "not-run", "dsh-plugin-a"],
+    ["start", "not-run", undefined],
+    ["result", "not-run", undefined],
+  ]);
+  assert.deepEqual(calls, ["prepare", "view-bridge:space-partial-models", "models-sync"]);
+  assert.deepEqual(fx.created, ["space-partial-models"]);
+  assert.deepEqual(fx.installCalls, []);
+  assert.deepEqual(fx.started, []);
 });
 
 test("expired, stale-revision and foreign plans are refused; failures record partial progress", async () => {

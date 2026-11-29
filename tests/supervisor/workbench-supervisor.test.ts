@@ -47,10 +47,105 @@ import type { ProcessRuntime } from "../../src/adapters/node/runtime/process-man
 import { writeComponentPayloadManifest, COMPONENT_PAYLOAD_PACKAGES, type ValidatedComponentPayload } from "../../src/adapters/node/payload/component-payload.ts";
 import type { WorkbenchPlan, WorkbenchPlanRequest } from "../../src/shared/workbench.ts";
 import { VIEW_ENTRY_PATH } from "../../src/shared/space-host.ts";
+import {
+  provisionSpace,
+  type SpaceProvisionerPorts,
+} from "../../src/adapters/node/supervisor/space-provisioner.ts";
 
 const temps: string[] = [];
 const live: ChildProcess[] = [];
 const handles: WorkbenchSupervisorHandle[] = [];
+
+test("space provisioner uses one strict creation order without plugins or start", async () => {
+  const calls: string[] = [];
+  const phases: string[] = [];
+  const result = await provisionSpace(
+    {
+      name: "shared",
+      displayName: "Shared",
+      icon: "parsed-icon",
+      base: "web",
+      baseVersion: "0.2.2-rc.1",
+      modelSource: "main",
+    },
+    {
+      prepare: async (base, baseVersion, onInstall) => {
+        calls.push(`prepare:${base}:${baseVersion}`);
+        onInstall?.(baseVersion!);
+        calls.push("install");
+        const version = baseVersion!;
+        return { base, baseVersion: version, runtimeVersion: version, runCli: async () => ({ code: 0, stdout: "", stderr: "" }) };
+      },
+      create: async (input) => {
+        calls.push(`create:${input.name}:${input.displayName}`);
+        return { id: "space-shared" } as Awaited<ReturnType<SpaceProvisionerPorts["create"]>>;
+      },
+      updateIcon: (spaceId, icon) => { calls.push(`icon:${spaceId}:${icon}`); },
+      ensureViewBridge: async (spaceId) => { calls.push(`view-bridge:${spaceId}`); },
+      syncMainModels: async (spaceId) => { calls.push(`models-sync:${spaceId}`); },
+      onPhase: (phase) => { phases.push(phase); },
+      onInstall: (version) => { calls.push(`onInstall:${version}`); },
+    },
+  );
+  assert.deepEqual(result, { spaceId: "space-shared" });
+  assert.deepEqual(calls, [
+    "prepare:web:0.2.2-rc.1",
+    "onInstall:0.2.2-rc.1",
+    "install",
+    "create:shared:Shared",
+    "icon:space-shared:parsed-icon",
+    "view-bridge:space-shared",
+    "models-sync:space-shared",
+  ]);
+  assert.deepEqual(phases, ["create", "view-bridge", "models-sync"]);
+
+  const localCalls: string[] = [];
+  await provisionSpace(
+    { name: "local", base: "web", modelSource: "local" },
+    {
+      prepare: async () => {
+        localCalls.push("prepare");
+        return { base: "web", baseVersion: "0.2.2-rc.1", runtimeVersion: "0.2.2-rc.1", runCli: async () => ({ code: 0, stdout: "", stderr: "" }) };
+      },
+      create: async () => {
+        localCalls.push("create");
+        return { id: "space-local" } as Awaited<ReturnType<SpaceProvisionerPorts["create"]>>;
+      },
+      updateIcon: () => { localCalls.push("icon"); },
+      ensureViewBridge: async () => { localCalls.push("view-bridge"); },
+      syncMainModels: async () => { localCalls.push("models-sync"); },
+    },
+  );
+  assert.deepEqual(localCalls, ["prepare", "create", "view-bridge"]);
+});
+
+test("space provisioner preserves the thrown failure and never runs later phases", async () => {
+  const calls: string[] = [];
+  const failure = new Error("bridge failed exactly");
+  await assert.rejects(
+    provisionSpace(
+      { name: "partial", icon: "parsed-icon", base: "web", modelSource: "main" },
+      {
+        prepare: async () => {
+          calls.push("prepare");
+          return { base: "web", baseVersion: "0.2.2-rc.1", runtimeVersion: "0.2.2-rc.1", runCli: async () => ({ code: 0, stdout: "", stderr: "" }) };
+        },
+        create: async () => {
+          calls.push("create");
+          return { id: "space-partial" } as Awaited<ReturnType<SpaceProvisionerPorts["create"]>>;
+        },
+        updateIcon: () => { calls.push("icon"); },
+        ensureViewBridge: async () => {
+          calls.push("view-bridge");
+          throw failure;
+        },
+        syncMainModels: async () => { calls.push("models-sync"); },
+      },
+    ),
+    (error: unknown) => error === failure,
+  );
+  assert.deepEqual(calls, ["prepare", "create", "icon", "view-bridge"]);
+});
 
 
 function fakeHttpRuntime(originOf: () => string): WorkbenchHttpRuntime {

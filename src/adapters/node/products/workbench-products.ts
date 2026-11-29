@@ -69,6 +69,7 @@ import {
   type WorkbenchProductResult,
   type WorkbenchDiagnostics,
 } from "../../../shared/workbench-product";
+import type { SpaceProvisionInput } from "../supervisor/space-provisioner";
 import { WorkbenchPublicError } from "../supervisor/errors";
 
 const MAX_PENDING_IMPORTS = 16;
@@ -80,10 +81,8 @@ const LIBRARY_SOURCES = new Set<PluginLibrarySource>(["catalog", "manual", "inst
 
 export type WorkbenchProductFetcher = CatalogFetcher & PluginFetcher;
 
-export type WorkbenchProductCreateInput = SpaceBaseSelection & {
-  name: string;
-  displayName?: string;
-  icon?: string;
+export type WorkbenchProductCreateInput = Omit<SpaceProvisionInput, 'base'> & {
+  base?: SpaceBaseSelection['base'];
 };
 
 export interface WorkbenchProductPorts {
@@ -538,7 +537,7 @@ export class WorkbenchProductService {
   private recipePorts(ctx: WorkbenchJobContext) {
     return {
       createSpace: async (input: { name: string; displayName: string; icon?: string } & SpaceBaseSelection) => {
-        await this.ports.createSpace(input, ctx);
+        await this.ports.createSpace({ ...input, modelSource: 'local' }, ctx);
       },
       installPlugin: (spaceId: string, spec: string) => this.ports.installPlugin(spaceId, spec),
       writePatch: this.ports.writePatch ?? ((spaceId: string, patch: string) => {

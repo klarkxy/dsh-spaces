@@ -37,6 +37,7 @@ import { assertOwnedProfilePath } from "../profile/profile-settings";
 import { describeModelSync, type ModelSyncSummary } from "../llm/main-model-sync";
 import { listProfilePlugins } from "../products/plugin-ops";
 import { parseIcon } from "./input";
+import { provisionSpace } from "./space-provisioner";
 import type { BoundCli } from "./types";
 import type { SpacesComponent } from "../payload/dev-checkout";
 import type { DiagnosticLogger } from "../diagnostics/rotating-log";
@@ -567,58 +568,72 @@ export class SupervisorCreator {
       await this.ports.lock.run("creator.create", async () => {
         ctx.phase("prepare");
         ctx.cancellable(false);
-        const recipe = await (async () => {
-          try {
-            return await this.ports.bases.prepare("web", input.baseVersion, (version) => {
-              ctx.phase("install");
-              ctx.message(`DSH ${version}`);
-            });
-          } catch (error) {
-            fail("prepare", undefined, error);
-          }
-        })();
-        // Component availability is decided while the job is still in
-        // prepare: an unusable linked component source fails here with the
-        // component named rather than after the profile exists.
         let components: { viewBridge: boolean };
         try {
           components = { viewBridge: this.ports.hasComponent("view-bridge") };
         } catch (error) {
           fail("prepare", undefined, error);
         }
-        done("prepare");
-        done("install-runtime");
-        ctx.phase("create");
-        ctx.message("");
-        const spaces = this.ports.spaces() ?? fail("create", undefined, new CreatorPublicError("creator/unavailable"));
+        let currentPhase: "prepare" | "create" | "view-bridge" | "models-sync" = "prepare";
+        let prepared = false;
+        let icon: string | undefined;
         try {
-          spaceId = (await spaces.create({ name: input.name, displayName: input.displayName }, recipe)).id;
-          if (input.icon !== undefined) this.ports.registry.updateMeta(spaceId, { icon: parseIcon(input.icon) });
+          icon = input.icon === undefined ? undefined : parseIcon(input.icon);
         } catch (error) {
-          fail("create", undefined, error);
+          fail("prepare", undefined, error);
         }
-        done("create");
-        publish();
-        if (components!.viewBridge) {
-          ctx.phase("view-bridge");
-          try {
-            await this.ports.ensureViewBridge(spaceId);
-          } catch (error) {
-            fail("view-bridge", undefined, error);
-          }
-          done("view-bridge");
-        }
-        if (input.modelSource === "main") {
-          ctx.phase("models-sync");
-          let summary: ModelSyncSummary;
-          try {
-            summary = await this.ports.syncMainModels(spaceId);
-          } catch (error) {
-            fail("models-sync", undefined, error);
-          }
-          const index = stepIndex("models-sync");
-          if (index >= 0) steps[index].detail = describeModelSync(summary!);
-          done("models-sync");
+        try {
+          await provisionSpace(
+            { name: input.name, displayName: input.displayName, icon, base: "web", baseVersion: input.baseVersion, modelSource: input.modelSource },
+            {
+              prepare: async (base, baseVersion, onInstall) => {
+                const recipe = await this.ports.bases.prepare(base, baseVersion, (version) => {
+                  ctx.phase("install");
+                  ctx.message(`DSH ${version}`);
+                  onInstall?.(version);
+                });
+                prepared = true;
+                return recipe;
+              },
+              create: async (createInput, creationRecipe) => {
+                const spaces = this.ports.spaces();
+                if (!spaces) throw new CreatorPublicError("creator/unavailable");
+                const created = await spaces.create(createInput, creationRecipe);
+                spaceId = created.id;
+                publish();
+                return created;
+              },
+              updateIcon: (id, value) => { this.ports.registry.updateMeta(id, { icon: value }); },
+              ensureViewBridge: async (id) => {
+                if (components!.viewBridge) {
+                  await this.ports.ensureViewBridge(id);
+                  done("view-bridge");
+                }
+              },
+              syncMainModels: async (id) => {
+                const summary = await this.ports.syncMainModels(id);
+                const index = stepIndex("models-sync");
+                if (index >= 0) steps[index].detail = describeModelSync(summary);
+                done("models-sync");
+              },
+              onPhase: (phase) => {
+                currentPhase = phase;
+                if (phase === "create") {
+                  done("prepare");
+                  done("install-runtime");
+                  ctx.message("");
+                }
+                if (phase === "view-bridge") {
+                  done("create");
+                  if (!components!.viewBridge) return;
+                }
+                if (phase === "models-sync" && input.modelSource !== "main") return;
+                ctx.phase(phase);
+              },
+            },
+          );
+        } catch (error) {
+          fail(prepared && currentPhase === "prepare" ? "create" : currentPhase, undefined, error);
         }
         if (input.plugins.length) {
           ctx.phase("plugins");

@@ -7,6 +7,7 @@ import type { ProfileRegistry } from "../profile/profile-registry";
 import type { NodeSpacesService } from "../products/spaces-service";
 import { WorkbenchPublicError } from "./errors";
 import { parseIcon, parseSpaceUserName } from "./input";
+import { provisionSpace } from "./space-provisioner";
 import type { SpacesComponent } from "../payload/dev-checkout";
 import type { BoundCli, WorkbenchSupervisorOptions } from "./types";
 
@@ -39,48 +40,43 @@ export class SupervisorSpaceCommands {
     input: { name: string; displayName?: string; icon?: string; modelSource?: 'main'|'local'; baseVersion?: string },
     ctx: WorkbenchJobContext,
   ): Promise<WorkbenchJob["result"]> {
+    const name = parseSpaceUserName(input.name);
+    const modelSource = input.modelSource ?? 'main';
+    const icon = input.icon === undefined ? undefined : parseIcon(input.icon);
     ctx.phase("prepare");
     ctx.cancellable(false);
-    const name = parseSpaceUserName(input.name);
     const base = 'web' as const;
     // Component availability is checked before any space exists so a missing
     // component source fails during prepare instead of leaving a registered,
     // partially built profile. In a linked checkout an unusable component
     // directory is a named failure, not "component absent".
-    const viewBridge = base === 'web' && this.host.hasComponent('view-bridge');
+    this.host.hasComponent('view-bridge');
     // Following the main space needs its verified identity; refuse before any space exists.
-    if (base === 'web' && input.modelSource === 'main') this.host.mainProfile();
-    let spaceId = "";
-    await this.host.lock.run("space.create", async () => {
+    if (modelSource === 'main') this.host.mainProfile();
+    return this.host.lock.run("space.create", async () => {
       let installing = false;
-      const recipe = await this.host.bases.prepare(base, input.baseVersion, (version) => {
-        installing = true;
-        ctx.phase("install");
-        ctx.message(`DSH ${version}`);
-      });
-      ctx.phase("create");
-      if (installing) ctx.message("");
       const spaces = this.host.spaces();
-      if (spaces) {
-        spaceId = (await spaces.create({ name, displayName: input.displayName }, recipe)).id;
-      } else {
-        throw new WorkbenchPublicError("workbench/unavailable");
-      }
-      if (input.icon !== undefined) {
-        this.host.registry.updateMeta(spaceId, { icon: parseIcon(input.icon) });
-      }
-      if (base === 'web' && viewBridge) {
-        ctx.phase("view-bridge");
-        await this.host.ensureViewBridge(spaceId);
-      }
-      // "Use the main space's models" is one copy at creation time. A failure
-      // leaves the created space as it is and fails this job.
-      if (base === 'web' && input.modelSource === 'main') {
-        ctx.phase("models-sync");
-        await this.host.syncMainModels(spaceId);
-      }
+      if (!spaces) throw new WorkbenchPublicError("workbench/unavailable");
+      return provisionSpace(
+        { name, displayName: input.displayName, icon, base, baseVersion: input.baseVersion, modelSource },
+        {
+          prepare: (selectedBase, baseVersion, onInstall) => this.host.bases.prepare(selectedBase, baseVersion, (version) => {
+            installing = true;
+            ctx.phase("install");
+            ctx.message(`DSH ${version}`);
+            onInstall?.(version);
+          }),
+          create: (createInput, recipe) => spaces.create(createInput, recipe),
+          updateIcon: (spaceId, value) => { this.host.registry.updateMeta(spaceId, { icon: value }); },
+          ensureViewBridge: (spaceId) => this.host.ensureViewBridge(spaceId),
+          syncMainModels: (spaceId) => this.host.syncMainModels(spaceId),
+          onPhase: (phase) => {
+            if (phase !== "view-bridge") ctx.phase(phase);
+            if (phase === "create" && installing) ctx.message("");
+          },
+        },
+      );
     });
-    return { spaceId };
   }
 
   async updateSpace(
