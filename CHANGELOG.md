@@ -6,6 +6,7 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 
 ### Changed
 
+- Supported Node.js is now 24.9+ within 24.x (still all 26.x), matching the official DSH host floor; CI tests Node 24.9.0 and 26.10.0 (issue #30).
 - Repository development and CI now use pnpm 10.29.2 with `pnpm-lock.yaml` / `pnpm-workspace.yaml`; published plugin package contents are unchanged.
 - Fault scope and resource release policy (issue #24): a single space's failure no longer becomes a permanent Home-wide refusal.
   - Supervisor shutdown stops ordinary spaces in parallel. After the one 30-second cooperative stop, it terminates the process tree of a child it spawned itself in this run and records `space.stop.terminated`; foreign, leftover and ambiguous processes are never terminated. A shutdown that terminated a process does not write the clean-stop ledger.

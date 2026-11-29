@@ -36,7 +36,7 @@ To link manually, set `DSH_HOME` to a separate development Home, create a custom
 
 ## Full local checks
 
-Run `pnpm run check:all` with Node 24.21+ (24.x) or Node 26. CI checks both supported lines; the managed toolchain defaults to Node 26.10.0. This runs catalog and release validation, the required list/type/build checks and product test groups, package preflight, and workbench browser tests (Playwright Chromium required). Each command runs once. Logs and `result.json` are saved under a new `.sandbox/checks-*` directory; `--output` can name a new evidence directory.
+Run `pnpm run check:all` with Node 24.9+ (24.x) or Node 26. CI checks both supported lines; the managed toolchain defaults to Node 26.10.0. This runs catalog and release validation, the required list/type/build checks and product test groups, package preflight, and workbench browser tests (Playwright Chromium required). Each command runs once. Logs and `result.json` are saved under a new `.sandbox/checks-*` directory; `--output` can name a new evidence directory.
 
 The runner gives child processes a fresh temporary directory and non-real DSH Home. On Windows that directory must be outside the checkout. A workspace reader can briefly open a staging child and make the single atomic directory rename fail with `EPERM`, even when the reader permits delete sharing. `.gitignore` alone does not stop every external reader. The runner rejects an inherited repository-local TMP, including a directory alias into it, before starting checks. If needed, choose an existing external directory explicitly:
 

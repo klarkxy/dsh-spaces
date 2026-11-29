@@ -67,7 +67,7 @@ In ordinary Web, open **Workbench / 工作台** and choose **Initialize Spaces /
 
 To upgrade, install the newer host plugin, stop the Spaces service from the manager, and reopen Spaces. There is no in-app self-update or launcher handoff. Each ordinary space pins an exact DSH runtime; the manager follows the host runtime.
 
-Node.js 24.21+ (24.x) and 26.x are supported. New managed toolchains default to Node 26.10.0. The default DSH CLI for new installations is **`0.2.2-rc.1`**; `0.2.0-rc.2` is the minimum supported space runtime. See the [installation guide](docs/plugin-standard-install.md) for exact package and platform limits.
+Node.js 24.9+ (24.x) and 26.x are supported. New managed toolchains default to Node 26.10.0. The default DSH CLI for new installations is **`0.2.2-rc.1`**; `0.2.0-rc.2` is the minimum supported space runtime. See the [installation guide](docs/plugin-standard-install.md) for exact package and platform limits.
 
 ## Develop
 
@@ -155,7 +155,7 @@ dsh web
 
 升级时更新宿主插件，在管理界面停止 Spaces 服务，再重新打开。没有应用内自我更新或启动器交接。普通空间固定精确 DSH 运行时。
 
-支持 Node.js 24.21+（24.x）和 26.x；新托管工具链默认 Node 26.10.0。新安装默认 DSH CLI 为 **`0.2.2-rc.1`**；普通空间最低运行时为 `0.2.0-rc.2`。具体包与平台限制见[安装说明](docs/plugin-standard-install.md)。
+支持 Node.js 24.9+（24.x）和 26.x；新托管工具链默认 Node 26.10.0。新安装默认 DSH CLI 为 **`0.2.2-rc.1`**；普通空间最低运行时为 `0.2.0-rc.2`。具体包与平台限制见[安装说明](docs/plugin-standard-install.md)。
 
 ## 开发
 

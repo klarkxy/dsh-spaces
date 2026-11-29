@@ -13,7 +13,8 @@
 - [x] A：#24 永久自锁与停机账本，加 #28 Creator 失败缓存（`d3f845e`）。
 - [x] B：#25 移除 Blueprint、Browser base 与在线快照（保留 xp-compatibility、message-bus 与单空间配置备份；快照 worker 改名为 runtime-install-worker）；#26 头像与品牌图改为 WebP，24MB 原图移出仓库，分发构建压缩 client。文档已对齐，`docs/blueprint.md` 归档。test:workbench 中 startup-observation 的 700ms 墙钟用例在满载下偶发超时，单独运行通过，归入已跟踪的计时敏感用例。
 - [x] C：#27 spaces_ui_* / Playwright 已移除（`efe13cb`）；spaces-hub 进程裁撤、工作台由 Supervisor 同源托管、遗留 bootstrap 标记归档与旧 profile 保留已完成。最终 `check:all` 15/15 通过（含 28 项浏览器用例、包预检和发布检查）；真实 Desktop/Web 仍待实机验收。
-- [ ] D：#28 控制面合并、#29 侧边栏/SSE/i18n、#30 Node 版本区间（先查清 24.21 下限的原因）与源码门禁。
+- [ ] D：#28 控制面合并、#29 侧边栏/SSE/i18n、#30 Node 版本区间与源码门禁。
+  - [x] D2a：支持区间降为 Node 24.9+（24.x）或 26.x，对齐官方宿主下限；CI 改为 24.9.0/26.10.0。
 
 ## 2026-11-27 正常停机恢复与 Creator 死宿主回收
 
