@@ -33,6 +33,12 @@ jobs:
         with:
           node-version: "26.10.0"
       - run: node scripts/prepare-ci-environment.mjs
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-store-${{ runner.os }}-node26.10.0-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-node26.10.0-
       - run: pnpm install --frozen-lockfile
       - run: pnpm run catalog:check
       - run: pnpm run catalog:verify

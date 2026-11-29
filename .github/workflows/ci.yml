@@ -23,6 +23,12 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: node scripts/prepare-ci-environment.mjs
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-store-${{ runner.os }}-node${{ matrix.node }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-node${{ matrix.node }}-
       - run: pnpm install --frozen-lockfile
       - run: pnpm run catalog:check
       - run: pnpm run test:catalog
@@ -78,6 +84,12 @@ jobs:
         with:
           node-version: "26"
       - run: node scripts/prepare-ci-environment.mjs
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-store-${{ runner.os }}-node26-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-store-${{ runner.os }}-node26-
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build:spaces
       - run: pnpm exec playwright install chromium

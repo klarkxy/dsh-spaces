@@ -74,7 +74,9 @@ export function createDiagnosticLogger(
 /**
  * Synchronous, append-only JSONL. A source belongs to one process; child-space
  * output is written by its Supervisor, avoiding unsynchronized file renames.
- * Rotation and pruning happen once per write, never on a retry timer.
+ * The managed directory is verified on the first write, before each rotation,
+ * before creating a missing active file, and again after a write failure. Pruning happens on the first successful
+ * write and when a rotation occurs, never on a retry timer.
  */
 export class RotatingDiagnosticLogger implements DiagnosticLogger {
   readonly file: string;
@@ -85,6 +87,9 @@ export class RotatingDiagnosticLogger implements DiagnosticLogger {
   private firstRecordAt: number | null = null;
   private writing = false;
   private sequence = 0;
+  private directoryVerified = false;
+  private fileRealVerified = false;
+  private pruned = false;
   private loggedWriteFailure = false;
   private readonly home: string;
   private readonly allowRealHome: boolean;
@@ -142,32 +147,59 @@ export class RotatingDiagnosticLogger implements DiagnosticLogger {
     }
     this.writing = true;
     try {
-      this.openManagedDirectory();
+      if (!this.directoryVerified) {
+        this.openManagedDirectory();
+        this.directoryVerified = true;
+      }
       // Rotation is decided from on-disk state on every write: several logger
       // instances and processes append to the same file, so an in-memory
       // counter cannot see their bytes, and a re-created file can carry a
       // tunneled birthtime older than its actual first record.
-      const stat = this.regularFile(this.file);
+      const stat = this.activeFile(this.file);
       const size = stat?.size ?? 0;
+      let verifyAfterAppend = false;
       if (!stat) {
+        this.openManagedDirectory();
         this.firstRecordAt = null;
-      } else if (this.firstRecordAt === null || size < this.lastSize) {
-        // An empty file has no first record yet; the next write reads the real one.
-        this.firstRecordAt = size > 0 ? this.firstRecordTime(stat.mtimeMs) : null;
+        this.fileRealVerified = false;
+        verifyAfterAppend = true;
+      } else {
+        if (!this.fileRealVerified || size < this.lastSize) {
+          this.verifyActiveFileRealpath();
+          this.fileRealVerified = true;
+        }
+        if (this.firstRecordAt === null || size < this.lastSize) {
+          // An empty file has no first record yet; the next write reads the real one.
+          this.firstRecordAt = size > 0 ? this.firstRecordTime(stat.mtimeMs) : null;
+        }
       }
       this.lastSize = size;
       const bytes = Buffer.byteLength(line);
       const firstAt = this.firstRecordAt ?? at.getTime();
+      let rotated = false;
       if (size > 0 && (size + bytes > this.maxFileBytes || at.getTime() - firstAt >= this.maxAgeMs)) {
+        this.openManagedDirectory();
+        this.directoryVerified = true;
         this.rotate(at);
+        this.fileRealVerified = false;
+        verifyAfterAppend = true;
+        rotated = true;
       }
       appendFileSync(this.file, line, { encoding: "utf8", mode: 0o600 });
+      if (verifyAfterAppend) {
+        this.verifyActiveFileRealpath();
+        this.fileRealVerified = true;
+      }
       this.lastSize += bytes;
-      this.prune(at);
+      if (!this.pruned || rotated) {
+        this.prune(at);
+        this.pruned = true;
+      }
       this.lastError = null;
       this.loggedWriteFailure = false;
       return true;
     } catch (error) {
+      this.directoryVerified = false;
       const detail = sanitizeDiagnosticText(error instanceof Error ? error.message : String(error), 500);
       this.lastError = `The local diagnostic log could not be written: ${detail}`;
       if (!this.loggedWriteFailure) {
@@ -286,16 +318,19 @@ export class RotatingDiagnosticLogger implements DiagnosticLogger {
     if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("Diagnostic log directory is not a real directory.");
   }
 
-  private regularFile(path: string): { size: number; mtimeMs: number } | undefined {
+  private activeFile(path: string): { size: number; mtimeMs: number } | undefined {
     try {
       const stat = lstatSync(path);
       if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("Diagnostic log is not a regular file.");
-      if (!samePath(realpathSync(path), path)) throw new Error("Diagnostic log path could not be verified.");
       return stat;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
     }
+  }
+
+  private verifyActiveFileRealpath(): void {
+    if (!samePath(realpathSync(this.file), this.file)) throw new Error("Diagnostic log path could not be verified.");
   }
 }
 

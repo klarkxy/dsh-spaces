@@ -18,6 +18,8 @@
   - [x] D2b-1：源码字符串门禁改为运行时行为断言或删除（已有行为覆盖）；保留 core 依赖边界、web 写路径与 `--dsw-*` token 三处静态 lint，包预检仍检查制品默认日志级别。
   - [x] D2b-2：维护服务六层继承改为组合，`WorkbenchMaintenance` 公有 API 与执行语义不变；维护用例与 recovery 通过，满载目标命令中三例网络夹具/端口分配计时敏感失败单独运行通过。客户端 `WorkbenchController` 九层链随 #29 状态内核一并重构。
   - [x] D2c：view-bridge 归档改由构建期确定性生成并随组件组校验/分发，冷启动不再运行 `npm pack` 或下载私有 Node。
+  - [x] D2d：诊断日志仍同步写入，但目录校验与归档修剪降为首次/轮换/失败后，减少逐行 syscall。
+  - [x] D2e：CI pnpm store 改为稳定路径并缓存；保留根私有 wrapper、packages/plugin 与 hoisted 拓扑，因为 Git 根安装依赖根包 prepare/files 白名单且测试/官方 profile 布局依赖扁平 node_modules。
 
 ## 2026-11-27 正常停机恢复与 Creator 死宿主回收
 

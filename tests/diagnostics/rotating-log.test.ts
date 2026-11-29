@@ -142,6 +142,51 @@ test("invalid paths and symlinked active logs are not overwritten", (t) => {
   assert.match(log.lastWriteError ?? "", /^The local diagnostic log could not be written:/);
 });
 
+test("the same logger instance refuses an active log replaced by a symlink", (t) => {
+  const dir = home();
+  const log = createDiagnosticLogger(dir, "supervisor");
+  assert.equal(log.info("first", "written"), true);
+  const target = join(dir, "replacement-target.txt");
+  writeFileSync(target, "keep");
+  rmSync(log.file);
+  try { symlinkSync(target, log.file); } catch { t.skip("File symlink is unavailable on this account."); return; }
+  assert.equal(log.info("second", "not written"), false);
+  assert.equal(readFileSync(target, "utf8"), "keep");
+  assert.match(log.lastWriteError ?? "", /not a regular file/);
+});
+
+test("a write failure re-verifies the managed directory before the next write", (t) => {
+  const dir = home();
+  const log = createDiagnosticLogger(dir, "supervisor");
+  assert.equal(log.info("first", "written"), true);
+  rmSync(log.file);
+  mkdirSync(log.file);
+  assert.equal(log.info("failing", "not written"), false);
+  rmSync(log.file, { recursive: true, force: true });
+  const logs = diagnosticLogDirectory(dir);
+  rmSync(logs, { recursive: true, force: true });
+  const outside = join(dir, "outside-logs");
+  mkdirSync(outside, { recursive: true });
+  try { symlinkSync(outside, logs, process.platform === "win32" ? "junction" : "dir"); } catch { t.skip("Directory symlink is unavailable on this account."); return; }
+  assert.equal(log.info("after.failure", "not written"), false);
+  assert.equal(existsSync(join(outside, "supervisor.jsonl")), false);
+  assert.match(log.lastWriteError ?? "", /not a real directory|outside its Home/);
+});
+
+test("pruning runs on rotation but is not required on every line", () => {
+  const dir = home();
+  const log = createDiagnosticLogger(dir, "supervisor", { maxFileBytes: 600, maxAgeMs: 1000, maxArchiveBytes: 10_000 });
+  assert.equal(log.info("first", "x"), true);
+  const expired = join(diagnosticLogDirectory(dir), "supervisor.2000-01-01T00-00-00.000Z.1.0.jsonl");
+  writeFileSync(expired, "expired\n");
+  const old = new Date(Date.now() - 10_000);
+  utimesSync(expired, old, old);
+  assert.equal(log.info("second", "x"), true);
+  assert.equal(existsSync(expired), true, "a non-rotating write must not scan archives again");
+  assert.equal(log.info("rotate", "x".repeat(500)), true);
+  assert.equal(existsSync(expired), false, "rotation must prune the expired archive");
+});
+
 test("tail reading returns whole recent lines and text redaction covers URL credentials", () => {
   const dir = home();
   const log = createDiagnosticLogger(dir, "supervisor");
