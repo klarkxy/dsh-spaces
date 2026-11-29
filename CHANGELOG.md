@@ -20,6 +20,7 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 - A `creator/conflict` now names the main host profile that holds the Home and says to close it first; a Home still serves only one main host (issue #28).
 - The workbench and portal now receive Supervisor state over a single `GET /api/workbench/events` SSE stream instead of polling; a dropped or 45-second silent stream is a terminal failure, and hidden pages close the stream and open a new one when visible again (issue #29).
 - The Desktop native space sidebar now receives the directory over a host-forwarded typert stream of the Supervisor SSE state instead of polling; a dropped or 45-second silent stream is a terminal failure (issue #29).
+- Host activity light polling now pauses while the page is hidden, clears any stale light, and reads once immediately when the page becomes visible again (issue #29).
 
 ### Removed
 

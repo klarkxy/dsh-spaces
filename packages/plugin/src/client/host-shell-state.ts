@@ -2,7 +2,7 @@ import { publicGuideDetail } from "./guide-detail";
 import { WorkbenchRemoteError } from "./workbench-remote";
 import type { ClientFailureReport, WorkbenchGuideApi, WorkbenchGuideRole } from "../types";
 import { parsePortalFailure, portalFailureDetail, parsePortalSnapshot, parseSpaceHostAudience, portalMessage, PORTAL_PARENT_SOURCE, type PortalCreation, type PortalFailure, type PortalSnapshot } from "../../../../src/shared/space-host";
-import { HostActivityPoller, type HostGlow } from "./host-activity";
+import { HostActivityPoller, type HostActivityVisibility, type HostGlow } from "./host-activity";
 
 export interface HostShellSnapshot {
   phase: "loading" | "initialize" | "start" | "connecting" | "ready" | "failed";
@@ -25,6 +25,7 @@ export interface HostShellEnvironment {
   channel(): string;
   setTimeout(handler: () => void, ms: number): ReturnType<typeof setTimeout>;
   clearTimeout(timer: ReturnType<typeof setTimeout>): void;
+  visibility?: HostActivityVisibility;
 }
 const browserEnv: HostShellEnvironment = {
   origin: () => window.location.origin,
@@ -53,7 +54,8 @@ export class HostShellController {
   constructor(private guide: WorkbenchGuideApi, private env: HostShellEnvironment = browserEnv) {
     const read = guide.hostActivity?.bind(guide);
     if (read) this.activityPoller = new HostActivityPoller(read, hostGlow => this.patch({ hostGlow }),
-      { setTimeout: (handler, ms) => this.env.setTimeout(handler, ms), clearTimeout: timer => this.env.clearTimeout(timer as ReturnType<typeof setTimeout>) });
+      { setTimeout: (handler, ms) => this.env.setTimeout(handler, ms), clearTimeout: timer => this.env.clearTimeout(timer as ReturnType<typeof setTimeout>) },
+      undefined, undefined, this.env.visibility);
   }
   subscribe = (fn: () => void): (() => void) => { this.listeners.add(fn); return () => this.listeners.delete(fn); };
   getSnapshot = (): HostShellSnapshot => this.ui;

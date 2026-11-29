@@ -17,6 +17,7 @@
   - [x] D1d：#28 维持 Home 单主宿主独占，不做多主宿主共存；`creator/conflict` 指明占用宿主 profile 与处理方式，补跨宿主（web 占用、desktop 拒绝）与宿主侧接入失败测试。
   - [x] D3a：#29 Supervisor `/api/workbench/events` SSE 替代工作台与门户的 state 轮询；流断或 45 秒无帧即终态失败，隐藏时关流、可见后新建。
   - [x] D3b：#29 Desktop 原生侧栏改为宿主 bearer 订阅 Supervisor SSE、经 typert 流转给渲染层，替代 presentationSnapshot 轮询；流断或 45 秒无帧即终态失败，隐藏时关流、可见后新建。真实 Desktop 待验。
+  - [x] D3c：#29 宿主活动灯轮询在页面隐藏时暂停，可见时立即读取一次后恢复。
   - [x] D2a：支持区间降为 Node 24.9+（24.x）或 26.x，对齐官方宿主下限；CI 改为 24.9.0/26.10.0。
   - [x] D2b-1：源码字符串门禁改为运行时行为断言或删除（已有行为覆盖）；保留 core 依赖边界、web 写路径与 `--dsw-*` token 三处静态 lint，包预检仍检查制品默认日志级别。
   - [x] D2b-2：维护服务六层继承改为组合，`WorkbenchMaintenance` 公有 API 与执行语义不变；维护用例与 recovery 通过，满载目标命令中三例网络夹具/端口分配计时敏感失败单独运行通过。客户端 `WorkbenchController` 九层链随 #29 状态内核一并重构。
