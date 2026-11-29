@@ -20,15 +20,15 @@ DSH Spaces 是兼容宿主内的多空间插件，发行单元只有插件 tarba
 
 ## 展示与管理分离
 
-真正的管理 profile 继续注册工作台管理能力。其它顶层宿主提供只读指引；身份已验证的 Desktop 另外提供下述受限的显式启停入口。空间栏不替换宿主 root、品牌或会话 DOM。当前应用是一个展示入口，不进入受管空间删除/停止列表。布局适配只保留窄空间栏并在切换时遮蔽、禁用原内容；退出插件恢复其拥有的样式与属性，不重新创建原 UI。
+工作台页面由 Supervisor 同源托管并直接调用受认证的管理 API。其它顶层宿主提供只读指引；身份已验证的 Desktop 另外提供下述受限的显式启停入口。空间栏不替换宿主 root、品牌或会话 DOM。当前应用是一个展示入口，不进入受管空间删除/停止列表。布局适配只保留窄空间栏并在切换时遮蔽、禁用原内容；退出插件恢复其拥有的样式与属性，不重新创建原 UI。
 
-普通被嵌入空间带合法视图桥身份时不再挂完整空间栏。管理空间被嵌入时使用 contained 布局：隐藏第二排空间按钮，保留 Home、创建、设置操作。查询参数只控制展示，不改变身份、权限转接、单写者约束或授权。
+普通被嵌入空间带合法视图桥身份时不再挂完整空间栏。工作台被门户嵌入时使用 contained 布局：隐藏第二排空间按钮，保留 Home、创建、设置操作。查询参数只控制展示，不改变身份、权限转接、单写者约束或授权。
 
 Home 仍由管理工作台提供，保留默认首页（原生 Home）。宿主若在安装期间重载插件，会回到当前应用。普通 Web 的初始化请求不持久化、不重放；已存在的健康服务只连接，不在 Web 安装入口的页面加载中创建管理服务。服务就绪后，Web 用户点击「Spaces 首页」打开工作台。
 
 官方 Desktop 打开应用后外层仍显示当前应用。宿主按当前 Home 在后台初始化并启动管理服务，不因这次启动进入设置，也不自动打开子空间。同一宿主进程把该次终态留在这份 Home 记录里；刷新或重新进入面板只是重新加入，失败或正常停止不会自动再启动。正常再次打开应用是一份新启动。已有的确认式手动服务操作也会建立一份新操作。设置仍固定在普通空间列表之外，不占用宿主默认主页；它共用既有管理服务，不是可删除、可启停的普通 profile。普通 Web 仍由用户显式点击初始化，其默认 Home 行为不由 Desktop 后台启动改变。
 
-管理服务可能先于管理器就绪。只读观察该次启动完成后才领取一次性入口；状态读取失败、运行代次变化、服务不可用或管理器崩溃立即结束，不重试、不重启。
+管理服务与工作台的就绪状态可能不同。只读观察该次启动完成后才领取一次性入口；状态读取失败、工作台运行代次变化或服务不可用立即结束，不重试、不重启。
 
 ## 认证与视图来源链
 
@@ -41,7 +41,7 @@ Home 仍由管理工作台提供，保留默认首页（原生 Home）。宿主�
 ```text
 当前宿主 + 空间栏
   -> 管理服务来源的受限展示页
-       -> 管理空间来源的 contained 工作台
+       -> Supervisor 同源托管的 contained 工作台
             -> 普通空间来源的 WebUI
 ```
 
@@ -49,15 +49,15 @@ Home 仍由管理工作台提供，保留默认首页（原生 Home）。宿主�
 
 Browser base 及其原生展示消息、浏览器租约和 guest 实现已于 2026-11-28 移除。普通 Web 的 iframe 展示边界不变。
 
-官方 Desktop 的用户点击空间表示打开并在需要时启动；侧栏显示运行状态，右键可启动、关闭或重启单个受管子空间。这个显式入口由身份已验证的 Desktop 宿主单独转接，不经展示消息授予管理权；拒绝主空间、管理空间、外来空间、维护状态及过期服务纪元，关闭和重启只执行目标空间的非破坏性正常计划。连续点击不重复提交，观察失败不重发，完成后尊重用户后续导航。通用嵌入宿主仍从真正的管理界面启动未运行空间。所有写入继续由管理服务经运行代次/状态版本、计划和单写者规则处理。
+官方 Desktop 的用户点击空间表示打开并在需要时启动；侧栏显示运行状态，右键可启动、关闭或重启单个受管子空间。这个显式入口由身份已验证的 Desktop 宿主单独转接，不经展示消息授予管理权；拒绝主空间、工作台、外来空间、维护状态及过期服务纪元，关闭和重启只执行目标空间的非破坏性正常计划。连续点击不重复提交，观察失败不重发，完成后尊重用户后续导航。通用嵌入宿主仍从真正的管理界面启动未运行空间。所有写入继续由管理服务经运行代次/状态版本、计划和单写者规则处理。
 
 三层消息分别校验窗口来源、精确 origin 和通道，内层还校验服务纪元、空间 ID 和运行代次。入口有数量和期限上限；响应读取有字节上限；连接/握手超时是失败，不是“成功但未显示”。失败终止本次通道，不自动重连、补装、重启或接管。切回当前应用、隐藏视图、卸载插件均不停止后台。
 
 ## 桥接与版本
 
-管理插件在管理器启动前与当前组件组对齐；对齐失败即阻止该管理器启动并报告原因。
+工作台浏览器 bundle 随 Supervisor 组件组发行，不安装进任何 profile；缺失或读取失败如实报告，不回退到其他构建。
 
-普通空间按需获得随组桥接。既有空间是否已按当前组件组重新对齐必须据实展示：已安装桥接不等于版本一致，Spaces 不把“存在桥接”写成“已对齐”。空间固定的 DSH 运行时版本与 Spaces 组件组版本是两个坐标：管理空间跟随宿主，普通空间固定精确 DSH 版本并按用户操作切换。
+普通空间按需获得随组桥接。既有空间是否已按当前组件组重新对齐必须据实展示：已安装桥接不等于版本一致，Spaces 不把“存在桥接”写成“已对齐”。空间固定的 DSH 运行时版本与 Spaces 组件组版本是两个坐标：普通空间固定精确 DSH 版本并按用户操作切换。
 
 Spaces 跟随宿主插件升级：更新宿主中的 Spaces 插件 → 在管理工作台停止服务 → 重新打开 Spaces。应用内自我更新和任何自动交接不是现行能力。
 
@@ -67,7 +67,7 @@ The default adapter occupies the additive host layout seat and requires its expl
 
 Display role and management authority are independent. The generic embedded rail receives a bounded inventory and selects running views. The verified Desktop host additionally forwards explicit open/start/stop/restart requests for one managed child through the authenticated management service; its presentation relay grants no management authority. The original application is not adopted as a managed profile.
 
-A contained manager preserves the existing origin chain to its children and suppresses a duplicate space rail. The Home surface and ordinary template/share editor remain the same implementation. Host adapters do not install the outer shell or select iframe versus a native view.
+The contained workbench is served by the Supervisor from its own origin, keeps the existing origin chain to its children and suppresses a duplicate space rail. The Home surface and ordinary template/share editor remain the same implementation. Host adapters do not install the outer shell or select iframe versus a native view.
 
 The Web transport requires same-site HTTP loopback cookies. The official Desktop experiment uses its authenticated native guest carrier and two fixed system destinations; its tested version and limits are recorded separately. Remote deployments and arbitrary third-party layouts remain uncertified. A new adapter must prove authentication, embedding policies, layout cleanup, exact-source messaging and runtime ownership without broadening the core management API. Lack of an adapter must be visible before initialization writes.
 

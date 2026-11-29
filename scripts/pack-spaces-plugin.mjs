@@ -55,6 +55,7 @@ const PLUGIN_REQUIRED = [
   "lib/supervisor/index.js",
   COMPONENT_PAYLOAD_MANIFEST,
   "lib/supervisor/runtime-install-worker.mjs",
+  "lib/supervisor/workbench-app.js",
   "lib/view-bridge/package.json",
   "lib/view-bridge/LICENSE",
   "lib/view-bridge/cordis.patch.yml",

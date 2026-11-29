@@ -139,6 +139,7 @@ function makePorts(home: string, options: {
     home, registry, lifecycle, runs,
     processes: () => processes,
     managerId: () => "spaces-hub",
+    workbenchSurfaceReady: () => true,
   });
   const creatorPorts: SupervisorCreatorPorts = {
     home,

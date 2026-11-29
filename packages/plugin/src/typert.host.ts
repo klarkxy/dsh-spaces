@@ -1,14 +1,11 @@
-/* Host FaceModel descriptors for guide, manager, and compatibility-read Remotes. */
+/* Host FaceModel descriptors for the guide Remote. */
 import { z } from "zod";
 import { parseSpaceHostAudience, parsePortalSnapshot } from "../../../src/shared/space-host";
 import { validDesktopSpaceAction } from "./types";
-import { WORKBENCH_API, WORKBENCH_API_METHODS, type WorkbenchApiMethod } from "../../../src/shared/workbench";
-import { WORKBENCH_API_CODECS } from "./host/workbench-api";
 import {
   clientFailureRecordedSchema,
   clientFailureReportSchema,
   hostActivityProjectionSchema,
-  overviewSchema,
   spaceIdSchema,
   desktopLaunchStateSchema,
   workbenchBootstrapResultSchema,
@@ -16,7 +13,6 @@ import {
   workbenchGuideRoleSchema,
   workbenchInitializeResultSchema,
   workbenchReturnTargetSchema,
-  workbenchSpaceDetailSchema,
 } from "./host/workbench-schemas";
 
 export {
@@ -24,7 +20,6 @@ export {
   clientFailureRecordedSchema,
   clientFailureReportSchema,
   jobIdSchema,
-  overviewSchema,
   pluginsQuerySchema,
   requestIdSchema,
   spaceIdSchema,
@@ -39,7 +34,6 @@ export {
   workbenchPluginListSchema,
   workbenchReturnTargetSchema,
   workbenchRuntimeListSchema,
-  workbenchSpaceDetailSchema,
   workbenchStateSchema,
   workbenchViewSchema,
 } from "./host/workbench-schemas";
@@ -89,35 +83,6 @@ function invocation(
 
 const resumeModeSchema = z.enum(["running-and-policy", "policy-only", "none"]);
 const guideFile = "packages/plugin/src/host/workbench-guide.ts";
-const managerFile = "packages/plugin/src/host/workbench-manager.ts";
-const spacesFile = "packages/plugin/src/host/spaces-service.ts";
-
-/**
- * One descriptor row per canonical management method.
- *
- * The method name, the wire argument names and their order come from the
- * canonical definition; only the codec and the type symbol are added here.
- */
-function workbenchInvocation(method: WorkbenchApiMethod) {
-  const spec: { args: readonly { name: string }[] } = WORKBENCH_API[method];
-  const codecs: {
-    params: Record<string, { schema: z.ZodType; typeSymbol: string }>;
-    result: { schema: z.ZodType; typeSymbol: string };
-  } = WORKBENCH_API_CODECS[method];
-  return invocation(
-    "workbench",
-    method,
-    managerFile,
-    spec.args.map((arg) => {
-      const codec = codecs.params[arg.name];
-      return param(arg.name, codec.schema, codec.typeSymbol);
-    }),
-    result(codecs.result.typeSymbol, codecs.result.schema),
-  );
-}
-
-const workbenchInvocations = WORKBENCH_API_METHODS.map(workbenchInvocation);
-
 export const TYPERT = {
   package: "dsh-spaces",
   face: "host",
@@ -139,15 +104,6 @@ export const TYPERT = {
     invocation("workbenchGuide", "desktopLaunchState", guideFile, [], result("dsh-spaces/types#DesktopLaunchState", desktopLaunchStateSchema)),
     invocation("workbenchGuide", "hostActivity", guideFile, [], result("dsh-spaces#HostActivityProjection", hostActivityProjectionSchema)),
     invocation("workbenchGuide", "reportClientFailure", guideFile, [param("report", clientFailureReportSchema, "dsh-spaces/types#ClientFailureReport")], result("dsh-spaces#ClientFailureRecorded", clientFailureRecordedSchema)),
-    invocation("spaces", "overview", spacesFile, [], result("dsh-spaces/types#SpacesOverview", overviewSchema)),
-    invocation(
-      "spaces",
-      "detail",
-      spacesFile,
-      [param("id", spaceIdSchema, "dsh-spaces#spaces/detail:id")],
-      result("dsh-spaces/types#SpaceDetail", workbenchSpaceDetailSchema),
-    ),
-    ...workbenchInvocations,
   ],
   model: {
     services: [],

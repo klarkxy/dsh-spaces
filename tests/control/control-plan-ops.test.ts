@@ -114,6 +114,7 @@ function makeFixture(home: string, options: { running?: string[] } = {}): Fixtur
     home, registry, lifecycle, runs,
     processes: () => processes,
     managerId: () => "spaces-hub",
+    workbenchSurfaceReady: () => true,
   });
   const creator = new SupervisorCreator({
     home,

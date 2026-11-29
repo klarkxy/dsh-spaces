@@ -10,8 +10,6 @@ export class SupervisorLifecycle {
   sealing = false;
   blocked = false;
   initializing = false;
-  managerStartFailure: string | undefined;
-  managerBootstrapFailure: string | undefined;
   registryFailure: string | undefined;
   maintenanceBlocked = false;
   shutdownFailure: "before-stop" | "stop" | "final-save" | undefined;
@@ -33,9 +31,6 @@ export class SupervisorLifecycle {
     if (!this.handle) throw new WorkbenchPublicError("workbench/read-only");
     if (this.registryFailure) throw new WorkbenchPublicError("workbench/unavailable", this.registryFailure);
     this.validateRegistry?.();
-    if (this.managerBootstrapFailure) {
-      throw new WorkbenchPublicError("workbench/unavailable", this.managerBootstrapFailure);
-    }
     if (this.initializing) throw new WorkbenchPublicError("workbench/unavailable", "The supervisor is still initializing.");
     if (this.maintenanceBlocked) {
       const message = this.shutdownFailure === "final-save"
@@ -62,10 +57,9 @@ export class SupervisorLifecycle {
     this.relinquishJobId = null;
   }
 
-  availability(env: { cli: boolean; managerUsable: boolean; unmanaged: number }): WorkbenchState["availability"] {
+  availability(env: { cli: boolean; unmanaged: number }): WorkbenchState["availability"] {
     if (!this.handle || this.closed || this.sealing) return "unavailable";
     if (this.blocked || this.maintenanceBlocked || env.unmanaged > 0 || !env.cli) return "limited";
-    if (!env.managerUsable) return "limited";
     if (this.derivedReasons.size > 0) return "limited";
     return "ready";
   }

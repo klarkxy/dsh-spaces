@@ -18,7 +18,6 @@ import {
 } from "../../src/adapters/node/products/spaces-service";
 import { HomeOperationLock } from "../../src/adapters/node/home/home-operation-lock";
 import { writeRegisteredSpace } from "../fixtures/space.ts";
-import { SpacesRemote } from "../../packages/plugin/src/host/spaces-service";
 import { SPACES_REMOTE_CODES, WORKBENCH_REMOTE_CODES } from "../../packages/plugin/src/host/remote-errors";
 import { clientFailureReportSchema, TYPERT, workbenchCommandSchema } from "../../packages/plugin/src/typert.host";
 import { TYPERT_REMOTE } from "../../packages/plugin/src/typert.remote-client";
@@ -370,8 +369,7 @@ test("bound CLI timeout waits for the child and caps output", async () => {
   assert.equal(result.stdout.length, CLI_OUTPUT_CAP);
 });
 
-test("Typert descriptors are strict spaces remotes and Host injects loader", () => {
-  assert.deepEqual(SpacesRemote.inject, ["loader"]);
+test("Typert descriptors expose only the trusted host guide surface", () => {
   assert.equal(TYPERT.package, "dsh-spaces");
   assert.equal(TYPERT.face, "host");
   assert.deepEqual(
@@ -393,20 +391,6 @@ test("Typert descriptors are strict spaces remotes and Host injects loader", () 
       "workbenchGuide/desktopLaunchState",
       "workbenchGuide/hostActivity",
       "workbenchGuide/reportClientFailure",
-      "spaces/overview",
-      "spaces/detail",
-      "workbench/state",
-      "workbench/startupStatus",
-      "workbench/detail",
-      "workbench/submit",
-      "workbench/job",
-      "workbench/cancel",
-      "workbench/view",
-    "workbench/preview",
-    "workbench/product",
-      "workbench/plugins",
-      "workbench/runtimes",
-      "workbench/backups",
     ],
   );
   assert.equal(TYPERT_REMOTE.package, "dsh-spaces");

@@ -8,15 +8,14 @@ import { parseNavDiag, type NavDiagRecord } from "../../src/shared/nav-diag.ts";
 import { parseNativePortalFailureHash } from "../../src/shared/space-host.ts";
 
 const ORIGIN = "http://127.0.0.1:3333";
-const MANAGER = "http://127.0.0.1:3334";
+const MANAGER = ORIGIN;
 const EPOCH = "a".repeat(64);
-const CHANNEL = "manager-channel";
+const CHANNEL = "b".repeat(32);
 const LEAK = "leak-sentinel-private-message";
 const SPACE_NAME = "LeakSpaceName";
 
 const portalSource = (native = true) => renderPortalPage(
   { parentOrigin: ORIGIN, channel: "b".repeat(32) },
-  MANAGER,
   native,
 ).split("<script>")[1]!.split("</script>")[0]!;
 
@@ -55,7 +54,7 @@ async function boot(options: { failState?: { status: number; code: string; messa
   };
   const view = {
     spaceId: "hub", generation: 1, serviceEpoch: EPOCH, entryOrigin: ORIGIN, origin: MANAGER,
-    entryPath: "/view/hub/1", channel: CHANNEL,
+    entryPath: `/workbench/${CHANNEL}`, channel: CHANNEL,
   };
   const schedule = (fn: () => void, ms?: number) => {
     const id = ++timerId;
@@ -116,7 +115,7 @@ function assertClosed(logs: string[]) {
 test("native portal handshake reaches the first settings selection and then stops logging", async () => {
   const world = await boot();
   assert.equal(world.appended.length, 1);
-  assert.equal(world.fetches.length, 2);
+  assert.equal(world.fetches.length, 1);
   const ready = timerOf(world, 35000);
   world.iframe.onload?.();
   deliver(world, viewReady);
@@ -130,14 +129,13 @@ test("native portal handshake reaches the first settings selection and then stop
   assert.equal(world.location.hash, "#selected/1/@settings");
   const rows = records(world.logs);
   assert.deepEqual(rows.map(row => row.ev), [
-    "document-start", "api-request", "api-result", "select-receive", "api-request", "api-result",
+    "document-start", "api-request", "api-result", "select-receive",
     "iframe-append", "iframe-load", "view-ready", "surface-ready", "select-forward", "select-result",
   ]);
   assert.equal(rows[1]!.stage, "state");
   assert.deepEqual({ status: rows[2]!.status, ok: rows[2]!.ok, stage: rows[2]!.stage }, { status: 200, ok: true, stage: "state" });
-  assert.equal(rows[5]!.stage, "view");
-  assert.equal(rows[8]!.accepted, true);
-  assert.equal(rows[9]!.accepted, true);
+  assert.equal(rows[6]!.accepted, true);
+  assert.equal(rows[7]!.accepted, true);
   assert.equal(rows.at(-1)!.result, "selected");
   assertClosed(world.logs);
   const marked = world.logs.length;
@@ -260,8 +258,9 @@ test("child bootstrap script keeps the destination and logs markers without the 
     managerOrigin: () => MANAGER,
     isWorkspaceOrigin: () => false,
     dispatch: async () => { throw new Error("unused"); },
-    entryPage: () => "",
+    workbenchSurface: () => null,
     mintHandoff: () => "",
+    readWorkbenchAppAsset: () => null,
     viewEntry: async () => ({ setCookies: [`dsh-auth=${secret}; Path=/; HttpOnly; SameSite=Strict`], location: dest }),
   };
   const http = await startWorkbenchHttp(host, 0);
@@ -318,19 +317,19 @@ test("rendered portals publish real creation jobs instead of failing the state r
   // Jobs present before the first state read must not fail the native portal.
   const native = await boot({ jobs });
   assert.equal(native.location.hash, "#select/1/@settings");
-  assert.equal(native.fetches.length, 2);
+  assert.equal(native.fetches.length, 1);
   assert.equal(native.appended.length, 1);
   assert.equal(native.posts.filter(post => post.data.type === "select").length, 0);
   assert.equal(parseNativePortalFailureHash(native.location.hash), null);
   assert.equal(native.logs.some(line => parseNavDiag(line)?.ev === "fail"), false);
   // A job that appears later must not fail the next refresh either.
   const late = await boot();
-  assert.equal(late.fetches.length, 2);
+  assert.equal(late.fetches.length, 1);
   late.setJobs(jobs);
   timerOf(late, 1500).fn();
   await tick();
   assert.equal(late.location.hash, "#select/1/@settings");
-  assert.equal(late.fetches.length, 3);
+  assert.equal(late.fetches.length, 2);
   // The web portal publishes both projections to the host.
   const web = await boot({ web: true });
   assert.equal(web.parentPosts.filter(post => post.data.type === "state").length, 1);

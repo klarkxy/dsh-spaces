@@ -58,8 +58,6 @@ export interface WorkbenchMaintenancePorts {
   currentRuntime(): RuntimeLayout;
   /** The host CLI that manages the Home; ordinary spaces may pin a different runtime. */
   hostRuntime(): { bin: string; version: string } | null;
-  /** Refresh selected CLI resolver and re-establish the manager after maintenance. */
-  reinitializeManager(): Promise<void>;
   setMaintenance(active: boolean): void;
   isCompatibleRuntime(version: string): boolean;
   observation(): WorkbenchProductObservation;

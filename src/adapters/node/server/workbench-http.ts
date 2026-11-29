@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { WorkbenchPortalGrants, portalCsp, renderPortalPage } from "./workbench-portal";
 import { NAV_DIAG_BOOTSTRAP_REPLACE_CALL, NAV_DIAG_BOOTSTRAP_SCRIPT_RUN } from "../../../shared/nav-diag";
-import { CONTAINED_MANAGEMENT_PARAM } from "../../../shared/space-host";
+import type { SpaceSurfaceView } from "../../../shared/space-host";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { redactPublicReason } from "../../../shared/public-reason";
 import { sanitizeLogText } from "../diagnostics/diagnostics";
@@ -51,13 +51,15 @@ export interface WorkbenchHttpRuntime {
   managerOrigin(): string | null;
   isWorkspaceOrigin(origin: string): boolean;
   dispatch(method: WorkbenchApiMethod, payload: unknown): Promise<unknown>;
-  entryPage(): string;
+  workbenchSurface(channel: string): SpaceSurfaceView | null;
   viewEntry(
     spaceId: string,
     generation: string,
     epoch?: string | null,
   ): Promise<ViewBootstrap | { status: number; message: string }>;
   mintHandoff(): string;
+  /** Read the validated supervisor workbench browser asset; null or failure means unavailable. */
+  readWorkbenchAppAsset(): Buffer | string | null;
   /** Private LLM delegation registration and per-owned-run transport. */
   /** Private Creator scoped channel for the trusted main-space identity. */
   handleCreatorRequest?(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
@@ -255,20 +257,20 @@ async function handleRequest(
         deny(res, 403, "workbench/forbidden", "An authenticated native presentation is required."); return;
       }
       const manager = host.managerOrigin();
-      if (!manager) { deny(res, 503, "workbench/unavailable", "The manager is not running."); return; }
+      if (!manager) { deny(res, 503, "workbench/unavailable", "The workbench is not running."); return; }
       const audience = { parentOrigin: host.supervisorOrigin(), channel: url.pathname.slice("/native/".length) };
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer",
-        "content-security-policy": portalCsp(audience, manager).replace(/frame-ancestors .+$/, "frame-ancestors 'none'") });
-      res.end(renderPortalPage(audience, manager, true)); return;
+        "content-security-policy": portalCsp(audience).replace(/frame-ancestors .+$/, "frame-ancestors 'none'") });
+      res.end(renderPortalPage(audience, true)); return;
     }
     if (url.pathname.startsWith("/portal/") && req.method === "GET") {
       const audience = portals(host).page(url.pathname.slice("/portal/".length));
       if (!sessionOk(host, req) || !audience) { deny(res, 401, "workbench/unauthorized", "Presentation entry is unavailable."); return; }
       const manager = host.managerOrigin();
-      if (!manager) { deny(res, 503, "workbench/unavailable", "The manager is not running."); return; }
+      if (!manager) { deny(res, 503, "workbench/unavailable", "The workbench is not running."); return; }
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
-        "referrer-policy": "no-referrer", "content-security-policy": portalCsp(audience, manager) });
-      res.end(renderPortalPage(audience, manager)); return;
+        "referrer-policy": "no-referrer", "content-security-policy": portalCsp(audience) });
+      res.end(renderPortalPage(audience)); return;
     }
 
     if (url.pathname === "/internal/bootstrap" && req.method === "POST") {
@@ -282,6 +284,75 @@ async function handleRequest(
         return;
       }
       await handleView(host, req, res, url);
+      return;
+    }
+
+    if (url.pathname === "/assets/workbench-app.js") {
+      if (req.method !== "GET") {
+        deny(res, 405, "workbench/invalid-input", "The workbench asset is GET only.");
+        return;
+      }
+      if (!sessionOk(host, req)) {
+        deny(res, 401, "workbench/unauthorized", "Authentication is required.");
+        return;
+      }
+      let asset: Buffer | string | null = null;
+      try {
+        asset = host.readWorkbenchAppAsset();
+      } catch {
+        asset = null;
+      }
+      if (!asset || asset.length === 0) {
+        deny(res, 503, "workbench/unavailable", "The workbench application asset is unavailable.");
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "text/javascript; charset=utf-8",
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+      });
+      res.end(asset);
+      return;
+    }
+
+    if (url.pathname.startsWith("/workbench/")) {
+      if (req.method !== "GET") {
+        deny(res, 405, "workbench/invalid-input", "The workbench page is GET only.");
+        return;
+      }
+      const match = /^\/workbench\/([a-f0-9]{32})$/.exec(url.pathname);
+      if (!match) {
+        deny(res, 404, "workbench/not-found", "That workbench page was not found.");
+        return;
+      }
+      const nativeValues = url.searchParams.getAll("native");
+      const native = nativeValues.length === 1 && nativeValues[0] === "1";
+      if (nativeValues.length > 0 && !native) {
+        deny(res, 400, "workbench/invalid-input", "Invalid native workbench marker.");
+        return;
+      }
+      if (req.headers["sec-fetch-site"] === "cross-site") {
+        deny(res, 403, "workbench/forbidden", "Cross-site workbench entry is denied.");
+        return;
+      }
+      if (!sessionOk(host, req)) {
+        deny(res, 401, "workbench/unauthorized", "Authentication is required.");
+        return;
+      }
+      const channel = match[1]!;
+      const audience = native
+        ? { parentOrigin: host.supervisorOrigin(), channel }
+        : portals(host).page(channel);
+      if (!audience) {
+        deny(res, 401, "workbench/unauthorized", "Presentation entry is unavailable.");
+        return;
+      }
+      const surface = host.workbenchSurface(channel);
+      if (!surface) {
+        deny(res, 503, "workbench/unavailable", "The workbench page is not ready.");
+        return;
+      }
+      sendWorkbenchPage(res, { surface, contained: true, native }, native ? "'self'" : `'self' ${audience.parentOrigin}`);
       return;
     }
 
@@ -300,13 +371,7 @@ async function handleRequest(
         res.end(unauthPage());
         return;
       }
-      res.writeHead(200, {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-        "referrer-policy": "no-referrer",
-        "content-security-policy": entryCsp(),
-      });
-      res.end(host.entryPage());
+      sendWorkbenchPage(res, { surface: null, contained: false, native: false }, "'none'");
       return;
     }
 
@@ -417,13 +482,7 @@ async function handleView(
     deny(res, result.status, "workbench/forbidden", result.message);
     return;
   }
-  // Presentation only: only the actual manager can use the contained management layout.
-  if (url.searchParams.get(CONTAINED_MANAGEMENT_PARAM) === "1" && new URL(result.location).origin === host.managerOrigin()) {
-    const destination = new URL(result.location);
-    destination.searchParams.set(CONTAINED_MANAGEMENT_PARAM, "1");
-    if (url.searchParams.get("dsh-spaces-native") === "1") destination.searchParams.set("dsh-spaces-native", "1");
-    sendChildBootstrap(res, { ...result, location: destination.href });
-  } else sendChildBootstrap(res, result);
+  sendChildBootstrap(res, result);
 }
 
 function handleInternalBootstrap(
@@ -735,15 +794,54 @@ ${NAV_DIAG_BOOTSTRAP_REPLACE_CALL}</script>
 </html>`);
 }
 
-function entryCsp(): string {
+
+type WorkbenchPageConfig = {
+  surface: SpaceSurfaceView | null;
+  contained: boolean;
+  native: boolean;
+};
+
+function workbenchCsp(frameAncestors: string): string {
   return [
-    "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
+    "default-src 'none'",
+    "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data:",
+    "img-src 'self' data: blob:",
     "connect-src 'self'",
     "frame-src 'self' http://127.0.0.1:*",
+    `frame-ancestors ${frameAncestors}`,
   ].join("; ");
+}
+
+function renderWorkbenchPage(config: WorkbenchPageConfig, frameAncestors: string): string {
+  const json = JSON.stringify(config)
+    .replaceAll("<", "\\u003c")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>DSH Spaces</title>
+<style>html,body,#root{height:100%;margin:0}body{overflow:hidden}#root{min-height:0}</style>
+<script type="application/json" id="dsh-spaces-workbench-config">${json}</script>
+<script src="/assets/workbench-app.js" defer></script>
+</head>
+<body>
+<div id="root"></div>
+</body>
+</html>`;
+}
+
+function sendWorkbenchPage(res: ServerResponse, config: WorkbenchPageConfig, frameAncestors: string): void {
+  res.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+    "content-security-policy": workbenchCsp(frameAncestors),
+  });
+  res.end(renderWorkbenchPage(config, frameAncestors));
 }
 
 function unauthPage(): string {
@@ -763,155 +861,6 @@ main{max-width:36rem;padding:2rem}
 <h1>需要一次性引导</h1>
 <p>请从监督进程给出的引导地址打开工作台。此页不会启动或代理任意地址。</p>
 </main>
-</body>
-</html>`;
-}
-
-export function renderEntryPage(_input: {
-  managerRunning: boolean;
-  managerViewPath: string | null;
-  maintenance: boolean;
-  writable: boolean;
-  reasons: string[];
-  serviceEpoch: string;
-}): string {
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="referrer" content="no-referrer">
-<title>DSH Spaces</title>
-<style>
-:root{color-scheme:dark}
-*{box-sizing:border-box}
-html,body{margin:0;height:100%;background:#0e1014;color:#e8eaed;font:14px/1.45 "Segoe UI",system-ui,sans-serif}
-#shell{display:flex;flex-direction:column;height:100%}
-#banner,#jobs{display:none;padding:.6rem 1rem;background:#1b1f2a;border-bottom:1px solid #2a3142}
-body[data-chrome="1"] #banner,body[data-jobs="1"] #jobs{display:block}
-#banner strong{display:block;margin-bottom:.25rem}
-.job{display:flex;gap:.75rem;margin:.35rem 0}
-.job b{min-width:7rem}
-iframe{flex:1;border:0;width:100%;background:#000}
-#idle{display:none;padding:1.5rem;max-width:48rem}
-body[data-mode="idle"] #idle{display:block}
-body[data-mode="live"] #idle{display:none}
-#error{display:none;padding:.5rem 1rem;background:#3b1d1d;color:#fecaca}
-button{background:#3b82f6;color:#fff;border:0;border-radius:6px;padding:.45rem .8rem;margin-right:.5rem;cursor:pointer}
-button.secondary{background:#334155}
-ul{padding-left:1.2rem}
-</style>
-</head>
-<body data-mode="idle">
-<div id="shell">
-<div id="error"></div>
-<div id="banner"><strong id="banner-title">工作台入口</strong><span id="banner-sub"></span></div>
-<div id="jobs"><div id="job-list"></div></div>
-<iframe id="manager-frame" title="spaces-hub" hidden allow="clipboard-write *"></iframe>
-<main id="idle">
-<h1 id="idle-title">工作台入口</h1>
-<p>监督进程不随管理 profile 停机。关闭浏览器标签不会停止已启动的工作空间。</p>
-<p>查看错误详情</p>
-<ul id="reasons"></ul>
-<p>
-<button id="copy-logs" class="secondary">复制脱敏日志</button>
-<button id="refresh" class="secondary">刷新</button>
-</p>
-</main>
-</div>
-<script>
-const api = (method, payload = {}) => fetch(${JSON.stringify(WORKBENCH_API_PREFIX)} + method, {
-  method: "POST",
-  credentials: "include",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify(payload),
-}).then(async (response) => {
-  const body = await response.json();
-  if (!body || body.ok !== true) throw new Error((body && body.error && body.error.message) || "request failed");
-  return body.value;
-});
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-  }[ch]));
-}
-function showError(message) {
-  const el = document.getElementById("error");
-  if (!message) { el.style.display = "none"; el.textContent = ""; return; }
-  el.style.display = "block";
-  el.textContent = message;
-}
-function renderJobs(jobs) {
-  const el = document.getElementById("job-list");
-  if (!jobs || !jobs.length) { el.textContent = "没有进行中的任务。"; return; }
-  el.innerHTML = jobs.map((job) =>
-    '<div class="job"><b>' + escapeHtml(job.status) + '</b><span>' +
-    escapeHtml(job.kind) + " · " + escapeHtml(job.phase || "") + " · " +
-    escapeHtml(job.message || "") + "</span></div>"
-  ).join("");
-}
-function visibleJobs(jobs) {
-  return (jobs || []).some((job) =>
-    job.status === "queued" || job.status === "running" ||
-    job.status === "failed");
-}
-function jobLog(state) {
-  const lines = [];
-  for (const row of state.reasons || []) lines.push(String(row));
-  for (const job of state.jobs || []) {
-    lines.push([job.kind, job.status, job.phase, job.message, job.error && job.error.message].filter(Boolean).join(" · "));
-  }
-  return lines.join("\\n");
-}
-function applyState(state) {
-  const manager = (state.spaces || []).find((row) => row.id === state.managerId);
-  const live = Boolean(manager && manager.status === "running" && !state.maintenance);
-  const jobs = state.jobs || [];
-  const active = state.maintenance || visibleJobs(jobs);
-  document.body.dataset.mode = live ? "live" : "idle";
-  document.body.dataset.chrome = (!live || active) ? "1" : "0";
-  document.body.dataset.jobs = active ? "1" : "0";
-  document.getElementById("banner-title").textContent = live ? "工作台入口在线" : "管理环境不可用，入口仍在线";
-  document.getElementById("banner-sub").textContent = state.writable
-    ? (state.maintenance ? "维护进行中" : "当前进程持有运行权")
-    : "只读。此入口不会获取运行权或启动管理环境。";
-  document.getElementById("idle-title").textContent = state.maintenance ? "维护中" : "工作台入口";
-  document.getElementById("reasons").innerHTML = (state.reasons || []).length
-    ? state.reasons.map((row) => "<li>" + escapeHtml(row) + "</li>").join("")
-    : "<li>管理进程未在运行。可查看错误详情或复制脱敏日志。</li>";
-  renderJobs(jobs);
-  const frame = document.getElementById("manager-frame");
-  if (live) {
-    const epoch = typeof state.serviceEpoch === "string" ? state.serviceEpoch : "";
-    const src = "/view/" + encodeURIComponent(manager.id) + "/" + manager.generation + (epoch ? ("?epoch=" + encodeURIComponent(epoch)) : "");
-    frame.hidden = false;
-    if (frame.getAttribute("src") !== src) frame.setAttribute("src", src);
-  } else {
-    frame.removeAttribute("src");
-    frame.hidden = true;
-  }
-}
-async function refresh() {
-  try {
-    const state = await api("state");
-    showError("");
-    applyState(state);
-  } catch (error) {
-    showError(error instanceof Error ? error.message : String(error));
-  }
-}
-document.getElementById("refresh").addEventListener("click", () => { void refresh(); });
-document.getElementById("copy-logs").addEventListener("click", async () => {
-  try {
-    const state = await api("state");
-    const text = jobLog(state);
-    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
-  } catch (error) {
-    showError(error instanceof Error ? error.message : String(error));
-  }
-});
-void refresh();
-setInterval(() => { void refresh(); }, 1000);
-</script>
 </body>
 </html>`;
 }

@@ -5,7 +5,7 @@ import type { WorkbenchStartupFailure, WorkbenchStartupStatus } from "../../../.
 export const STARTUP_READ_CAP_MS = 5_000;
 
 export const STARTUP_EPOCH_MISMATCH = "The supervisor service epoch changed during startup observation.";
-export const STARTUP_READY_INCONSISTENT = "Startup status reported ready, but the manager is not running.";
+export const STARTUP_READY_INCONSISTENT = "Startup status reported ready, but the Spaces workbench is not running.";
 export const STARTUP_READ_FAILED = "The startup observation could not be read.";
 export const STARTUP_READ_TIMEOUT = "The startup observation did not finish before its deadline.";
 

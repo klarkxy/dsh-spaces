@@ -45,7 +45,6 @@ export const SUPERVISOR_CLI_FLAGS = {
   home: "--home",
   bin: "--bin",
   node: "--node",
-  pluginArtifact: "--plugin-artifact",
   viewBridgeArtifact: "--view-bridge-artifact",
   controlToolRoot: "--control-tool-root",
   runtimeInstallWorker: "--runtime-install-worker",
@@ -291,7 +290,6 @@ export async function bootstrapSupervisor(
           return fail(["Installed plugin package or view-bridge payload is missing."]);
         }
         const packedArtifacts = await packLocalArtifacts({
-          pluginPackageRoot: selected.packageRoot,
           viewBridgeRoot: viewRoot,
           artifactDir: join(toolsRoot, "artifacts"),
           home,
@@ -302,8 +300,6 @@ export async function bootstrapSupervisor(
         });
         if ("reasons" in packedArtifacts) return fail(packedArtifacts.reasons);
         artifactArgv.push(
-          SUPERVISOR_CLI_FLAGS.pluginArtifact,
-          packedArtifacts.pluginArtifact,
           SUPERVISOR_CLI_FLAGS.viewBridgeArtifact,
           packedArtifacts.viewBridgeArtifact,
         );

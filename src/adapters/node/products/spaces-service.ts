@@ -130,6 +130,7 @@ export interface NodeSpacesServiceOptions {
   env?: NodeJS.ProcessEnv;
   execPath?: string;
   baseUrl?: string;
+  owner?: { hostSpaceId: string };
   loader?: SpacesLoaderView;
   lock?: HomeLockPort;
   runCli?: BoundCliRunner;
@@ -288,8 +289,10 @@ export class NodeSpacesService implements SpacesApi {
     if (!identity.confirmed || !identity.hostSpaceId) reasons.push(DIAGNOSTIC.hostIdentityUnconfirmed.message);
     if (!runtime) reasons.push(DIAGNOSTIC.runtimeUnbound.message);
     else if (!isCompatibleDshCliVersion(runtime.version)) reasons.push(DIAGNOSTIC.runtimeIncompatible.message);
-    if (!this.loaderPresent()) reasons.push(DIAGNOSTIC.loaderMissing.message);
-    else if (!liveOk) reasons.push(DIAGNOSTIC.liveConfigUnverified.message);
+    if (!this.options.owner) {
+      if (!this.loaderPresent()) reasons.push(DIAGNOSTIC.loaderMissing.message);
+      else if (!liveOk) reasons.push(DIAGNOSTIC.liveConfigUnverified.message);
+    } else if (!liveOk) reasons.push(DIAGNOSTIC.liveConfigUnverified.message);
     if (this.blockingJournal(journal)) reasons.push(DIAGNOSTIC.recoveryNeeded.message);
     if (layout === "recovery" || registry === "corrupt") reasons.push(DIAGNOSTIC.registryCorrupt.message);
     if (this.liveForeignLock(lock)) reasons.push(DIAGNOSTIC.lockHeld.message);
@@ -365,6 +368,7 @@ export class NodeSpacesService implements SpacesApi {
   }
 
   private liveConfigVerified(hostSpaceId: string | null): boolean {
+    if (this.options.owner) return Boolean(hostSpaceId);
     if (!this.loaderPresent() || !hostSpaceId) return false;
     const live = this.liveRoots();
     if (!live) return false;
@@ -487,6 +491,9 @@ export class NodeSpacesService implements SpacesApi {
 
   private identity(): HostIdentity {
     const home = this.canonicalOperatingHome();
+    if (this.options.owner) {
+      return { home, hostSpaceId: this.options.owner.hostSpaceId, confirmed: home !== null };
+    }
     const invoked = invocationProfile(this.argv());
     const fromBase = profileDirFromBaseUrl(this.options.baseUrl);
     if (!home || !invoked || !fromBase) {

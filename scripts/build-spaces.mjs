@@ -31,6 +31,32 @@ async function buildClient(packageName, entryPoint, outfile) {
   await writeFile(at(outfile), `window.__ModuleLoader__.load({id:${JSON.stringify(packageName)},factory:(require)=>{const module={exports:{}};const exports=module.exports;\n${clientJs.text}\nreturn module.exports;}});\n`);
 }
 
+
+async function buildStandaloneWorkbench(outfile) {
+  const result = await build({
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    jsx: 'automatic',
+    target: 'es2022',
+    logLevel: 'info',
+    absWorkingDir: root,
+    minify: distribution,
+    define: { 'process.env.NODE_ENV': JSON.stringify(distribution ? 'production' : 'development') },
+    entryPoints: ['packages/plugin/src/workbench/standalone.tsx'],
+    outfile,
+    write: false,
+    metafile: true,
+  });
+  if (!result.outputFiles?.length) throw new Error('The standalone workbench bundle produced no output');
+  for (const path of Object.keys(result.metafile.inputs)) {
+    if (/node_modules[\/]@deepseek-ai[\/]/.test(path)) throw new Error('Standalone workbench imported a DSH host package');
+    if (/src[\/](?:adapters|shared[\/]node)[\/]/.test(path)) throw new Error('Standalone workbench imported Node-only code');
+  }
+  await mkdir(dirname(at(outfile)), { recursive: true });
+  await writeFile(at(outfile), result.outputFiles.find(file => file.path.endsWith('.js'))?.contents ?? result.outputFiles[0].contents);
+}
+
 const sdkExternal = ['@deepseek-ai/*'];
 await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire }, external: sdkExternal, entryPoints: {
   index: 'packages/plugin/src/index.ts',
@@ -58,8 +84,9 @@ await rm(at('packages/plugin/lib/llm-images.js'), { force: true });
 // Remove the retired UI automation engine copied by older builds.
 await rm(at('packages/supervisor/lib/ui-engine'), { recursive: true, force: true });
 
-// Build the supervisor bundle.
+// Build the supervisor bundle and its directly hosted workbench page.
 await buildNodeCli('packages/supervisor/src/index.ts', 'packages/supervisor/lib/index.js');
+await buildStandaloneWorkbench('packages/supervisor/lib/workbench-app.js');
 await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire },
   entryPoints: ['src/adapters/node/runtime/runtime-install-worker.ts'], outfile: 'packages/supervisor/lib/runtime-install-worker.mjs' });
 await copyFile(at('LICENSE'), at('packages/supervisor/LICENSE'));

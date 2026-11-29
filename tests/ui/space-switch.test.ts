@@ -215,7 +215,7 @@ test("surface generation hint stays inside the authenticated presentation envelo
 test("native portal forwards the generation hint and acknowledges only the current request", () => {
   const replies: unknown[] = [], writes: string[] = [];
   const location = { hash: "#select/2/alpha/3", replace(hash: string) { this.hash = hash; writes.push(hash); } };
-  const source = renderPortalPage({ parentOrigin: origin, channel: "b".repeat(32) }, "http://127.0.0.1:3102", true)
+  const source = renderPortalPage({ parentOrigin: origin, channel: "b".repeat(32) }, true)
     .split("<script>")[1].split("</script>")[0];
   new Script(source + `
     snapshot = { managerId: "hub", spaces: [{ id: "alpha" }] };

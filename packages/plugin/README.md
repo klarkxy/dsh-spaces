@@ -6,7 +6,7 @@ Fault policy: [let it crash](https://github.com/klarkxy/dsh-spaces/blob/main/doc
 
 已发布版本可以通过 npm 包名安装，也支持由安装器构建的 Git 根地址安装。新安装默认固定官方 CLI **`0.2.2-rc.1`**；已有运行时通过正常升级操作更新。本仓库使用 `0.2.2-rc.1` SDK 构建；peer 保留原有下限，并显式接纳这个预发布版本，不构成 CLI 白名单。
 
-原主包名为 `@dsh-spaces/plugin`。已有安装需先正常停止服务，再按[换名步骤](https://github.com/klarkxy/dsh-spaces/blob/main/docs/plugin-standard-install.md#first-change-from-the-old-package-name)显式替换宿主和已有管理空间的包；不要同时保留新旧两个主包。
+原主包名为 `@dsh-spaces/plugin`。已有安装需先正常停止服务，再按[换名步骤](https://github.com/klarkxy/dsh-spaces/blob/main/docs/plugin-standard-install.md#first-change-from-the-old-package-name)显式替换宿主中的包；不要同时保留新旧两个主包。
 
 ## Install from npm
 
@@ -30,7 +30,7 @@ No global CLI is required if you use `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.1` in p
 
 For development, `pnpm run dev:web` builds and links the checkout into the custom `spaces-dev` profile at `.sandbox/dsh-link-home`, then starts the official Web app. Existing development data stays; `pnpm run dev:link` only prepares the link. See [local linked development](https://github.com/klarkxy/dsh-spaces/blob/main/docs/plugin-standard-install.md#local-linked-development).
 
-初始化使用当前 DSH Home。上面的安装步骤和初始化点击针对普通 Web：普通页面保持原有界面，只有用户点击初始化后才创建管理空间和启动监督程序；失败会显示原因，该次请求结束，下次打开不会自动补装或续接。再次进入时点击“进入工作台”。只需在一个已有 Web profile 安装完整入口，工作台新建的空间自动使用轻量 view-bridge。
+初始化使用当前 DSH Home。上面的安装步骤和初始化点击针对普通 Web：普通页面保持原有界面，只有用户点击初始化后才启动监督程序（它直接托管管理工作台）；失败会显示原因，该次请求结束，下次打开不会自动补装或续接。再次进入时点击“进入工作台”。只需在一个已有 Web profile 安装完整入口，工作台新建的空间自动使用轻量 view-bridge。
 
 官方 Desktop 在打开应用时后台初始化并启动管理服务，主界面保留。宿主进程按当前 Home 保存该次终态；刷新界面只是重新加入，失败或正常停止不会自动重启。再次打开应用是一份新启动，已有确认式手动服务入口也会建立新操作。子空间仍需点击后启动。缺少启动观察接口是明确的兼容失败，不改走 Web 的初始化点击，也不能据此断定服务没有启动。
 

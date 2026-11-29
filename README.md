@@ -28,7 +28,7 @@ It adds a space rail to the existing application, runs each ordinary space in it
 - `web` remains the original home profile. Spaces does not patch or migrate its sessions and storage.
 - An ordinary space exists only after creation in Spaces. Its profile is `profiles/space-<name>`, its data is under `hub/space-<name>`, and membership comes from `hub/spaces.json`.
 - Spaces does not scan, adopt or modify unrelated profiles.
-- `spaces-hub` is the dedicated manager profile, not the main space and not an ordinary deletable space.
+- The management workbench is served directly by the Supervisor; it is not a DSH profile, not the main space and not an ordinary deletable space. A `spaces-hub` profile left by an earlier version is no longer used and is not deleted.
 - Main-space settings and credentials stay in the main host; Spaces does not copy or migrate that settings document.
 
 ## Runtime behavior
@@ -116,7 +116,7 @@ MIT. See [LICENSE](LICENSE).
 - `web` 保持原始主 profile，Spaces 不改写或迁移它的会话和存储。
 - 普通空间只能在 Spaces 中创建；profile 为 `profiles/space-<name>`，数据位于 `hub/space-<name>`，成员资格以 `hub/spaces.json` 为准。
 - 不扫描、收养或修改无关 profile。
-- `spaces-hub` 是专用管理空间，不是主空间，也不是可删除的普通空间。
+- 管理工作台由 Supervisor 直接托管，不是 DSH profile，不是主空间，也不是可删除的普通空间。旧版本留下的 `spaces-hub` profile 不再使用，也不会被删除。
 - 主空间设置和凭据留在主宿主；Spaces 不复制、不迁移该设置文档。
 
 ## 运行语义
@@ -153,7 +153,7 @@ dsh web
 
 普通 Web 打开 **工作台**，点击 **初始化 Spaces**。初始化是一次明确请求，后续打开页面不会静默续接失败请求。官方 Desktop 在打开应用时后台启动管理服务，主界面保持可用。启动失败或正常停止后，宿主不会自动请求另一次启动。再次打开应用，或使用已有的确认式手动服务操作，才是一份新启动。刷新面板只是重新加入当前 Home 记录。
 
-升级时更新宿主插件，在管理界面停止 Spaces 服务，再重新打开。没有应用内自我更新或启动器交接。普通空间固定精确 DSH 运行时，管理空间跟随宿主。
+升级时更新宿主插件，在管理界面停止 Spaces 服务，再重新打开。没有应用内自我更新或启动器交接。普通空间固定精确 DSH 运行时。
 
 支持 Node.js 24.21+（24.x）和 26.x；新托管工具链默认 Node 26.10.0。新安装默认 DSH CLI 为 **`0.2.2-rc.1`**；普通空间最低运行时为 `0.2.0-rc.2`。具体包与平台限制见[安装说明](docs/plugin-standard-install.md)。
 

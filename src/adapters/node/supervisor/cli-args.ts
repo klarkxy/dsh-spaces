@@ -44,7 +44,6 @@ export function parseSupervisorArgs(argv: string[]): SupervisorCliOptions {
   if (flags["supervisor-asset-root"]) {
     options.supervisorAssetRoot = requirePath(flags["supervisor-asset-root"], "--supervisor-asset-root");
   }
-  if (flags["plugin-artifact"]) options.pluginArtifact = requirePath(flags["plugin-artifact"], "--plugin-artifact");
   if (flags["view-bridge-artifact"]) {
     options.viewBridgeArtifact = requirePath(flags["view-bridge-artifact"], "--view-bridge-artifact");
   }
@@ -66,7 +65,6 @@ export function supervisorCliArgs(options: SupervisorCliOptions): string[] {
   if (options.port !== undefined) args.push("--port", String(options.port));
   if (options.controlToolRoot) args.push("--control-tool-root", options.controlToolRoot);
   if (options.supervisorAssetRoot) args.push("--supervisor-asset-root", options.supervisorAssetRoot);
-  if (options.pluginArtifact) args.push("--plugin-artifact", options.pluginArtifact);
   if (options.viewBridgeArtifact) args.push("--view-bridge-artifact", options.viewBridgeArtifact);
   if (options.runtimeInstallWorkerFile) args.push("--runtime-install-worker", options.runtimeInstallWorkerFile);
   if (options.componentPayloadRoot) args.push("--component-payload", options.componentPayloadRoot);
@@ -83,7 +81,6 @@ function flagName(token: string): string | undefined {
     "--port": "port",
     "--control-tool-root": "control-tool-root",
     "--supervisor-asset-root": "supervisor-asset-root",
-    "--plugin-artifact": "plugin-artifact",
     "--view-bridge-artifact": "view-bridge-artifact",
     "--runtime-install-worker": "runtime-install-worker",
     "--component-payload": "component-payload",

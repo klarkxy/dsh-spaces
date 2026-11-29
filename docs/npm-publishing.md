@@ -1,6 +1,6 @@
 # npm 发布
 
-发行包是 `dsh-spaces`，版本取自 `packages/plugin/package.json`。主包携带 Supervisor、管理插件、view bridge 和运行时安装 worker；这些内部组件不分别发布。
+发行包是 `dsh-spaces`，版本取自 `packages/plugin/package.json`。主包携带 Supervisor（含工作台浏览器 bundle）、宿主插件、view bridge 和运行时安装 worker；这些内部组件不分别发布。
 
 ## 发布一次新版本
 

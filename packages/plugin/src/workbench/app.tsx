@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState, useSyncExternalStore, type ReactElement } from "react";
-import type { WorkbenchApi } from "../../../../src/shared/workbench";
+import type { WorkbenchApi, WorkbenchState } from "../../../../src/shared/workbench";
 import type { SpaceSurfaceView } from "../../../../src/shared/space-host";
 import { attachSurfaceBridge } from "./surface-bridge";
 import { WorkbenchView } from "./components";
@@ -12,13 +12,16 @@ export interface WorkbenchAppProps {
   contained?: boolean;
   nativeSurface?: boolean;
   surfaceView?: SpaceSurfaceView;
+  /** Read-only observation of accepted service state; never mutates polling. */
+  onState?: (state: WorkbenchState) => void;
+  onError?: (message: string) => void;
 }
 
 /**
  * Production workbench root. Hosts inject a real WorkbenchApi.
  * Closing a tab does not call shutdown; that is an explicit settings action.
  */
-export function WorkbenchApp({ api, env, homeUrl, contained = false, nativeSurface = false, surfaceView }: WorkbenchAppProps): ReactElement {
+export function WorkbenchApp({ api, env, homeUrl, contained = false, nativeSurface = false, surfaceView, onState, onError }: WorkbenchAppProps): ReactElement {
   const controller = useMemo(
     () => new WorkbenchController(api, contained ? { ...env, disableAutoRestore: true } : env),
     [api, env, contained],
@@ -29,6 +32,12 @@ export function WorkbenchApp({ api, env, homeUrl, contained = false, nativeSurfa
     controller.start();
     return () => controller.stop();
   }, [controller]);
+  useEffect(() => {
+    if (ui.state) onState?.(ui.state);
+  }, [onState, ui.state]);
+  useEffect(() => {
+    if (ui.boot === "error") onError?.(ui.error ?? "workbench/failed");
+  }, [onError, ui.boot, ui.error]);
   useEffect(() => {
     if (!contained || typeof window === "undefined" || window.parent === window) return;
     const view = surfaceView;

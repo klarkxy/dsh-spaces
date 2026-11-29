@@ -49,6 +49,7 @@ export const COMPONENT_PAYLOAD_REQUIRED_FILES: Record<ComponentPayloadName, read
   supervisor: [
     "lib/supervisor/package.json",
     "lib/supervisor/index.js",
+    "lib/supervisor/workbench-app.js",
   ],
   "manager-plugin": [
     "package.json",
@@ -592,11 +593,9 @@ const TAR_TIMEOUT_MS = 15_000;
 const MAX_TAR_ENTRY_BYTES = 16 * 1024 * 1024;
 const MAX_TAR_LIST_BYTES = 256 * 1024;
 const DIGEST_ID_LENGTH = 32;
-const PLUGIN_ARCHIVE_PREFIX = "dsh-spaces-plugin";
 const VIEW_BRIDGE_ARCHIVE_PREFIX = "dsh-spaces-view-bridge";
 
 export type ComponentArtifactPaths = {
-  pluginArtifact: string;
   viewBridgeArtifact: string;
 };
 
@@ -644,88 +643,27 @@ function assertBridgeMatchesPayload(payload: ValidatedComponentPayload, name: "v
 }
 
 async function inspectComponentPayloadArtifacts(payload: ValidatedComponentPayload, artifacts: ComponentArtifactPaths) {
-  const [plugin, viewBridge] = await Promise.all([
-    inspectPluginArchive(artifacts.pluginArtifact),
-    inspectArtifact(artifacts.viewBridgeArtifact, COMPONENT_PAYLOAD_PACKAGES["view-bridge"], bridgeFiles(payload, "view-bridge"), VIEW_BRIDGE_ARCHIVE_PREFIX),
-  ]);
-  return { plugin, viewBridge };
+  return {
+    viewBridge: await inspectArtifact(
+      artifacts.viewBridgeArtifact,
+      COMPONENT_PAYLOAD_PACKAGES["view-bridge"],
+      bridgeFiles(payload, "view-bridge"),
+      VIEW_BRIDGE_ARCHIVE_PREFIX,
+    ),
+  };
 }
 
 function assertPackedMatchesPayload(
-  packed: { plugin: ComponentArtifactInspection; viewBridge: ComponentArtifactInspection },
+  packed: { viewBridge: ComponentArtifactInspection },
   payload: ValidatedComponentPayload,
 ): void {
-  if (packed.plugin.packageName !== COMPONENT_PAYLOAD_PACKAGES["manager-plugin"]) {
-    fail("Packed plugin is not the official Spaces plugin.");
-  }
   if (packed.viewBridge.packageName !== COMPONENT_PAYLOAD_PACKAGES["view-bridge"]) {
     fail("Packed workbench artifacts are not official packages.");
-  }
-  if (packed.plugin.version !== payload.manifest.components["manager-plugin"].version) {
-    fail("Packed plugin version does not match the staged manager plugin.");
   }
   if (packed.viewBridge.version !== payload.manifest.components["view-bridge"].version) {
     fail("Packed view-bridge version does not match the staged view-bridge.");
   }
   assertBridgeMatchesPayload(payload, "view-bridge", packed.viewBridge);
-  for (const file of payload.files) {
-    if (packed.plugin.files[file.path] !== file.sha256) {
-      fail("Packed workbench plugin does not match the staged payload.");
-    }
-  }
-  for (const [rel, hash] of Object.entries(packed.plugin.files)) {
-    const listed = payload.files.find((file) => file.path === rel);
-    if (!listed || listed.sha256 !== hash) {
-      fail("Packed workbench plugin does not match the staged payload.");
-    }
-  }
-}
-
-async function inspectPluginArchive(artifact: string): Promise<ComponentArtifactInspection> {
-  const resolved = resolve(artifact);
-  const entries = await listTarEntries(resolved);
-  const root = archivePackageRoot(entries);
-  const manifestBytes = await readTarEntry(resolved, `${root}${COMPONENT_PAYLOAD_MANIFEST_REL}`);
-  const parsed = parseComponentPayloadManifest(JSON.parse(manifestBytes.toString("utf8")));
-  const hashes: Record<string, string> = {};
-  const seen = new Set<string>();
-  for (const name of COMPONENT_PAYLOAD_NAMES) {
-    const row = parsed.components[name];
-    const listed = new Set(row.files.map((file) => file.path));
-    for (const required of COMPONENT_PAYLOAD_REQUIRED_FILES[name]) {
-      if (!listed.has(required)) fail(`component is missing ${required}`);
-    }
-    if (!listed.has(row.entry) || row.entry !== COMPONENT_PAYLOAD_ENTRIES[name]) {
-      fail(`component does not list its entry: ${name}`);
-    }
-    for (const file of row.files) {
-      if (seen.has(file.path)) fail(`duplicate component path ${file.path}`);
-      seen.add(file.path);
-      const bytes = await readTarEntry(resolved, `${root}${file.path}`);
-      if (bytes.length !== file.size) {
-        fail(`component file size does not match archive: ${file.path}`);
-      }
-      const digest = sha256Bytes(bytes);
-      if (digest !== file.sha256) {
-        fail(`component file digest does not match archive: ${file.path}`);
-      }
-      hashes[file.path] = digest;
-    }
-    const identity = parsePackageIdentity((await readTarEntry(resolved, `${root}${IDENTITY_JSON[name]}`)).toString("utf8"));
-    if (!identity || identity.name !== row.packageName || identity.version !== row.version) {
-      fail(`component identity does not match archive: ${name}`);
-    }
-  }
-  const pkg = parsed.components["manager-plugin"];
-  const fileDigest = sha256File(resolved);
-  return {
-    packageName: pkg.packageName,
-    version: pkg.version,
-    artifact: resolved,
-    fileDigest,
-    archiveId: `${PLUGIN_ARCHIVE_PREFIX}-${fileDigest.slice(0, DIGEST_ID_LENGTH)}`,
-    files: hashes,
-  };
 }
 
 async function inspectArtifact(

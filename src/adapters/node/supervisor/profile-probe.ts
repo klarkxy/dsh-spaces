@@ -1,7 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isExactRuntimeVersion } from "../../../shared/runtime";
-import { FULL_SPACES_PACKAGES } from "../../../shared/plugin-spec";
 
 export function publicPluginVersion(spec: unknown): string | null {
   if (typeof spec !== "string") return null;
@@ -22,26 +21,5 @@ export function profileHasViewBridge(home: string, profileId: string): boolean {
     return names.some((name) => typeof name === "string" && /view-bridge/i.test(name));
   } catch {
     return false;
-  }
-}
-
-export function inspectManagerInstall(home: string, profileId: string): "missing" | "manager" | "ordinary" | "damaged" {
-  const dir = join(home, "profiles", profileId);
-  if (!existsSync(dir)) return "missing";
-  const pkgPath = join(dir, "package.json");
-  if (!existsSync(pkgPath)) return "damaged";
-  try {
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
-      dependencies?: Record<string, unknown>;
-      dsh?: { profile?: { bundles?: unknown } };
-    };
-    const bundles = Array.isArray(pkg.dsh?.profile?.bundles) ? pkg.dsh.profile.bundles : [];
-    const deps = pkg.dependencies ?? {};
-    if (FULL_SPACES_PACKAGES.some(name => bundles.includes(name) || Object.prototype.hasOwnProperty.call(deps, name))) {
-      return "manager";
-    }
-    return "ordinary";
-  } catch {
-    return "damaged";
   }
 }

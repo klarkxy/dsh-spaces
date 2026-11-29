@@ -233,13 +233,22 @@ test("post-ready state read shares the startup deadline and is not retried", { t
   assert.deepEqual(calls, ["state", "startupStatus", "state"]);
 });
 
-test("a successful pending observation stays inside the phase budget", { timeout: 2_000 }, async () => {
+test("a successful pending observation stays inside the phase budget", { timeout: 2_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const flush = async () => {
+    for (let i = 0; i < 8; i += 1) await new Promise(resolve => setImmediate(resolve));
+  };
   let stateCalls = 0;
   const started = Date.now();
-  const result = await watch(runtime(320), {
+  const pending = watch(runtime(320), {
     state: async () => { stateCalls += 1; return managerState("starting")(); },
     startupStatus: async () => ({ serviceEpoch: epoch, managerId: "hub", phase: "preparing", reasons: ["still preparing"], failure: null }),
   });
+  await flush();
+  t.mock.timers.tick(250);
+  await flush();
+  t.mock.timers.tick(70);
+  const result = await pending;
   assert.ok(Date.now() - started < 700);
   assert.ok(stateCalls >= 2);
   assert.ok(result && !result.ok);
@@ -254,7 +263,7 @@ const httpEndpoint = {
   homeId: "c".repeat(64),
 };
 
-function httpState(status: "starting" | "running") {
+function httpState(status: "starting" | "running" | "stopped") {
   return {
     protocolVersion: 2,
     serviceEpoch: epoch,
@@ -328,6 +337,66 @@ test("a failed startupStatus read reports its remote reason", async () => {
   }));
   assert.deepEqual(calls, ["state", "startupStatus"]);
   assert.deepEqual(result?.reasons, ["That item was not found."]);
+});
+
+test("host initialization stops at failed startup when the virtual workbench is not running", async () => {
+  const dir = tempDir("dsh-startup-failed-host-");
+  const profileId = "desktop";
+  const profile = join(dir, "profiles", profileId);
+  mkdirSync(profile, { recursive: true });
+  writeFileSync(join(profile, "package.json"), JSON.stringify({ name: "isolated-fixture" }));
+  const bin = writeCli(tempDir("dsh-startup-failed-cli-"));
+  const origin = "http://127.0.0.1:18466";
+  const handle = new HomeLease(dir, { allowRealHome: false }).acquire("web", `${origin}/`);
+  handles.push(handle);
+  writeFileSync(join(dir, HOME_CONTROL_DIR_NAME, HOME_CONTROL_MANAGER_FILE), JSON.stringify({
+    version: 1,
+    profileId: "spaces-hub",
+    createdAt: new Date().toISOString(),
+  }));
+  const endpoint = endpointRecord(dir, origin, handle.owner.nonce);
+  writeEndpointFile(endpointPath(dir), endpoint);
+  const calls: string[] = [];
+  let launches = 0;
+  const host = new WorkbenchHostRuntime({
+    home: dir,
+    allowRealHome: false,
+    argv: [process.execPath, bin, "--profile", profileId],
+    env: { DSH_HOME: dir },
+    baseUrl: `${pathToFileURL(profile).href}/`,
+    supervisorTimeoutMs: 500,
+    fetch: async (input) => {
+      const method = String(input).split("/").at(-1) ?? "";
+      calls.push(method);
+      if (method === "state") {
+        const state = httpState("stopped");
+        state.serviceEpoch = endpoint.serviceEpoch;
+        return Response.json({ ok: true, value: state });
+      }
+      if (method === "startupStatus") {
+        return Response.json({
+          ok: true,
+          value: {
+            serviceEpoch: endpoint.serviceEpoch,
+            managerId: "spaces-hub",
+            phase: "failed",
+            reasons: [],
+            failure: { stage: "cli", primaryReason: "SPACES_CLI_UNAVAILABLE", instanceRetained: false },
+          },
+        });
+      }
+      throw new Error(`unexpected request ${method}`);
+    },
+    bootstrap: async () => {
+      launches += 1;
+      throw new Error("UNEXPECTED_COLD_START");
+    },
+  });
+  const result = await host.initialize();
+  assert.equal(result.ok, false);
+  assert.ok(result.reasons.includes("SPACES_CLI_UNAVAILABLE"), JSON.stringify(result));
+  assert.equal(launches, 0);
+  assert.deepEqual(calls, ["state", "state", "startupStatus"]);
 });
 
 test("an already running http manager does not call startupStatus", async () => {
@@ -587,7 +656,7 @@ async function cachedEpochMismatch(method: "bootstrap" | "managerApi"): Promise<
   cached.api = createWorkbenchHttpClient({ endpoint, fetch: fetchState });
   let outcome: unknown;
   try {
-    outcome = method === "bootstrap" ? await host.bootstrap() : await host.managerApi();
+    outcome = await host.bootstrap();
   } catch (error) {
     outcome = { rejected: true, message: error instanceof Error ? error.message : String(error) };
   }
@@ -605,11 +674,4 @@ test("bootstrap stops after one cached ping when the service epoch changed", asy
     origin: "http://127.0.0.1:18465",
     reasons: [STARTUP_EPOCH_MISMATCH],
   });
-});
-
-test("managerApi stops after one cached ping when the service epoch changed", async () => {
-  const { reads, launches, outcome } = await cachedEpochMismatch("managerApi");
-  assert.equal(reads, 1, JSON.stringify(outcome));
-  assert.equal(launches, 0);
-  assert.deepEqual(outcome, { rejected: true, message: STARTUP_EPOCH_MISMATCH });
 });

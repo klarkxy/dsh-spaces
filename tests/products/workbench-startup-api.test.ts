@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Context } from "@deepseek-ai/cordis";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import type { SupervisorEndpoint } from "../../src/adapters/node/home/supervisor-endpoint.ts";
 import { WORKBENCH_API, WORKBENCH_API_METHODS } from "../../src/shared/workbench.ts";
-import { createWorkbenchRemote } from "../../packages/plugin/src/client/workbench-remote.ts";
+import { createHttpWorkbenchApi, WorkbenchRemoteError } from "../../packages/plugin/src/workbench/http-api.ts";
 import { WORKBENCH_API_CODECS } from "../../packages/plugin/src/host/workbench-api.ts";
 import { createWorkbenchHttpClient, WORKBENCH_HTTP_METHODS } from "../../packages/plugin/src/host/workbench-http.ts";
-import { WorkbenchManagerHost } from "../../packages/plugin/src/host/workbench-manager.ts";
-import type { WorkbenchHostRuntime } from "../../packages/plugin/src/host/runtime.ts";
 import { workbenchStartupStatusSchema } from "../../packages/plugin/src/host/workbench-schemas.ts";
 import { TYPERT } from "../../packages/plugin/src/typert.host.ts";
 import type { WorkbenchStartupStatus } from "../../packages/plugin/src/types.ts";
@@ -58,9 +55,8 @@ test("startupStatus is a readonly canonical method", () => {
     "dsh-spaces/types#WorkbenchStartupStatus",
   );
   const names = TYPERT.invocations.map((row) => `${row.namespace}/${row.method}`);
-  assert.equal(names[names.indexOf("workbench/state") + 1], "workbench/startupStatus");
-  const row = TYPERT.invocations.find((item) => item.method === "startupStatus");
-  assert.equal(row?.parameters.length, 0);
+  assert.equal(names.some((name) => name.startsWith("workbench/")), false);
+  assert.equal(names.includes("workbenchGuide/bootstrap"), true);
 });
 
 test("startup status codec accepts published bounds and rejects extras", () => {
@@ -120,34 +116,49 @@ test("host client rejects a startup status that carries a raw field", async () =
   );
 });
 
-test("browser remote calls startupStatus with an empty payload", async () => {
-  const calls: Array<{ channel: string; endpoint: string; args: unknown }> = [];
-  const remote = createWorkbenchRemote({
-    rpc: {
-      call: async (channel: string, endpointName: string, payload: { args: unknown }) => {
-        calls.push({ channel, endpoint: endpointName, args: payload.args });
-        return { ok: true as const, value: failed };
-      },
-    },
-  } as never);
+test("standalone HTTP API calls startupStatus with an empty payload", async () => {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const remote = createHttpWorkbenchApi(async (url, init) => {
+    calls.push({ url: String(url), init: init ?? {} });
+    return Response.json({ ok: true, value: failed });
+  });
   assert.deepEqual(await remote.startupStatus(), failed);
-  assert.deepEqual(calls, [{ channel: "/api", endpoint: "workbench/startupStatus", args: {} }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.url, "/api/workbench/startupStatus");
+  assert.equal(calls[0]?.init.method, "POST");
+  assert.equal(calls[0]?.init.credentials, "same-origin");
+  assert.equal(calls[0]?.init.body, "{}");
 });
 
-test("manager startupStatus returns the connected observation", async () => {
-  const calls: string[] = [];
-  const runtime = {
-    async managerApi() {
-      calls.push("managerApi");
-      return {
-        async startupStatus() {
-          calls.push("startupStatus");
-          return failed;
-        },
-      };
-    },
-  } as unknown as WorkbenchHostRuntime;
-  const host = new WorkbenchManagerHost(new Context(), runtime);
-  assert.deepEqual(await host.startupStatus(), failed);
-  assert.deepEqual(calls, ["managerApi", "startupStatus"]);
+test("standalone HTTP API maps success, backend failure, transport failure, and invalid responses", async () => {
+  const ok = createHttpWorkbenchApi(async () => Response.json({ ok: true, value: failed }));
+  assert.deepEqual(await ok.startupStatus(), failed);
+
+  const backend = createHttpWorkbenchApi(async () => Response.json({
+    ok: false,
+    error: { code: "workbench/forbidden", message: "secret details" },
+  }));
+  await assert.rejects(() => backend.startupStatus(), (error: unknown) => {
+    assert.ok(error instanceof WorkbenchRemoteError);
+    assert.equal(error.failureKind, "backend-error");
+    assert.equal(error.code, "workbench/forbidden");
+    assert.equal(error.message, "secret details");
+    return true;
+  });
+
+  const transport = createHttpWorkbenchApi(async () => { throw new Error("socket secret"); });
+  await assert.rejects(() => transport.startupStatus(), (error: unknown) => {
+    assert.ok(error instanceof WorkbenchRemoteError);
+    assert.equal(error.failureKind, "rpc-transport");
+    assert.equal(error.code, null);
+    assert.equal(error.message, "The workbench request failed.");
+    return true;
+  });
+
+  const invalid = createHttpWorkbenchApi(async () => Response.json({ ok: true }));
+  await assert.rejects(() => invalid.startupStatus(), (error: unknown) => {
+    assert.ok(error instanceof WorkbenchRemoteError);
+    assert.equal(error.failureKind, "invalid-response");
+    return true;
+  });
 });

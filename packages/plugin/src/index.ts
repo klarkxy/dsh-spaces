@@ -1,5 +1,4 @@
 export { default, SpacesPlugin } from "./host/plugin";
-export { SpacesRemote, type SpacesRemoteConfig } from "./host/spaces-service";
 export {
   computeHostActivity,
   computeHostAttention,
@@ -10,7 +9,6 @@ export {
   type HostActivitySources,
 } from "./host/host-activity";
 export { WorkbenchGuideHost } from "./host/workbench-guide";
-export { WorkbenchManagerHost } from "./host/workbench-manager";
 export { WorkbenchHostRuntime } from "./host/runtime";
 export { MainSpaceCreatorService } from "./host/main-space-creator";
 export { MainSpaceControlService, type SpacesMainChannel } from "./host/main-space-control";

@@ -11,7 +11,7 @@ import {
 } from "../../packages/plugin/src/host/workbench-http.ts";
 import { WORKBENCH_PUBLIC_ERROR } from "../../packages/plugin/src/host/remote-errors.ts";
 import { workbenchStateSchema } from "../../packages/plugin/src/host/workbench-schemas.ts";
-import { createWorkbenchRemote } from "../../packages/plugin/src/client/workbench-remote.ts";
+import { createHttpWorkbenchApi } from "../../packages/plugin/src/workbench/http-api.ts";
 import { MAX_WORKBENCH_SHARE_BASE64 } from "../../src/shared/workbench-product.ts";
 import type { SupervisorEndpoint } from "../../src/adapters/node/home/supervisor-endpoint.ts";
 import type { WorkbenchMutationContext } from "../../src/shared/workbench.ts";
@@ -323,39 +323,37 @@ test("ordinary methods still use the 2MiB bound", async () => {
   assert.equal(fetched, 0);
 });
 
-test("browser remote forwards context and product and does not invent observations", async () => {
+test("standalone HTTP API forwards context and product and does not invent observations", async () => {
   const calls: Array<{ endpoint: string; args: Record<string, unknown> }> = [];
-  const remote = createWorkbenchRemote({
-    rpc: {
-      call: async (_channel: string, endpoint: string, payload: { args: Record<string, unknown> }) => {
-        calls.push({ endpoint, args: payload.args });
-        if (endpoint === "workbench/product") {
-          return {
-            ok: true as const,
-            value: {
-              method: "library",
-              items: [],
-              observation: context,
-            },
-          };
-        }
-        return { ok: true as const, value: jobValue() };
-      },
-    },
-  } as never);
+  const remote = createHttpWorkbenchApi(async (url, init) => {
+    const endpoint = String(url).replace("/api/workbench/", "");
+    const args = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    calls.push({ endpoint, args });
+    if (endpoint === "product") {
+      return Response.json({
+        ok: true,
+        value: {
+          method: "library",
+          items: [],
+          observation: context,
+        },
+      });
+    }
+    return Response.json({ ok: true, value: jobValue() });
+  });
   await remote.submit({ kind: "space.start", spaceId: "notes" }, "req1", context);
   await remote.preview({ kind: "space.stop", spaceId: "notes" }, context);
   await remote.product({ method: "library" });
   assert.deepEqual(calls[0], {
-    endpoint: "workbench/submit",
+    endpoint: "submit",
     args: { command: { kind: "space.start", spaceId: "notes" }, requestId: "req1", context },
   });
   assert.deepEqual(calls[1], {
-    endpoint: "workbench/preview",
+    endpoint: "preview",
     args: { request: { kind: "space.stop", spaceId: "notes" }, context },
   });
   assert.deepEqual(calls[2], {
-    endpoint: "workbench/product",
+    endpoint: "product",
     args: { request: { method: "library" } },
   });
 });

@@ -72,6 +72,7 @@ function writeCheckoutPayload(root: string): string {
     ["lib/supervisor/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.supervisor)],
     ["lib/supervisor/index.js", "export {};\n"],
     ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],
+    ["lib/supervisor/workbench-app.js", "export {};\n"],
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"])],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/lib/index.js", "export {};\n"],
@@ -129,7 +130,7 @@ function toolchainHost(home: string, options: Partial<WorkbenchSupervisorOptions
 test("detectDevCheckout finds a source checkout and rejects installed or foreign layouts", () => {
   const checkout = writeCheckout(tempDir("dsh-dev-co-"));
   assert.equal(detectDevCheckout(join(checkout, "packages", "plugin", "lib")), checkout);
-  assert.equal(detectDevCheckout(devComponentDir(checkout, "plugin") + "/lib"), checkout);
+  assert.equal(detectDevCheckout(join(checkout, "packages", "plugin", "lib")), checkout);
   assert.equal(detectDevCheckout(join(checkout, "missing")), undefined);
 
   const installed = join(tempDir("dsh-dev-nm-"), "node_modules", "dsh-spaces", "lib");
@@ -199,10 +200,6 @@ test("bind and preflight accept a dev checkout without artifacts and reject mixe
     () => bindSupervisorComponentPayload({ ...base, devCheckoutRoot: checkout }),
     invalidInput,
   );
-  assert.throws(
-    () => bindSupervisorComponentPayload({ ...base, componentPayloadRoot: payloadRootLib, devCheckoutRoot: checkout, pluginArtifact: "x" }),
-    invalidInput,
-  );
   await assert.rejects(
     preflightSupervisorComponentPayload({ ...base, componentPayloadRoot: payloadRootLib, devCheckoutRoot: checkout, viewBridgeArtifact: "x" }),
     invalidInput,
@@ -228,28 +225,6 @@ test("dev ensureViewBridge links the checkout view-bridge once per profile", asy
   assert.deepEqual(names, ["@dsh-spaces/view-bridge"]);
   await toolchain.ensureViewBridge("child");
   assert.deepEqual(specs, [devComponentDir(checkout, "view-bridge")], "a linked bridge is not reinstalled");
-});
-
-test("dev alignManagerPlugin links plugin and view-bridge for an unlinked manager", async () => {
-  const home = tempDir("dsh-dev-align-home-");
-  const checkout = writeCheckout(tempDir("dsh-dev-align-co-"));
-  writeProfile(home, "spaces-hub", {});
-  const specs: string[] = [];
-  const names: string[] = [];
-  const toolchain = new SupervisorToolchain(toolchainHost(home, {
-    devCheckoutRoot: checkout,
-    pluginLink: async (addedHome, profile, dir, expectedName) => {
-      specs.push(dir);
-      names.push(expectedName);
-      linkComponent(addedHome, profile, dir);
-    },
-  }));
-  await toolchain.alignManagerPlugin("spaces-hub");
-  assert.deepEqual(specs, [devComponentDir(checkout, "plugin"), devComponentDir(checkout, "view-bridge")]);
-  assert.deepEqual(names, ["dsh-spaces", "@dsh-spaces/view-bridge"]);
-  specs.length = 0;
-  await toolchain.alignManagerPlugin("spaces-hub");
-  assert.deepEqual(specs, [], "aligned components are not reinstalled");
 });
 
 test("devComponentProblem names each unusable source state", () => {

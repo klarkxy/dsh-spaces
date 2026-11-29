@@ -7,7 +7,6 @@ import { ensureNode, npmCliJs, setToolchainRoot } from "../../../../src/adapters
 export const PACK_TIMEOUT_MS = 240_000;
 
 export interface PackedArtifacts {
-  pluginArtifact: string;
   viewBridgeArtifact: string;
 }
 
@@ -21,7 +20,6 @@ export interface PackOneRequest {
 }
 
 export interface PackArtifactsOptions {
-  pluginPackageRoot: string;
   viewBridgeRoot: string;
   artifactDir: string;
   home: string;
@@ -33,30 +31,28 @@ export interface PackArtifactsOptions {
 }
 
 /**
- * Pack the installed plugin and view-bridge as local
- * tarballs into a directory outside Home and outside the package itself.
+ * Pack the view-bridge as a local tarball into a directory outside Home
+ * and outside the package itself.
  * Does not write tgz back into the plugin tree (avoids self-nesting).
  */
 export async function packLocalArtifacts(options: PackArtifactsOptions): Promise<PackedArtifacts | { reasons: string[] }> {
   const home = realDirectory(options.home);
-  const pluginRoot = realDirectory(options.pluginPackageRoot);
   const viewRoot = realDirectory(options.viewBridgeRoot);
-  if (!home || !pluginRoot || !viewRoot) {
+  if (!home || !viewRoot) {
     return { reasons: ["Plugin or view-bridge package directory is missing."] };
   }
-  if (!packageNameIs(pluginRoot, "dsh-spaces") || !packageNameIs(viewRoot, "@dsh-spaces/view-bridge")) {
-    return { reasons: ["Artifact sources are not the installed Spaces plugin and view-bridge packages."] };
+  if (!packageNameIs(viewRoot, "@dsh-spaces/view-bridge")) {
+    return { reasons: ["Artifact source is not the installed view-bridge package."] };
   }
-  if (containsTarball(join(pluginRoot, "lib")) || containsTarball(viewRoot)) {
+  if (containsTarball(viewRoot)) {
     return { reasons: ["Refusing to pack a package that already contains a tarball."] };
   }
   const artifactDir = resolve(options.artifactDir);
   if (
     inside(home, artifactDir) ||
-    inside(pluginRoot, artifactDir) ||
     inside(viewRoot, artifactDir)
   ) {
-    return { reasons: ["Artifact directory must be outside Home and outside the plugin packages."] };
+    return { reasons: ["Artifact directory must be outside Home and outside the view-bridge package."] };
   }
   try {
     mkdirSync(artifactDir, { recursive: true });
@@ -85,14 +81,6 @@ export async function packLocalArtifacts(options: PackArtifactsOptions): Promise
   npm = npm ?? "npm-cli.js";
   const timeoutMs = options.timeoutMs ?? PACK_TIMEOUT_MS;
   try {
-    const pluginArtifact = await pack({
-      packageRoot: pluginRoot,
-      destination: dest,
-      npmCli: npm,
-      execPath: options.execPath,
-      timeoutMs,
-      env: options.env,
-    });
     const viewBridgeArtifact = await pack({
       packageRoot: viewRoot,
       destination: dest,
@@ -101,16 +89,13 @@ export async function packLocalArtifacts(options: PackArtifactsOptions): Promise
       timeoutMs,
       env: options.env,
     });
-    if (!isRealFile(pluginArtifact) || !isRealFile(viewBridgeArtifact)) {
+    if (!isRealFile(viewBridgeArtifact)) {
       return { reasons: ["npm pack did not produce tarballs."] };
     }
-    if (
-      inside(pluginRoot, pluginArtifact) ||
-      inside(viewRoot, viewBridgeArtifact)
-    ) {
+    if (inside(viewRoot, viewBridgeArtifact)) {
       return { reasons: ["Pack wrote a tarball back into the plugin directory."] };
     }
-    return { pluginArtifact, viewBridgeArtifact };
+    return { viewBridgeArtifact };
   } catch (error) {
     return { reasons: [error instanceof Error ? error.message : "npm pack failed."] };
   }

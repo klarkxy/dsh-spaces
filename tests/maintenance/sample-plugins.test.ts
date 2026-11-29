@@ -234,7 +234,6 @@ function harness(packed: Record<string, { tarball: Buffer; version: string }>) {
     },
     currentRuntime: () => runtime,
     hostRuntime: () => ({ bin: "bin.js", version: runtime.version }),
-    reinitializeManager: async () => undefined,
     setMaintenance: () => undefined,
     isCompatibleRuntime: (version: string) => version === runtime.version,
     observation: () => ({

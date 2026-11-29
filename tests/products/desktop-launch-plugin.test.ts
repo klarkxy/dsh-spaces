@@ -459,10 +459,7 @@ test("manager, Web, and managed child profiles do not schedule a Desktop launch"
     assert.equal(managerRuntime.begins, 0);
     assert.equal(webRuntime.begins, 0);
     assert.equal(childRuntime.begins, 0);
-    assert.equal(managerBootstraps, 1);
-    assert.equal(manager.manager !== null, true);
-    assert.equal(web.manager, null);
-    assert.equal(child.manager, null);
+    assert.equal(managerBootstraps, 0, "a legacy manager profile never bootstraps or registers manager remotes");
     assert.equal(existsSync(join(webHome, "profiles", "web")), false);
     await assert.rejects(() => web.guide.beginDesktopLaunch!(), (error: unknown) => error instanceof RemoteError);
     await assert.rejects(() => child.guide.desktopLaunchState!(), (error: unknown) => error instanceof RemoteError);

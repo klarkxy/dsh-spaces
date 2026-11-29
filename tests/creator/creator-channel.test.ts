@@ -155,6 +155,7 @@ function makePorts(home: string, options: {
     home, registry, lifecycle, runs,
     processes: () => undefined,
     managerId: () => "hub",
+    workbenchSurfaceReady: () => true,
   });
   const pluginAdd = options.pluginAdd ?? (async (addedHome: string, profile: string, spec: string) => {
     installCalls.push(`${profile} <- ${spec}`);

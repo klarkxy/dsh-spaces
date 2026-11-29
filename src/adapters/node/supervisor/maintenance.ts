@@ -57,7 +57,6 @@ export interface SupervisorMaintenanceGateHost {
     options?: MaintenanceLivePluginOptions,
   ) => Promise<MaintenanceLivePluginResult>;
   currentRuntime: () => RuntimeLayout;
-  reinitializeManager: () => Promise<void>;
   productObservation: () => { serviceEpoch: string; expectedRevision: string };
 }
 
@@ -128,7 +127,6 @@ export class SupervisorMaintenanceGate {
         const cli = this.host.cli();
         return cli ? { bin: cli.bin, version: cli.version } : null;
       },
-      reinitializeManager: () => this.host.reinitializeManager(),
       setMaintenance: (active) => {
         if (active && !this.host.lifecycle.maintenanceFlag) {
           this.host.lifecycle.maintenanceInventory = {

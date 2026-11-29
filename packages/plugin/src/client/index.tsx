@@ -5,25 +5,20 @@ import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import { MotionRoot } from "../../../../src/shared/ui/motion";
-import { WorkbenchApp } from "../workbench";
-import { WORKBENCH_CSS } from "../workbench/styles";
 import { mountStaticClientStyle } from "./client-style";
 import { readViewHint } from "../../../view-bridge/src/env";
-import { CONTAINED_MANAGEMENT_PARAM } from "../../../../src/shared/space-host";
 import { HostShellController } from "./host-shell-state";
 import { desktopBrowserBridge, NativeHostController, type DesktopBrowserBridge } from "./ui/native-controller";
 import { NativeHostShell } from "./ui/native-shell";
 import { NATIVE_HOST_CSS } from "./ui/native-styles";
 import { PortableHostShell, HostShellPanel, HOST_SHELL_CSS } from "./host-shell";
-import { homeViewUrl, isHomeView } from "./home-view";
+import { isHomeView } from "./home-view";
 import { guideText, inferSpacesLocale, type SpacesLocale } from "./i18n";
 import { publicGuideDetail } from "./guide-detail";
 import { SpacesPanelIcon } from "./icon";
-import { registerSpacesBranding } from "./branding";
 import type { WorkbenchGuideApi } from "../types";
 import {
   createWorkbenchGuideRemote,
-  createWorkbenchRemote,
   readHostHint,
 } from "./workbench-remote";
 /** Panel identity shared by the sidebar entry and the main panel key. */
@@ -43,31 +38,9 @@ export function apply(ctx: Context): void {
   const hint = readHostHint();
   // Presentation markers do not grant rights. Manager identity still comes from the Host.
   const embedded = typeof window !== "undefined" && window.parent !== window;
-  if (hint?.role === "manager" && !hint.unavailable) registerSpacesBranding(ctx);
   if (typeof window !== "undefined" && isHomeView(window.location.href)) return;
-  if (hint?.role !== "manager" && embedded && readViewHint()) return;
-  if (hint?.role === "manager" && !hint.unavailable) {
-    // The embedded home uses this profile's unmodified DSH root. Do not
-    // recursively mount Spaces inside it or change the profile on disk.
-    if (typeof window !== "undefined" && window.location && isHomeView(window.location.href)) return;
-    // Native plugin styles have an explicit owner and lifetime. Do not depend
-    // on resource tags rendered inside the replaceable root slot.
-    if (typeof document !== "undefined") {
-      for (const [name, css] of [["workbench.css", WORKBENCH_CSS]] as const) {
-        ctx.effect(() => mountStaticClientStyle(document, "dsh-spaces", name, css));
-      }
-    }
-    const api = createWorkbenchRemote(connection);
-    const homeUrl = typeof window !== "undefined" && window.location ? homeViewUrl(window.location.href) : undefined;
-    ctx.slots.inject("root", () =>
-      ctx.slots.register({ name: "root", priority: -1 }, () => createElement(WorkbenchApp, { api, homeUrl, surfaceView: readViewHint() ?? undefined,
-        contained: embedded && new URL(window.location.href).searchParams.get(CONTAINED_MANAGEMENT_PARAM) === "1" && !!readViewHint(),
-        nativeSurface: embedded && new URL(window.location.href).searchParams.get("dsh-spaces-native") === "1" && !!readViewHint(),
-      })),
-    );
-    return;
-  }
-
+  if (hint?.role === "manager") return;
+  if (embedded && readViewHint()) return;
   const guide = createWorkbenchGuideRemote(connection);
   const nativeBridge = desktopBrowserBridge();
   if (nativeBridge) {

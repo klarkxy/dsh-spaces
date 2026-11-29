@@ -8,7 +8,7 @@
 
 普通 Web 的初始化是一次明确的用户操作。失败就结束该次请求并说明原因（缺哪一步、已知错误或明确未知）。下次打开页面时不会自动补装、重建或续接。用户再次点击初始化，是一份新请求。官方 Desktop 由宿主进程按当前 Home 保存该次终态；刷新界面只是重新加入。失败或正常停止不会自动重启。再次打开应用，或使用已有的确认式手动服务操作，才是一份新启动。子空间仍要等用户点击。缺少启动观察接口是明确的兼容失败，不改走自动恢复，也不能据此断定服务没有启动。健康的旧服务可以直接连接。
 
-新安装默认固定官方 **`0.2.2-rc.1`**。每个空间固定一个精确 DSH 版本：已有空间首次启动时固定为其实际运行的版本，新空间默认宿主版本；切换在空间详情中发起（禁止降级，不自动建快照，不兼容的第三方插件会阻止切换；官方插件内置于所选运行时并随之变化，Spaces 不会把它们安装进 profile）。管理空间（spaces-hub）跟随宿主 CLI，低于 `0.2.0-rc.2` 的空间拒绝启动；不再使用的运行时可在设置中删除。若没有全局 dsh，可使用 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.1 plugin --profile web add <完整包路径>` 安装，再用 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.1 web` 启动。
+新安装默认固定官方 **`0.2.2-rc.1`**。每个空间固定一个精确 DSH 版本：已有空间首次启动时固定为其实际运行的版本，新空间默认宿主版本；切换在空间详情中发起（禁止降级，不自动建快照，不兼容的第三方插件会阻止切换；官方插件内置于所选运行时并随之变化，Spaces 不会把它们安装进 profile）。低于 `0.2.0-rc.2` 的空间拒绝启动；不再使用的运行时可在设置中删除。若没有全局 dsh，可使用 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.1 plugin --profile web add <完整包路径>` 安装，再用 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.1 web` 启动。
 
 现行验收命令是 `pnpm run validate:plugin-install`；设置 `DSH_TEST_PLUGIN_SPEC=dsh-spaces@<精确版本>` 时验证 npm 安装，使用 `github:klarkxy/dsh-spaces#<完整提交号>` 时验证 Git 根安装，否则验证预构建 tarball。0.2 迁移的历史验收见 [迁移记录](../tasks/archive/blueprint-migration-0.2.md)。此前安装、初始化、空间视图、重开及卸载结果见 [合并验收记录](../tasks/archive/merge-execution.md)，历史 rc.1 / rc.2 浏览器记录见 [tasks/archive/plugin-standard-install.md](../tasks/archive/plugin-standard-install.md)，均不替代当前版本验证。
 
@@ -42,7 +42,7 @@ dsh web
 
 需要固定版本时使用 `github:klarkxy/dsh-spaces#<完整提交号>`。安装器拉取该提交、安装构建依赖并执行 `prepare`，最终安装包只携带运行所需内容。源码不提交编译文件，也不要求用户另行下载 tarball。不需要全局安装 `dsh` 时，可将上述 `dsh` 替换为 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.1`（需已有 pnpm）。
 
-In ordinary **web**, open the **工作台 / Workbench** sidebar entry and click **初始化 Spaces / Initialize Spaces**. That is an explicit initialization request with no path arguments. The independent supervisor creates the manager profile and returns an authenticated entry. This is **not** a misinstall. If initialization fails, that request ends and the page reports the failure; the next visit does not silently finish it.
+In ordinary **web**, open the **工作台 / Workbench** sidebar entry and click **初始化 Spaces / Initialize Spaces**. That is an explicit initialization request with no path arguments. The independent supervisor starts and returns an authenticated entry to the workbench it serves. This is **not** a misinstall. If initialization fails, that request ends and the page reports the failure; the next visit does not silently finish it.
 
 若只想试用，可先在同一终端设置 `$env:DSH_HOME = Join-Path $env:TEMP "dsh-spaces-try"`，再执行安装和启动。
 
@@ -88,7 +88,7 @@ dsh --profile spaces-dev
 
 依赖应记录为 `link:`，并指向本仓库根目录。不要链接到仓库父目录。开发流程不写真实 `~/.dsh` 或 `profiles/web`。
 
-当宿主插件解析到本源码检出（私有根包 `dsh-spaces` 下的 `packages/plugin/lib`）时，开发检出模式自动生效，无需环境变量：Supervisor 不再暂存组件副本、不写选中指针、不打包 tarball，直接以检出内验证过的组件组启动，并向 Supervisor 传入 `--dev-checkout <root>`。此后管理器 profile 在下次 Supervisor 启动时、各子空间在下次空间启动时，分别获得 `packages/plugin`、`packages/view-bridge` 的 `link:` 安装（浏览器组件被封存，不参与）。链接生效后：客户端改动经 `pnpm run build`（或持续运行的 `pnpm run dev:watch`）由官方 dsh-client-hmr 实时呈现；空间侧服务端桥接代码需重启该空间。Supervisor 代码变更后，普通 Web 遵循显式初始化或进入工作台；官方 Desktop 需重新打开应用，或使用既有的确认式手动启动。首次从既有 tarball 安装切换到链接模式时同样如此，并需每个子空间各一次重启。已知限制：`link:` 包从检出的 `node_modules` 解析 `@deepseek-ai/*` 对等依赖，因此固定到与检出开发依赖不同 DSH 版本的子空间在开发模式下可能无法正确加载。软链接不等于热替换，运行中的服务不会自动重启。普通 Web 首次进入仍需点击 **初始化 Spaces**。官方 Desktop 开发宿主在打开应用时后台启动管理服务；同一进程里服务已停止则保持停止，重新进入面板不会再请求启动。再次打开应用，或使用已有的确认式手动服务操作，才是新的启动。
+当宿主插件解析到本源码检出（私有根包 `dsh-spaces` 下的 `packages/plugin/lib`）时，开发检出模式自动生效，无需环境变量：Supervisor 不再暂存组件副本、不写选中指针、不打包 tarball，直接以检出内验证过的组件组启动，并向 Supervisor 传入 `--dev-checkout <root>`。此后各子空间在下次空间启动时获得 `packages/view-bridge` 的 `link:` 安装，工作台则由 Supervisor 直接从已验证组件组提供。链接生效后：客户端改动经 `pnpm run build`（或持续运行的 `pnpm run dev:watch`）由官方 dsh-client-hmr 实时呈现；空间侧服务端桥接代码需重启该空间。Supervisor 代码变更后，普通 Web 遵循显式初始化或进入工作台；官方 Desktop 需重新打开应用，或使用既有的确认式手动启动。首次从既有 tarball 安装切换到链接模式时同样如此，并需每个子空间各一次重启。已知限制：`link:` 包从检出的 `node_modules` 解析 `@deepseek-ai/*` 对等依赖，因此固定到与检出开发依赖不同 DSH 版本的子空间在开发模式下可能无法正确加载。软链接不等于热替换，运行中的服务不会自动重启。普通 Web 首次进入仍需点击 **初始化 Spaces**。官方 Desktop 开发宿主在打开应用时后台启动管理服务；同一进程里服务已停止则保持停止，重新进入面板不会再请求启动。再次打开应用，或使用已有的确认式手动服务操作，才是新的启动。
 
 Git 安装后的路径位于 `node_modules` 中，不会被误判为开发检出；Supervisor 使用随包携带的组件组。根目录保持 `private`，不发布到 npm；`pnpm run pack:plugin` 继续提供独立 tarball。
 
@@ -109,19 +109,15 @@ Git 安装后的路径位于 `node_modules` 中，不会被误判为开发检出
 
 1. 在旧版工作台正常停止 Spaces 服务，确认已停止后关闭宿主。停机失败时停止后续操作。
 2. 在同一 DSH Home 下，用官方插件命令从实际宿主 profile 移除旧包。下面以 `web` 为例；Desktop 使用其实际 profile。
-3. 若该 Home 已创建管理空间，在其实际 profile（默认 `spaces-hub`）中移除旧包并安装新包。未创建过管理空间时跳过此步。
-4. 给宿主 profile 安装新包，再正常打开宿主。空间数据目录、空间注册信息和用户会话留在原处。
+3. 给宿主 profile 安装新包，再正常打开宿主。空间数据目录、空间注册信息和用户会话留在原处。旧版创建的 `spaces-hub` 管理 profile 已不再使用（2026-11-28 起工作台由 Supervisor 直接托管），无需处理，Spaces 也不会删除它。
 
 ```powershell
 # 已停止服务和关闭宿主；可用带完整提交号的 Git 根地址固定来源。
 dsh plugin --profile web remove @dsh-spaces/plugin
-# 仅当已有 spaces-hub 管理空间时执行这两行。
-dsh plugin --profile spaces-hub remove @dsh-spaces/plugin
-dsh plugin --profile spaces-hub add github:klarkxy/dsh-spaces --allow-build=dsh-spaces
 dsh plugin --profile web add github:klarkxy/dsh-spaces --allow-build=dsh-spaces
 ```
 
-管理空间仍声明旧包时，新版本会明确拒绝组件对齐与启动，保留现场。普通空间误装的旧包仍可通过既有“清理管理插件”确认操作移除。每项操作失败即停止，不重试、不自动回滚。
+普通空间误装的旧包仍可通过既有“清理管理插件”确认操作移除。每项操作失败即停止，不重试、不自动回滚。
 
 若自己在配置中写过模块名，还需将 `@dsh-spaces/plugin` 和 `@dsh-spaces/plugin/space-control` 分别改为 `dsh-spaces` 和 `dsh-spaces/space-control`，保留原有行 ID 与配置值。官方 bundle 自带的模块名由新包提供。
 

@@ -95,7 +95,7 @@ test("a dead owner with unfinished maintenance retains its lease, endpoint and e
   const ownerBytes = readFileSync(ownerFile), endpointBytes = readFileSync(endpointFile);
   for (const relative of [
     ".dsh-spaces-mutation.json", ".dsh-spaces-control/plugin-mutation.json",
-    ".dsh-spaces-control/workbench-upgrade.json", ".dsh-spaces-control/manager-bootstrap.json",
+    ".dsh-spaces-control/workbench-upgrade.json",
     ".dsh-spaces-lock/owner.json",
   ]) {
     const marker = join(home, relative);

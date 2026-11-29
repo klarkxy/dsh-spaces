@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "esbuild";
 import { chromium } from "playwright";
@@ -308,13 +308,13 @@ test("DOM: host rail preserves sidebar resize geometry and dragging", { timeout:
 test("DOM: stale rail and adjacent clicks enter once while preserving native DOM/drafts and authentication", { timeout: 90000 }, async t => {
   const bundle = await build({ entryPoints:[resolve("tests/fixtures/portable-host/client.tsx")], bundle:true, write:false, format:"iife",platform:"browser",jsx:"automatic" });
   const js=bundle.outputFiles[0].text;
-  let supervisorOrigin="", managerOrigin="", childOrigin="";
+  let supervisorOrigin="", childOrigin="";
   const calls: string[]=[], viewTargets: string[]=[];
   const space=(id:string,name:string,isHost=false) => ({ id,displayName:name,isHost,hasWebApp:true,icon:"",status:"running",generation:1,managed:true });
   const state={ protocolVersion:2,serviceEpoch:EPOCH,revision:REVISION,role:"manager",managerId:"spaces-hub",availability:"ready",writable:true,maintenance:false,reasons:[],spaces:[space("spaces-hub","Manager",true),space("alpha","Alpha")],jobs:[],cliVersion:"0.1.7-alpha.1" };
   state.spaces[1].status = "stopped";
-  const view=(id:string) => ({serviceEpoch:EPOCH,spaceId:id,generation:1,origin:id==="spaces-hub"?managerOrigin:childOrigin,entryOrigin:supervisorOrigin,entryPath:`/view/${id}/1`,channel:`ch-${id}-1`});
-  const hint=(id:string) => ({parentOrigin:id==="spaces-hub"?supervisorOrigin:managerOrigin,spaceId:id,generation:1,channel:`ch-${id}-1`,serviceEpoch:EPOCH});
+  const view=(id:string) => ({serviceEpoch:EPOCH,spaceId:id,generation:1,origin:childOrigin,entryOrigin:supervisorOrigin,entryPath:`/view/${id}/1`,channel:`ch-${id}-1`});
+  const hint=(id:string) => ({parentOrigin:supervisorOrigin,spaceId:id,generation:1,channel:`ch-${id}-1`,serviceEpoch:EPOCH});
   const html=(role:string,id?:string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>html,body,#root{margin:0;width:100%;height:100%;box-sizing:border-box}#root{position:relative}#native{height:100%;padding:20px;box-sizing:border-box}[data-shell-overlay]{position:absolute;inset:0;pointer-events:none}</style></head><body><div id="root">${role==="parent"?'<main id="native"><h1>Original application</h1><textarea aria-label="Original draft"></textarea></main><div data-shell-overlay></div>':'<div data-dsh-boot>Loading</div>'}</div><script>window.__PORTABLE_FIXTURE__=${JSON.stringify({role})};${id?'window.__DSH_SPACES_VIEW__='+JSON.stringify(hint(id))+';':''}</script><script src="/client.js"></script></body></html>`;
   const client = async(role:string,id:string,req:IncomingMessage,res:ServerResponse) => {
     if(new URL(req.url??"/","http://127.0.0.1").pathname===VIEW_ENTRY_PATH){handleViewEntryRequest(req,res);return;}
@@ -323,16 +323,18 @@ test("DOM: stale rail and adjacent clicks enter once while preserving native DOM
       const method=req.url.slice("/fixture-api/".length),payload=await body(req);calls.push("manager:"+method);
       if (method === "view") viewTargets.push(payload.spaceId);
       if(method==="product") { json(res,{method:"settings",settings:{portStart:3100,portEnd:3199,packageSource:"official",catalogUrl:""},clientDefaults:{locale:"en",theme:"light"},observation:{serviceEpoch:EPOCH,expectedRevision:REVISION}});return; }
-      const result=await fetch(supervisorOrigin+"/api/workbench/"+method,{method:"POST",headers:{"content-type":"application/json",origin:managerOrigin,cookie:"operator=fixture-session"},body:JSON.stringify(payload)});
+      const result=await fetch(supervisorOrigin+"/api/workbench/"+method,{method:"POST",headers:{"content-type":"application/json",origin:supervisorOrigin,cookie:"operator=fixture-session"},body:JSON.stringify(payload)});
       const data=await result.json(); if(!data.ok)throw Error("fixture result");json(res,data.value);return;
     }
     res.writeHead(200,{"content-type":"text/html"});res.end(html(role,id));
   };
   const child=await serve((req,res)=>client("child","alpha",req,res));childOrigin=child.origin;t.after(()=>child.close());
-  const manager=await serve((req,res)=>client("manager","spaces-hub",req,res));managerOrigin=manager.origin;t.after(()=>manager.close());
   const runtime:WorkbenchHttpRuntime={cookieName:()=>"operator",sessionCookie:()=>"fixture-session",sessionEquals:v=>v==="fixture-session",hostBearerEquals:v=>v==="fixture-bearer",consumeBootstrapToken:()=>false,
-    supervisorOrigin:()=>supervisorOrigin,managerOrigin:()=>managerOrigin,isWorkspaceOrigin:origin=>origin===childOrigin,
-    dispatch:async(method,payload)=>{calls.push("supervisor:"+method);if(method==="state")return state;if(method==="view")return view((payload as {spaceId:string}).spaceId);throw Error("Writes not supported");},entryPage:()=>"",mintHandoff:()=>"",
+    supervisorOrigin:()=>supervisorOrigin,managerOrigin:()=>supervisorOrigin,isWorkspaceOrigin:origin=>origin===childOrigin,
+    dispatch:async(method,payload)=>{calls.push("supervisor:"+method);if(method==="state")return state;
+      if(method==="product") return {method:"settings",settings:{portStart:3100,portEnd:3199,packageSource:"official",catalogUrl:""},clientDefaults:{locale:"en",theme:"light"},observation:{serviceEpoch:EPOCH,expectedRevision:REVISION}};
+      if(method==="view"){viewTargets.push((payload as {spaceId:string}).spaceId);return view((payload as {spaceId:string}).spaceId)}throw Error("Writes not supported");},
+    workbenchSurface:(channel:string)=>({parentOrigin:supervisorOrigin,serviceEpoch:EPOCH,spaceId:"spaces-hub",generation:1,channel}),mintHandoff:()=>"",readWorkbenchAppAsset:()=>readFileSync(resolve("packages/supervisor/lib/workbench-app.js")),
     viewEntry:async(id,generation,epoch)=>{if(!["spaces-hub","alpha"].includes(id)||generation!=="1"||epoch!==EPOCH)return{status:403,message:"stale"};const origin=view(id).origin;return{setCookies:[`${expectedAuthCookieName(new URL(origin).host)}=fixture-child; Path=/; HttpOnly; SameSite=Strict`],location:origin+(id==="spaces-hub"?"/":VIEW_ENTRY_PATH)};},
   };
   const supervisor=await startWorkbenchHttp(runtime);supervisorOrigin=supervisor.origin;t.after(()=>supervisor.close());
@@ -406,32 +408,28 @@ test("DOM: terminal portal causes retain exact iframe authentication and never r
     write: false, format: "iife", platform: "browser", jsx: "automatic" });
   const js = bundle.outputFiles[0].text;
   let channel = "";
-  let parentOrigin = "", portalOrigin = "", managerOrigin = "", cause = "", stateReads = 0, viewReads = 0, portalMints = 0;
+  let parentOrigin = "", portalOrigin = "", cause = "", stateReads = 0, viewReads = 0, portalMints = 0;
   const state = { protocolVersion: 2, serviceEpoch: EPOCH, managerId: "spaces-hub", availability: "ready",
     spaces: [{ id: "spaces-hub", displayName: "Manager", generation: 1, status: "running", hasWebApp: true },
       { id: "alpha", displayName: "Alpha", generation: 1, status: "running", hasWebApp: true }] };
-  const view = () => ({ serviceEpoch: EPOCH, spaceId: "spaces-hub", generation: 1, channel: "manager-channel",
-    origin: managerOrigin, entryOrigin: portalOrigin, entryPath: "/view/spaces-hub/1" });
-  const manager = await serve((_req, res) => {
-    res.writeHead(200, { "content-type": "text/html" });
-    res.end(`<script>
-      const identity = ${JSON.stringify({ serviceEpoch: EPOCH, spaceId: "spaces-hub", generation: 1, channel: "manager-channel" })};
-      const origin = ${JSON.stringify(portalOrigin)};
-      window.report = (state, extra = {}) => parent.postMessage({ ...identity, source: "dsh-spaces-view", state, ...extra }, origin);
+  const workbenchHtml = (workbenchChannel: string) => {
+    const identity = { serviceEpoch: EPOCH, spaceId: "spaces-hub", generation: 1, channel: workbenchChannel };
+    return `<script>
+      const identity = ${JSON.stringify(identity)};
+      window.report = (state, extra = {}) => parent.postMessage({ ...identity, source: "dsh-spaces-view", state, ...extra }, location.origin);
       report("ready");
-      parent.postMessage({ ...identity, source: "dsh-spaces-surface", type: "ready" }, origin);
+      parent.postMessage({ ...identity, source: "dsh-spaces-surface", type: "ready" }, location.origin);
       addEventListener("message", event => {
         const message = event.data;
-        if (event.source !== parent || event.origin !== origin || message.source !== "dsh-spaces-surface-parent") return;
+        if (event.source !== parent || event.origin !== location.origin || message.source !== "dsh-spaces-surface-parent") return;
         parent.postMessage({ ...identity, source: "dsh-spaces-surface", type: "selected",
-          requestId: message.requestId, target: message.target }, origin);
+          requestId: message.requestId, target: message.target }, location.origin);
       });
-    </script>`);
-  });
-  managerOrigin = manager.origin; t.after(() => manager.close());
+    </script>`;
+  };
   const portal = await serve(async (req, res) => {
     if (req.url?.startsWith("/api/workbench/")) {
-      if (req.url.endsWith("/view")) { viewReads++; json(res, { ok: true, value: view() }); return; }
+      if (req.url.endsWith("/view")) { viewReads++; json(res, { ok: false, error: { code: "workbench/not-found" } }); return; }
       stateReads++;
       if (cause === "state-request") {
         res.writeHead(503, { "content-type": "application/json" });
@@ -443,9 +441,10 @@ test("DOM: terminal portal causes retain exact iframe authentication and never r
         : cause === "manager-stopped" ? { ...state, spaces: state.spaces.map(row => ({ ...row, status: "stopped" })) } : state;
       json(res, { ok: true, value }); return;
     }
-    if (req.url?.startsWith("/view/")) { res.writeHead(303, { location: managerOrigin }); res.end(); return; }
+    const workbenchMatch = /^\/workbench\/([a-f0-9]{32})$/.exec(req.url?.split("?")[0] ?? "");
+    if (workbenchMatch) { res.writeHead(200, { "content-type": "text/html" }); res.end(workbenchHtml(workbenchMatch[1]!)); return; }
     res.writeHead(200, { "content-type": "text/html" });
-    res.end(renderPortalPage({ parentOrigin, channel }, managerOrigin));
+    res.end(renderPortalPage({ parentOrigin, channel }));
   });
   portalOrigin = portal.origin; t.after(() => portal.close());
   const parent = await serve(async (req, res) => {
@@ -482,7 +481,7 @@ test("DOM: terminal portal causes retain exact iframe authentication and never r
     assert.equal(await page.evaluate(() => (window as any).__portableController.getSnapshot().phase), "ready");
     await page.getByRole("button", { name: "Alpha", exact: true }).click();
     await page.waitForFunction(() => (window as any).__portableController.getSnapshot().visible === "portal");
-    const managerFrame = page.frames().find(frame => frame.url().startsWith(managerOrigin))!;
+    const managerFrame = page.frames().find(frame => frame.url().startsWith(portalOrigin + "/workbench/"))!;
     await managerFrame.evaluate(() => (window as any).report("disconnected", { token: "private unknown field" }));
     assert.equal(await page.evaluate(() => (window as any).__portableController.getSnapshot().phase), "ready");
     if (reason === "manager-disconnected") await managerFrame.evaluate(() => (window as any).report("disconnected"));
@@ -493,10 +492,10 @@ test("DOM: terminal portal causes retain exact iframe authentication and never r
     assert.doesNotMatch(detail, /private|token|http:/);
     assert.equal(await page.locator("[data-spaces-host-surface]").count(), 0);
     assert.equal(await page.getByRole("button", { name: "Alpha", exact: true }).count(), 0);
-    assert.equal(portalMints, 1); assert.equal(viewReads, 1);
+    assert.equal(portalMints, 1); assert.equal(viewReads, 0);
     const reads = stateReads;
     await page.getByRole("button", { name: "Spaces Home", exact: true }).click();
-    assert.equal(stateReads, reads); assert.equal(portalMints, 1); assert.equal(viewReads, 1);
+    assert.equal(stateReads, reads); assert.equal(portalMints, 1); assert.equal(viewReads, 0);
   }
 });
 

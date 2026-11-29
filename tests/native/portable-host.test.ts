@@ -24,7 +24,7 @@ const inventory = { serviceEpoch: epoch, managerId: "spaces-hub", spaces: [
 ] };
 
 test("repeated manager readiness does not resend a pending selection or extend its deadline", () => {
-  const html = renderPortalPage(audience, "http://127.0.0.1:3091");
+  const html = renderPortalPage(audience);
   const source = html.match(/<script>([\s\S]*)<\/script>/)![1]!;
   const startup = source.lastIndexOf("\nvoid refresh();");
   assert(startup > 0);
@@ -39,6 +39,7 @@ test("repeated manager readiness does not resend a pending selection or extend i
     pending = { requestId: 2, spaceId: "beta" };
     forwardSelection(); forwardSelection();
   `).runInNewContext({ received: sent, AbortController,
+    location: { origin: parentOrigin },
     window: { addEventListener() {} },
     setTimeout: () => ++timers, clearTimeout() {},
   });
@@ -134,12 +135,13 @@ test("portal grants are one-use, audience-bound, bounded and not durable", () =>
   assert.throws(() => grants.mint({ ...audience, channel: "ff".repeat(16) }));
 });
 
-test("CSP admits only the selected parent, manager and supervisor, not arbitrary websites", () => {
-  const csp = portalCsp(audience, "http://127.0.0.1:3091");
+test("CSP admits only the selected parent and the same-origin workbench", () => {
+  const csp = portalCsp(audience);
   assert.match(csp, /frame-ancestors http:\/\/127\.0\.0\.1:3090$/);
-  assert.match(csp, /frame-src 'self' http:\/\/127\.0\.0\.1:3091;/);
+  assert.match(csp, /frame-src 'self';/);
+  assert.equal(/frame-src 'self' http/.test(csp), false);
   assert.equal(csp.includes("*"), false);
-  assert.throws(() => portalCsp(audience, "https://example.com"));
+  assert.throws(() => portalCsp({ ...audience, parentOrigin: "https://example.com" }));
 });
 
 test("live HTTP portal mint requires Node credentials and exact origin; grants never loosen API auth", async t => {
@@ -148,7 +150,7 @@ test("live HTTP portal mint requires Node credentials and exact origin; grants n
     cookieName: () => "operator", sessionCookie: () => "test-session", sessionEquals: value => value === "test-session",
     consumeBootstrapToken: () => false, hostBearerEquals: value => value === "test-host-bearer",
     supervisorOrigin: () => origin, managerOrigin: () => "http://127.0.0.1:3091", isWorkspaceOrigin: value => value === parentOrigin,
-    dispatch: async () => inventory, entryPage: () => "", mintHandoff: () => "",
+    dispatch: async () => inventory, workbenchSurface: () => null, mintHandoff: () => "", readWorkbenchAppAsset: () => null,
     viewEntry: async () => ({ setCookies: [], location: "http://127.0.0.1:3091/" }),
   };
   const server = await startWorkbenchHttp(runtime); origin = server.origin;
@@ -174,7 +176,7 @@ test("live HTTP portal mint requires Node credentials and exact origin; grants n
   const loaded = await fetch(page, { headers: { cookie: "operator=test-session" } });
   assert.equal(loaded.status, 200);
   assert.equal(loaded.headers.get("cache-control"), "no-store");
-  assert.equal(loaded.headers.get("content-security-policy"), portalCsp(audience, "http://127.0.0.1:3091"));
+  assert.equal(loaded.headers.get("content-security-policy"), portalCsp(audience));
   const html = await loaded.text();
   assert.equal(html.includes("test-host-bearer"), false);
   assert.equal(html.includes("test-session"), false);
@@ -213,7 +215,7 @@ test("real Web portal selection failure is accepted immediately by the strict ho
   f.controller.handleMessage(f.event({ type: 'state', snapshot: inventory })); f.controller.select('alpha');
   const requestId = f.controller.getSnapshot().pending;
   const sent: any[] = [];
-  const source = renderPortalPage(audience, 'http://127.0.0.1:3103').match(/<script>([\s\S]*)<\/script>/)![1];
+  const source = renderPortalPage(audience).match(/<script>([\s\S]*)<\/script>/)![1];
   new Script(source + `\nrejected(${requestId}, "alpha");`).runInNewContext({
     parent: { postMessage: (value: unknown) => sent.push(value) }, window: { addEventListener() {} },
     location: { origin: 'http://127.0.0.1:3088' }, document: {}, AbortController, AbortSignal,
@@ -585,11 +587,11 @@ test("guide details redact complete authentication headers",async()=>{
 });
 
 function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
-  const origin = "http://127.0.0.1:3088", managerOrigin = "http://127.0.0.1:3091";
+  const origin = "http://127.0.0.1:3088", managerOrigin = origin;
   let state: unknown = { ...inventory, protocolVersion: 2, availability: "ready",
     spaces: inventory.spaces.map(row => ({ ...row, hasWebApp: true })) };
   const view = { spaceId: "spaces-hub", generation: 1, serviceEpoch: epoch, origin: managerOrigin,
-    entryOrigin: origin, entryPath: "/view/spaces-hub/1", channel: "manager-channel" };
+    entryOrigin: origin, entryPath: `/workbench/${channel}`, channel };
   const sent: any[] = [], forwarded: any[] = [], requests: string[] = [];
   type TimerRow = { id: number; fn: () => void; ms: number; due: number; interval: boolean };
   const timers = new Map<number, TimerRow>();
@@ -615,7 +617,7 @@ function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
     timers.set(id, { id, fn, ms, due: now + ms, interval });
     return id;
   };
-  const script = renderPortalPage(audience, managerOrigin).match(/<script>([\s\S]*)<\/script>/)![1];
+  const script = renderPortalPage(audience).match(/<script>([\s\S]*)<\/script>/)![1];
   new Script(script).runInNewContext({
     parent, window: { addEventListener: (name: string, fn: (event: any) => void) => listeners.set(name, fn) },
     location: { origin }, document,
@@ -684,7 +686,7 @@ test("portal forwards a cached stopped member once for current manager authoriza
   p.message({ source: "dsh-spaces-surface", type: "ready" });
   assert.equal(p.forwarded.length, 1);
   assert.equal(p.forwarded[0].target, "beta");
-  assert.equal(p.requests.filter(path => path.endsWith("/view")).length, 1);
+  assert.equal(p.requests.filter(path => path.endsWith("/view")).length, 0);
   p.select("spaces-hub", 2); p.select("unknown", 3);
   assert.equal(p.forwarded.length, 1);
   assert.equal(p.sent.filter(message => message.type === "selection-failed").length, 2);
@@ -810,8 +812,7 @@ test("portal request deadline counts only visible time before failing terminally
 });
 
 test("rendered portal distinguishes epoch, generation, manager stop, view errors and readiness deadline", async () => {
-  for (const reason of ["service-changed", "manager-generation-changed", "manager-stopped", "manager-disconnected", "manager-view-failed", "view-ready-timeout",
-    "manager-view-request", "manager-view-invalid"]) {
+  for (const reason of ["service-changed", "manager-generation-changed", "manager-stopped", "manager-disconnected", "manager-view-failed", "view-ready-timeout"]) {
     const p = portalFixture(); await tick();
     if (reason === "manager-view-request") p.setResponse(() => Response.json({ ok: false, error: { code: "workbench/forbidden" } }, { status: 403 }));
     if (reason === "manager-view-invalid") p.setResponse(() => Response.json({ ok: true, value: { ...p.view, origin: "http://private" } }));

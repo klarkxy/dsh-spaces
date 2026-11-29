@@ -1,11 +1,15 @@
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import {
-  WORKBENCH_API,
-  type WorkbenchApi,
-  type WorkbenchApiArgs,
-  type WorkbenchApiMethod,
-  type WorkbenchApiResult,
-} from "../../../../src/shared/workbench";
+  WorkbenchRemoteError,
+  type WorkbenchConnectionStateValue,
+  type WorkbenchRemoteErrorMeta,
+} from "../workbench/remote-error";
+export {
+  WorkbenchRemoteError,
+  type WorkbenchConnectionStateValue,
+  type WorkbenchRemoteErrorMeta,
+  type WorkbenchRemoteFailureKind,
+} from "../workbench/remote-error";
 import {
   KNOWN_WORKBENCH_ERROR_CODES,
   publicWorkbenchErrorMessage,
@@ -26,34 +30,6 @@ const GENERIC_ERROR_MESSAGE = "The workbench request failed.";
 const HOST_HINT_GLOBAL = "__DSH_SPACES_HOST__";
 
 export { KNOWN_WORKBENCH_ERROR_CODES };
-
-export type WorkbenchRemoteFailureKind = "rpc-transport" | "backend-error" | "invalid-response";
-export type WorkbenchConnectionStateValue = "connected" | "disconnected" | "connecting";
-
-export interface WorkbenchRemoteErrorMeta {
-  endpoint?: string | null;
-  failureKind?: WorkbenchRemoteFailureKind;
-  connectionState?: WorkbenchConnectionStateValue | null;
-  initialConnectionState?: WorkbenchConnectionStateValue | null;
-}
-
-export class WorkbenchRemoteError extends Error {
-  readonly code: string | null;
-  readonly endpoint: string | null;
-  readonly failureKind: WorkbenchRemoteFailureKind;
-  readonly connectionState: WorkbenchConnectionStateValue | null;
-  readonly initialConnectionState: WorkbenchConnectionStateValue | null;
-
-  constructor(code: string | null, message: string, meta: WorkbenchRemoteErrorMeta = {}) {
-    super(message);
-    this.name = "WorkbenchRemoteError";
-    this.code = code;
-    this.endpoint = meta.endpoint ?? null;
-    this.failureKind = meta.failureKind ?? "backend-error";
-    this.connectionState = meta.connectionState ?? null;
-    this.initialConnectionState = meta.initialConnectionState ?? null;
-  }
-}
 
 export type WorkbenchConnection = Pick<ConnectionHandle, "rpc"> & {
   state?: {
@@ -120,43 +96,6 @@ async function callRemote<T>(
     });
   }
   return requireObject(result.value, { endpoint, connectionState, initialConnectionState }) as T;
-}
-
-/** The named wire payload of one management API call. */
-function workbenchPayload<K extends WorkbenchApiMethod>(method: K, args: WorkbenchApiArgs<K>): Record<string, unknown> {
-  const spec: { args: readonly { name: string }[] } = WORKBENCH_API[method];
-  const values = args as unknown as readonly unknown[];
-  const payload: Record<string, unknown> = {};
-  spec.args.forEach((arg, index) => {
-    payload[arg.name] = values[index];
-  });
-  return payload;
-}
-
-/** One management API call over the shared RPC carrier. */
-function callWorkbench<K extends WorkbenchApiMethod>(
-  connection: WorkbenchConnection,
-  method: K,
-  args: WorkbenchApiArgs<K>,
-): Promise<WorkbenchApiResult<K>> {
-  return callRemote<WorkbenchApiResult<K>>(connection, `workbench/${method}`, workbenchPayload(method, args));
-}
-
-export function createWorkbenchRemote(connection: WorkbenchConnection): WorkbenchApi {
-  return {
-    state: () => callWorkbench(connection, "state", []),
-    startupStatus: () => callWorkbench(connection, "startupStatus", []),
-    detail: (spaceId) => callWorkbench(connection, "detail", [spaceId]),
-    submit: (command, requestId, context) => callWorkbench(connection, "submit", [command, requestId, context]),
-    job: (id) => callWorkbench(connection, "job", [id]),
-    cancel: (id) => callWorkbench(connection, "cancel", [id]),
-    view: (spaceId) => callWorkbench(connection, "view", [spaceId]),
-    preview: (request, context) => callWorkbench(connection, "preview", [request, context]),
-    product: (request) => callWorkbench(connection, "product", [request]),
-    plugins: (query) => callWorkbench(connection, "plugins", [query]),
-    runtimes: () => callWorkbench(connection, "runtimes", []),
-    backups: (spaceId) => callWorkbench(connection, "backups", [spaceId]),
-  };
 }
 
 export function createWorkbenchGuideRemote(connection: WorkbenchConnection): WorkbenchGuideApi {

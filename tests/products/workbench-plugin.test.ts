@@ -45,7 +45,6 @@ import { catalogIdSchema, workbenchCommandSchema, workbenchInitializeResultSchem
 import { TYPERT } from "../../packages/plugin/src/typert.host.ts";
 import {
   createWorkbenchGuideRemote,
-  createWorkbenchRemote,
   displayWorkbenchMessage,
   isTrustedLoopbackHref,
   readHostHint,
@@ -62,8 +61,9 @@ import {
   WORKBENCH_PUBLIC_ERROR,
   WORKBENCH_REMOTE_CODES,
 } from "../../src/shared/workbench-errors.ts";
+import { createHttpWorkbenchApi } from "../../packages/plugin/src/workbench/http-api.ts";
 import { apply as applyClient, GuidePanelView, ReturnToWorkbenchPanel } from "../../packages/plugin/src/client/index.tsx";
-import { homeViewUrl, isHomeView } from "../../packages/plugin/src/client/home-view.ts";
+import { isHomeView } from "../../packages/plugin/src/client/home-view.ts";
 import { GUIDE_COPY } from "../../packages/plugin/src/client/i18n.ts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -160,6 +160,7 @@ function writePayload(pluginRoot: string, marker = "payload"): string {
     ["lib/supervisor/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.supervisor)],
     ["lib/supervisor/index.js", "export {};\n"],
     ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],
+    ["lib/supervisor/workbench-app.js", "export {};\n"],
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"])],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/lib/index.js", "export {};\n"],
@@ -329,7 +330,6 @@ test("roleOf uses the current profile id: manager, workspace, uninitialized, cor
   const workspace = resolveHostIdentity(identityInput(home, "notes"));
   assert.equal(workspace.role, "workspace");
   assert.equal(workspace.recoveryRequired, false);
-  assert.equal(new WorkbenchHostRuntime(identityInput(home, "notes")).shouldRegisterManager, false);
 
   const uninitializedHome = tempDir("dsh-wb-uninit-");
   writeProfile(uninitializedHome, "web");
@@ -342,7 +342,6 @@ test("roleOf uses the current profile id: manager, workspace, uninitialized, cor
   const corrupt = resolveHostIdentity(identityInput(home, "notes"));
   assert.equal(corrupt.recoveryRequired, true);
   assert.equal(corrupt.role, "uninitialized");
-  assert.equal(new WorkbenchHostRuntime(identityInput(home, "notes")).shouldRegisterManager, false);
 });
 
 test("ordinary and corrupt profiles register only the guide Remote", () => {
@@ -351,36 +350,33 @@ test("ordinary and corrupt profiles register only the guide Remote", () => {
   const ctx = pluginContext();
   const runtime = new WorkbenchHostRuntime(identityInput(home, "notes"));
   const plugin = new SpacesPlugin(ctx, {}, runtime);
-  assert.equal(plugin.manager, null);
-  assert.equal(plugin.spaces, null);
   assert.deepEqual(methodsOf(plugin.guide), ["previewServiceRestart", "previewServiceStop", "stopService", "restartService", "role", "hostActivity", "spaceAction", "spaceActivity", "presentationSnapshot", "bootstrap", "returnTarget", "portalTarget", "initialize", "beginDesktopLaunch", "desktopLaunchState", "reportClientFailure"]);
   assert.equal(plugin.guide.typertRemote.namespace, "workbenchGuide");
 });
 
-test("manager profile registers manager WorkbenchApi and compatibility reads, not create/verify", () => {
+test("a legacy manager profile registers only the guide Remote and never bootstraps", async () => {
   const home = tempDir("dsh-wb-manager-");
   writeProfile(home, "spaces-hub");
   writeManager(home, "spaces-hub");
   const ctx = pluginContext();
+  let bootstraps = 0;
   const runtime = new WorkbenchHostRuntime({
     ...identityInput(home, "spaces-hub"),
-    bootstrap: async () => ({
-      connected: false,
-      origin: null,
-      reasons: ["not started in this unit test"],
-    }),
+    bootstrap: async () => {
+      bootstraps += 1;
+      return {
+        connected: false,
+        origin: null,
+        reasons: ["not started in this unit test"],
+      };
+    },
   });
-  assert.equal(runtime.shouldRegisterManager, true);
   const plugin = new SpacesPlugin(ctx, {}, runtime);
-  assert.ok(plugin.manager);
-  assert.ok(plugin.spaces);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(bootstraps, 0);
+  assert.equal((plugin as { manager?: unknown }).manager, undefined);
+  assert.equal((plugin as { spaces?: unknown }).spaces, undefined);
   assert.deepEqual(methodsOf(plugin.guide), ["previewServiceRestart", "previewServiceStop", "stopService", "restartService", "role", "hostActivity", "spaceAction", "spaceActivity", "presentationSnapshot", "bootstrap", "returnTarget", "portalTarget", "initialize", "beginDesktopLaunch", "desktopLaunchState", "reportClientFailure"]);
-  assert.ok(methodsOf(plugin.manager!).includes("state"));
-  assert.ok(methodsOf(plugin.manager!).includes("submit"));
-  assert.ok(methodsOf(plugin.manager!).includes("product"));
-  assert.equal(methodsOf(plugin.spaces!).includes("create"), false);
-  assert.equal(methodsOf(plugin.spaces!).includes("verify"), false);
-  assert.deepEqual(methodsOf(plugin.spaces!), ["overview", "detail"]);
 });
 
 test("guide bootstrap refuses damaged identity and does not clear locks", async () => {
@@ -438,7 +434,7 @@ test("bootstrap copies payload, packs artifacts, passes CLI flags, and pings bef
     assert.equal(result.connected, true, result.connected ? "" : result.reasons.join(" | "));
     if (!result.connected) return;
     assert.equal(result.origin, fixture.origin);
-    assert.ok(spawned[0]?.includes(SUPERVISOR_CLI_FLAGS.pluginArtifact));
+    assert.equal(spawned[0]?.includes("--plugin-artifact"), false);
     assert.ok(spawned[0]?.includes(SUPERVISOR_CLI_FLAGS.viewBridgeArtifact));
     assert.ok(spawned[0]?.includes(SUPERVISOR_CLI_FLAGS.controlToolRoot));
     assert.ok(spawned[0]?.includes(SUPERVISOR_CLI_FLAGS.runtimeInstallWorker));
@@ -483,7 +479,7 @@ test("two bootstrap callers serialize preparation and connect to the same single
     const results = await Promise.all([bootstrapSupervisor(options), bootstrapSupervisor(options)]);
     for (const result of results) assert.equal(result.connected, true, JSON.stringify(result));
     assert.equal(spawns, 1);
-    assert.equal(packs, 2);
+    assert.equal(packs, 1);
     assert.equal(new HomeOperationLock(toolsRoot).inspect().held, false);
   } finally {
     await fixture.close();
@@ -722,6 +718,7 @@ test("v1 supervisor manifest is not a successful payload", async () => {
   writeFileSync(join(pluginRoot, "lib", "supervisor", "manifest.json"), `${JSON.stringify({ version: "0.2.0", entry: "index.js" })}\n`);
   writeFileSync(join(pluginRoot, "lib", "supervisor", "index.js"), "export {};\n");
   writeFileSync(join(pluginRoot, "lib", "supervisor", "runtime-install-worker.mjs"), "export {};\n");
+  writeFileSync(join(pluginRoot, "lib", "supervisor", "workbench-app.js"), "export {};\n");
   let spawned = 0;
   const result = await bootstrapSupervisor({
     home,
@@ -821,7 +818,7 @@ test("a selected payload matching the bundled digest launches without restaging"
       },
     });
     assert.equal(result.connected, true, result.connected ? "" : result.reasons.join(" | "));
-    assert.ok(packedRoots.includes(selected.packageRoot));
+    assert.deepEqual(packedRoots, [join(selected.payloadRootLib, "view-bridge")]);
     assert.ok(spawned[0]?.includes(selected.payloadRootLib));
     assert.deepEqual(readdirSync(join(toolsRoot, "components")), [selected.digest]);
     assert.equal(readSelectedComponentPayload(home, toolsRoot)?.digest, selected.digest);
@@ -1023,9 +1020,7 @@ test("known public workbench codes round-trip a redacted reason; unknown errors 
   assert.deepEqual([...KNOWN_WORKBENCH_ERROR_CODES].sort(), Object.keys(known).sort());
   const sensitive = "C:\\\\Users\\\\admin\\\\.dsh token=live-secret Bearer abcdefghijkl";
   const rejectKnown = async (code: string, message: string, check: (error: WorkbenchRemoteError) => void) => {
-    const remote = createWorkbenchRemote({
-      rpc: { call: async () => ({ ok: false as const, error: { code, message, details: { token: "live-secret" } } }) },
-    });
+    const remote = createHttpWorkbenchApi(async () => Response.json({ ok: false, error: { code, message, details: { token: "live-secret" } } }));
     await assert.rejects(() => remote.view("notes"), (error: unknown) => {
       assert.ok(error instanceof WorkbenchRemoteError);
       check(error);
@@ -1063,14 +1058,10 @@ test("known public workbench codes round-trip a redacted reason; unknown errors 
     assert.equal(error.code, null);
     assert.equal(error.message, "The workbench request failed.");
   });
-  const unknown = createWorkbenchRemote({
-    rpc: {
-      call: async () => ({
-        ok: false as const,
-        error: { code: "internal", message: sensitive, details: { authorization: "Bearer abcdefghijkl" } },
-      }),
-    },
-  });
+  const unknown = createHttpWorkbenchApi(async () => Response.json({
+    ok: false,
+    error: { code: "internal", message: sensitive, details: { authorization: "Bearer abcdefghijkl" } },
+  }));
   await assert.rejects(() => unknown.view("notes"), (error: unknown) => {
     assert.ok(error instanceof WorkbenchRemoteError);
     assert.equal(error.code, null);
@@ -1094,7 +1085,7 @@ test("known public workbench codes round-trip a redacted reason; unknown errors 
   });
 });
 
-test("client apply keeps root ownership and adds a portable overlay for non-manager hosts", () => {
+test("client apply keeps root ownership for non-manager hosts and no-ops for a legacy manager", () => {
   const registrations: Array<{ name: string; id?: string; key?: string }> = [];
   const ctx = {
     get: () => ({ rpc: { call: async () => ({ ok: true, value: {} }) } }),
@@ -1120,8 +1111,7 @@ test("client apply keeps root ownership and adds a portable overlay for non-mana
   (globalThis as { __DSH_SPACES_HOST__?: unknown }).__DSH_SPACES_HOST__ = { role: "manager", unavailable: false };
   try {
     applyClient(ctx as never);
-    assert.ok(registrations.some((row) => row.name === "root"));
-    assert.equal(registrations.some((row) => row.name === "sidebar.panellist"), false);
+    assert.deepEqual(registrations, []);
   } finally {
     delete (globalThis as { __DSH_SPACES_HOST__?: unknown }).__DSH_SPACES_HOST__;
   }
@@ -1868,8 +1858,6 @@ for (const version of ["0.1.5-rc.1", "0.1.5-rc.2"]) {
         const replayed = await fetch(href, { redirect: "manual" }); await replayed.body?.cancel();
         assert.equal(replayed.status, 401);
       }
-      assert.equal(first.shouldRegisterManager, false);
-      assert.equal(second.shouldRegisterManager, false);
     } finally { await fixture.close(); }
   });
 }
@@ -1897,9 +1885,8 @@ test("removing a loaded ordinary profile never turns a query into a cold start",
 });
 
 
-test("native home keeps the manager origin and skips the Spaces root registration", () => {
-  const href = homeViewUrl("http://127.0.0.1:3100/?existing=1#chat");
-  assert.equal(href, "http://127.0.0.1:3100/?existing=1&dsh-spaces-home=1#chat");
+test("native home keeps the manager origin and a legacy manager registers no slots", () => {
+  const href = "http://127.0.0.1:3100/?existing=1&dsh-spaces-home=1#chat";
   assert.equal(isHomeView(href), true);
   assert.equal(isHomeView("http://127.0.0.1:3100/"), false);
   const priorWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -1915,7 +1902,7 @@ test("native home keeps the manager origin and skips the Spaces root registratio
         register: () => () => undefined,
       },
     } as never);
-    assert.deepEqual(slots, ["sidebar.brand.mark", "conversation.hero.brand.mark"]);
+    assert.deepEqual(slots, []);
   } finally {
     if (priorWindow) Object.defineProperty(globalThis, "window", priorWindow);
     else Reflect.deleteProperty(globalThis, "window");

@@ -128,7 +128,6 @@ export function hasUnfinishedMaintenance(home: string): boolean {
   return [
     join(home, HOME_MUTATION_JOURNAL),
     join(home, HOME_CONTROL_DIR_NAME, "workbench-upgrade.json"),
-    join(home, HOME_CONTROL_DIR_NAME, "manager-bootstrap.json"),
   ].some(path => {
     try { lstatSync(path); return true; }
     catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }

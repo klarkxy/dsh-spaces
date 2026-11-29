@@ -2,8 +2,6 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { workbenchHostHintSchema } from "./workbench-schemas";
 import { WorkbenchGuideHost } from "./workbench-guide";
-import { WorkbenchManagerHost } from "./workbench-manager";
-import { SpacesRemote, type SpacesRemoteConfig } from "./spaces-service";
 import { runtimeFromContext, WorkbenchHostRuntime } from "./runtime";
 import { publicReason } from "../../../../src/adapters/node/runtime/start-failure";
 import { parseLoopbackOrigin, parseRelativeEntryPath } from "../../../../src/shared/loopback";
@@ -26,10 +24,9 @@ export function hostDiagnosticLogger(runtime: WorkbenchHostRuntime): DiagnosticL
 
 /**
  * Package default plugin. Registers the guide Remote with presentation and
- * explicit launch operations (manual service restart is Desktop-only). Manager write remotes and
- * compatibility spaces reads register only when HomeLease.roleOf(current
- * profile) is manager. Web and ordinary managed profiles never auto-bootstrap a
- * supervisor. A confirmed Desktop host schedules one background launch after its
+ * explicit launch operations (manual service restart is Desktop-only). Web and
+ * ordinary managed profiles never auto-bootstrap a supervisor. A confirmed
+ * Desktop host schedules one background launch after its
  * Creator registration listener is installed.
  */
 export class SpacesPlugin {
@@ -38,12 +35,10 @@ export class SpacesPlugin {
 
   readonly runtime: WorkbenchHostRuntime;
   readonly guide: WorkbenchGuideHost;
-  readonly manager: WorkbenchManagerHost | null;
-  readonly spaces: SpacesRemote | null;
   readonly creator: MainSpaceCreatorService | null;
   readonly control: MainSpaceControlService | null;
 
-  constructor(ctx: Context, config: SpacesRemoteConfig = {}, runtime?: WorkbenchHostRuntime) {
+  constructor(ctx: Context, _config: unknown = {}, runtime?: WorkbenchHostRuntime) {
     assertSupportedNode();
     this.runtime = runtime ?? runtimeFromContext(ctx);
     const diagnostic = hostDiagnosticLogger(this.runtime);
@@ -56,17 +51,6 @@ export class SpacesPlugin {
     // answers unknown there instead of projecting another space's state.
     this.guide = new WorkbenchGuideHost(ctx, this.runtime,
       this.runtime.isTrustedMainHost ? () => readHostActivity(ctx) : undefined);
-    if (this.runtime.shouldRegisterManager) {
-      this.manager = new WorkbenchManagerHost(ctx, this.runtime);
-      this.spaces = new SpacesRemote(ctx, this.runtime);
-      void this.runtime.bootstrap().catch((error: unknown) => {
-        hostDiagnosticLogger(this.runtime)?.error("host.bootstrap-failed", "Manager bootstrap failed.", error);
-        ctx.logger.error(publicReason(error));
-      });
-    } else {
-      this.manager = null;
-      this.spaces = null;
-    }
     // Creator tools and guidance only ever live on the confirmed main host
     // (web/desktop), never on the manager profile and never on a child space.
     // The guidance names the tools, so both install together.
@@ -121,7 +105,7 @@ export class SpacesPlugin {
     }
     installHostHint(ctx, this.runtime);
     installHandoffRoute(ctx, this.runtime);
-    if (!this.runtime.shouldRegisterManager && this.runtime.qualifiesForAutomaticDesktopLaunch()) {
+    if (this.runtime.qualifiesForAutomaticDesktopLaunch()) {
       scheduleConfirmedDesktopLaunch(ctx, this.runtime);
     }
   }

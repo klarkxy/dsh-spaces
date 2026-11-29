@@ -33,7 +33,6 @@ export interface WorkbenchSupervisorOptions {
   port?: number;
   controlToolRoot?: string;
   supervisorAssetRoot?: string;
-  pluginArtifact?: string;
   viewBridgeArtifact?: string;
   runtimeInstallWorkerFile?: string;
   /** Selected v2 payload `lib` root (`--component-payload`). */

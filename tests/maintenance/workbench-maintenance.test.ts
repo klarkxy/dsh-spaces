@@ -1048,10 +1048,6 @@ function createMaintenance(
     pluginLive: overrides.pluginLive,
     currentRuntime: () => runtime,
     hostRuntime: overrides.hostRuntime ?? (() => ({ bin: "bin.js", version: runtime.version })),
-    reinitializeManager: async () => {
-      state.order.push("reinitialize");
-      state.reinitialized += 1;
-    },
     setMaintenance: (active: boolean) => {
       state.maintenance.push(active);
     },

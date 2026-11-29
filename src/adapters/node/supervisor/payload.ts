@@ -52,7 +52,6 @@ export function bindSupervisorComponentPayload(
       );
     }
     if (
-      options.pluginArtifact !== undefined ||
       options.viewBridgeArtifact !== undefined
     ) {
       throw new WorkbenchPublicError(
@@ -95,15 +94,12 @@ export function bindSupervisorComponentPayload(
   if (options.viewBridgeArtifact !== undefined) {
     assertRealFile(options.viewBridgeArtifact, "view-bridge-artifact");
   }
-  if (options.pluginArtifact !== undefined) {
-    assertRealFile(options.pluginArtifact, "plugin-artifact");
-  }
   return options;
 }
 
 /**
- * Async group preflight: bind the v2 payload, require the plugin/view-bridge
- * artifact tuple, and validate tar bytes against the selected manifest.
+ * Async group preflight: bind the v2 payload, require the view-bridge
+ * artifact, and validate tar bytes against the selected manifest.
  * Call before runtime construction, HTTP, or Home writers. When `validated`
  * is the launch validation of the same payload root, its manifest/digest
  * conclusion is reused instead of re-reading and re-hashing the group.
@@ -117,22 +113,18 @@ export async function preflightSupervisorComponentPayload(
   if (resolved.componentPayloadRoot === undefined) return resolved;
   // A linked checkout has no artifact tuple; bind already proved the root.
   if (resolved.devCheckoutRoot !== undefined) return resolved;
-  const pluginArtifact = resolved.pluginArtifact;
   const viewBridgeArtifact = resolved.viewBridgeArtifact;
-  if (!pluginArtifact || !viewBridgeArtifact) {
+  if (!viewBridgeArtifact) {
     throw new WorkbenchPublicError(
       "workbench/invalid-input",
-      "A component payload requires plugin and view-bridge artifacts from the same group.",
+      "A component payload requires the view-bridge artifact from the same group.",
     );
   }
   const payload = validated && validated.payloadRootLib === resolved.componentPayloadRoot
     ? validated
     : validateComponentPayload(resolved.componentPayloadRoot);
   try {
-    await validateComponentPayloadArtifacts(payload, {
-      pluginArtifact,
-      viewBridgeArtifact,
-    });
+    await validateComponentPayloadArtifacts(payload, { viewBridgeArtifact });
   } catch (error) {
     const detail = error instanceof Error ? error.message : "Component payload artifacts are invalid.";
     throw new WorkbenchPublicError("workbench/invalid-input", detail);

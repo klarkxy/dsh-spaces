@@ -43,9 +43,10 @@ function runtime(originOf: () => string): WorkbenchHttpRuntime {
     managerOrigin: () => null,
     isWorkspaceOrigin: () => false,
     dispatch: async () => ({ ok: true }),
-    entryPage: () => "<html></html>",
+    workbenchSurface: () => null,
     viewEntry: async () => ({ status: 404, message: "missing" }),
     mintHandoff: () => "",
+    readWorkbenchAppAsset: () => null,
   };
 }
 

@@ -54,6 +54,7 @@ function writeV2Plugin(pluginRoot: string): string {
     ["lib/supervisor/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.supervisor)],
     ["lib/supervisor/index.js", "export {};\n"],
     ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],
+    ["lib/supervisor/workbench-app.js", "export {};\n"],
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"])],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/lib/index.js", "export {};\n"],
@@ -85,10 +86,9 @@ async function stubPack(request: { packageRoot: string; destination: string }): 
   return path;
 }
 
-test("packLocalArtifacts packs the plugin and view-bridge", async () => {
+test("packLocalArtifacts packs the view-bridge artifact", async () => {
   const packed = await packLocalArtifacts({
     home: tempDir("dsh-pack-home-"),
-    pluginPackageRoot: writeNamedPackage(tempDir("dsh-pack-plugin-"), "dsh-spaces"),
     viewBridgeRoot: writeNamedPackage(tempDir("dsh-pack-view-"), "@dsh-spaces/view-bridge"),
     artifactDir: tempDir("dsh-pack-dest-"),
     execPath: process.execPath,
@@ -96,7 +96,6 @@ test("packLocalArtifacts packs the plugin and view-bridge", async () => {
   });
   assert.equal("reasons" in packed, false);
   if ("reasons" in packed) return;
-  assert.match(packed.pluginArtifact.replaceAll("\\", "/"), /plugin-0\.2\.0\.tgz$/);
   assert.match(packed.viewBridgeArtifact.replaceAll("\\", "/"), /view-bridge-0\.2\.0\.tgz$/);
   assert.equal(Object.keys(packed).some((key) => /llm/i.test(key)), false);
 });
@@ -167,12 +166,8 @@ test("bootstrap links a source checkout without staging, pointer writes, or pack
   assert.equal(spawned.length, 1);
   assert.equal(spawnedCwd, toolsRoot, "dev supervisor must not pin the source lib as cwd");
   const argv = spawned[0]!;
-  for (const flag of [
-    SUPERVISOR_CLI_FLAGS.pluginArtifact,
-    SUPERVISOR_CLI_FLAGS.viewBridgeArtifact,
-  ]) {
-    assert.equal(argv.includes(flag), false, flag);
-  }
+  assert.equal(argv.includes("--plugin-artifact"), false);
+  assert.equal(argv.includes(SUPERVISOR_CLI_FLAGS.viewBridgeArtifact), false);
   const devIndex = argv.indexOf("--dev-checkout");
   assert.ok(devIndex > 0, JSON.stringify(argv));
   assert.equal(realpathSync(argv[devIndex + 1]!), realpathSync(checkout));

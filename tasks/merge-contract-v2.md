@@ -6,7 +6,7 @@
 
 ## 入口与职责
 
-每个 Home 只有一个 Supervisor。它持有 Home 运行权和管理写入，承载工作台页面、子进程监督和任务执行。浏览器与官方 Desktop 宿主通过受认证 Host 转接附着到同一个服务；普通空间只装 view-bridge，不注册管理 Remote，不启动第二个 Supervisor。
+每个 Home 只有一个 Supervisor。它持有 Home 运行权和管理写入，承载工作台页面、子进程监督和任务执行。工作台以同源会话直接调用 `/api/workbench/*`；官方 Desktop 宿主只转接受认证的入口、展示和受限启动操作，不再转接工作台管理 RPC；普通空间只装 view-bridge，不注册管理 Remote，不启动第二个 Supervisor。
 
 管理工作台以 Supervisor 的一次性 bootstrap 入口进入：一次性 token 兑换 HttpOnly、SameSite=Strict 的 operator cookie。浏览器不取得 Node 管理 bearer；宿主侧 bearer 只留在 Node 进程，不经渲染进程下发。
 
@@ -54,7 +54,7 @@ endpoint 记录包含协议版本、公开服务 epoch、canonical Home 身份�
 
 ## 拓扑
 
-独立 Supervisor 是唯一管理执行器：运行权、进程监督、任务执行、稳定 HTTP。宿主入口不得创建第二套空间注册、进程管理、运行时存储或升级协调。管理页是 `spaces-hub` 的原生工作台；Host 只作受信任转接。工作空间独立 origin；view-bridge 不含管理能力。
+独立 Supervisor 是唯一管理执行器：运行权、进程监督、任务执行、稳定 HTTP。宿主入口不得创建第二套空间注册、进程管理、运行时存储或升级协调。管理页是 Supervisor 同源托管的工作台（2026-11-28 起不再是 `spaces-hub` 原生 DSH 页面）；Host 只作受信任转接。工作空间独立 origin；view-bridge 不含管理能力。
 
 管理 profile 停机后若 Supervisor 仍在线，入口显示真实失败。Supervisor 不随管理 profile 停机。宿主退出销毁客户端，不停止服务。
 
@@ -70,7 +70,7 @@ Web 与 Desktop 共用同一管理工作台、任务结果和业务客户端。�
 
 同一构建的不可变清单标明 Supervisor、管理插件（含 `dsh-spaces/space-control` 子入口）、view-bridge 和运行时安装 worker 的版本、摘要、协议及路径。标准插件安装与 pack 消费该清单，最终制品逐件验证；不建立新的通用注册中心。冷启动总是选择宿主插件自带的组件组；仅当选中指针摘要一致才复用旧选择。
 
-升级 Spaces 的正常路径是：宿主 `dsh plugin --profile web add <新包>` → 管理工作台停止服务 → 重新打开 Spaces；新的 Supervisor 在管理器启动前对齐管理插件。普通空间按需获得随组桥接，但既有桥接不能仅凭存在就视为与当前组件组版本一致。没有应用内自我更新、一次性启动器交接或服务端版本切换；中断的旧式更新遗留证据（`workbench-upgrade.json`、`.dsh-spaces-upgrade/journal.json`）仍阻止写入。
+升级 Spaces 的正常路径是：宿主 `dsh plugin --profile web add <新包>` → 管理工作台停止服务 → 重新打开 Spaces；新的 Supervisor 直接使用选中组件组内的工作台 bundle，不再对齐管理器 profile。普通空间按需获得随组桥接，但既有桥接不能仅凭存在就视为与当前组件组版本一致。没有应用内自我更新、一次性启动器交接或服务端版本切换；中断的旧式更新遗留证据（`workbench-upgrade.json`、`.dsh-spaces-upgrade/journal.json`）仍阻止写入。
 
 宿主更新、Spaces 组件更新和官方 DSH 运行时升级是不同流程。不增加 watchdog、数据库、复杂并行调度或自动恢复。
 

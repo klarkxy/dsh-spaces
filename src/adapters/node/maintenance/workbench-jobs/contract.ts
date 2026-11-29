@@ -22,6 +22,7 @@ export const WORKBENCH_JOB_ERROR = {
   "workbench/unreadable": "The job record could not be read. Original bytes were left unchanged.",
   "workbench/unsupported": "That command is not supported.",
   "workbench/unavailable": "The workbench cannot accept this request.",
+  "workbench/protected": "The web profile and manager space cannot be changed this way.",
 } as const;
 
 export const INTERRUPTED_JOB_MESSAGE =

@@ -39,7 +39,7 @@ test("native navigation has closed variants, separate system IDs and bounded req
 });
 test("both portal scripts remain valid JS; native is a bounded mode of existing manager chain", () => {
   for (const native of [false, true]) {
-    const html = renderPortalPage({ parentOrigin: "http://127.0.0.1:3333", channel: "a".repeat(32) }, "http://127.0.0.1:3334", native);
+    const html = renderPortalPage({ parentOrigin: "http://127.0.0.1:3333", channel: "a".repeat(32) }, native);
     new Script(html.split("<script>")[1].split("</script>")[0]);
     assert.ok(!html.includes("executeJavaScript"));
   }
@@ -316,7 +316,7 @@ test("a failed Desktop child action reports its original failure without disabli
 });
 
 test("late native acknowledgement cannot overwrite a newer hash request", () => {
-  const source = renderPortalPage({ parentOrigin: "http://127.0.0.1:3333", channel: "a".repeat(32) }, "http://127.0.0.1:3334", true)
+  const source = renderPortalPage({ parentOrigin: "http://127.0.0.1:3333", channel: "a".repeat(32) }, true)
     .split("<script>")[1].split("</script>")[0];
   const writes: string[] = [];
   const location = { hash: "#select/2/native-b", replace(value: string) { writes.push(value); this.hash = value; } };
@@ -400,15 +400,15 @@ test("the desktop rail opens the settings page and hands over a create intent fo
 });
 
 test("the native portal forwards a create intent only after a completed settings selection", () => {
-  const managerOrigin = "http://127.0.0.1:3334";
+  const managerOrigin = "http://127.0.0.1:3333";
   const epoch = "a".repeat(64);
-  const view = { serviceEpoch: epoch, spaceId: "hub", generation: 1, channel: "manager-channel" };
+  const view = { serviceEpoch: epoch, spaceId: "hub", generation: 1, channel: "b".repeat(32) };
   const portal = () => {
     const listeners = new Map<string, (event?: unknown) => void>();
     const replies: { data: unknown; origin: string }[] = [];
     const managerWindow = { postMessage: (data: unknown, origin: string) => replies.push({ data, origin }) };
     const location = { origin: "http://127.0.0.1:3333", hash: "", replace(hash: string) { this.hash = hash; } };
-    const script = renderPortalPage({ parentOrigin: location.origin, channel: "b".repeat(32) }, managerOrigin, true)
+    const script = renderPortalPage({ parentOrigin: location.origin, channel: "b".repeat(32) }, true)
       .split("<script>")[1].split("</script>")[0];
     new Script(script + `
 frame=managerFrame;managerReady=true;managerView=${JSON.stringify(view)};
@@ -443,7 +443,7 @@ snapshot=${JSON.stringify({ serviceEpoch: epoch, managerId: "hub", spaces: [] })
   ready.hash("#intent/create/1");
   assert.equal(ready.intents().length, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(ready.intents()[0])), { data: { source: "dsh-spaces-surface-parent", type: "intent",
-    intent: "create", requestId: 1, serviceEpoch: epoch, spaceId: "hub", generation: 1, channel: "manager-channel" },
+    intent: "create", requestId: 1, serviceEpoch: epoch, spaceId: "hub", generation: 1, channel: "b".repeat(32) },
     origin: managerOrigin });
   ready.hash("#intent/create/1");
   assert.equal(ready.intents().length, 1, "the same request id is never forwarded twice");
@@ -614,8 +614,7 @@ test("native failure parsing follows exact trusted native origin/path and reject
 });
 
 test("actual native portal HTTP failure emits a safe fragment consumed by the trusted guest", async () => {
-  const source = renderPortalPage({ parentOrigin: "http://127.0.0.1:3333", channel: "a".repeat(32) },
-    "http://127.0.0.1:3334", true).split("<script>")[1].split("</script>")[0];
+  const source = renderPortalPage({ parentOrigin: "http://127.0.0.1:3333", channel: "a".repeat(32) }, true).split("<script>")[1].split("</script>")[0];
   for (const status of [401, 503]) {
     const writes: string[] = [], timers = new Set<number>();
     let requests = 0;
@@ -1113,14 +1112,14 @@ test("the desktop rail space menu opens settings and hands over a detail intent 
   hostCtrl.stop();
 
   // 2. Portal page forwards #intent/detail/<id>/<spaceId> only after @settings selection, and rejects replays or invalid ids.
-  const managerOrigin = "http://127.0.0.1:3334";
-  const view = { serviceEpoch: epoch, spaceId: "hub", generation: 1, channel: "manager-channel" };
+  const managerOrigin = "http://127.0.0.1:3333";
+  const view = { serviceEpoch: epoch, spaceId: "hub", generation: 1, channel: "b".repeat(32) };
   const makePortal = () => {
     const listeners = new Map<string, (event?: unknown) => void>();
     const replies: { data: unknown; origin: string }[] = [];
     const managerWindow = { postMessage: (data: unknown, origin: string) => replies.push({ data, origin }) };
     const location = { origin: "http://127.0.0.1:3333", hash: "", replace(hash: string) { this.hash = hash; } };
-    const script = renderPortalPage({ parentOrigin: location.origin, channel: "b".repeat(32) }, managerOrigin, true)
+    const script = renderPortalPage({ parentOrigin: location.origin, channel: "b".repeat(32) }, true)
       .split("<script>")[1].split("</script>")[0];
     new Script(script + `
 frame=managerFrame;managerReady=true;managerView=${JSON.stringify(view)};

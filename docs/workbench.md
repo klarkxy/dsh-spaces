@@ -6,7 +6,7 @@
 
 Spaces 安装在现有 DSH Web 或 Desktop 宿主中。初始化后，原应用保留，空间栏用于切换主应用、管理工作台和普通空间。
 
-每个 Home 只有一个 Supervisor 持有 Spaces 管理写权。管理工作台由专用 `spaces-hub` profile 承载；普通空间使用独立 DSH 进程和轻量桥接，不会成为第二个管理器。
+每个 Home 只有一个 Supervisor 持有 Spaces 管理写权。管理工作台由 Supervisor 在自己的回环 HTTP 服务上直接托管，不再占用一个 DSH 进程；普通空间使用独立 DSH 进程和轻量桥接，不会成为第二个管理器。
 
 普通空间只能在 Spaces 中通过直接创建、普通模板或 `.dshspace` 分享导入产生。Spaces 不扫描、收养或修改其他 profile。
 
@@ -34,7 +34,7 @@ Spaces 安装在现有 DSH Web 或 Desktop 宿主中。初始化后，原应用�
 - 管理操作通过认证管理链执行；Desktop 侧栏额外提供受限的单个子空间启停入口，普通子空间及通用嵌入页面不因此获得管理写权。
 - 关闭标签不会停止空间或 Supervisor。由官方 Desktop 启动的 Supervisor 跟随该 Desktop 退出：Desktop 宿主进程结束时，Supervisor 执行一次正常关闭（停止它管理的空间、释放运行权后退出）；关闭失败时记录失败并以非零退出码退出，下一次打开应用按死亡租约正常启动。由 Web 启动的 Supervisor 不受影响；Desktop 附着到已有 Supervisor 时不改变它的生命周期。
 
-主应用、`spaces-hub` 和普通空间是不同角色。主应用不属于可删除、可停止的普通空间。
+主应用、管理工作台和普通空间是不同角色。主应用不属于可删除、可停止的普通空间。旧版本创建的 `spaces-hub` profile 目录不再使用，也不会被删除。
 
 新建空间对话框顶部提供 **空白 / 从模板 / 从文件导入** 三种方式：空白与从模板创建以 **显示名称** 为主输入并自动生成空间标识（支持在折叠的“高级选项”中自定义标识、切换官方 DSH 精确版本或模型来源，并可选择创建后是否直接启动进入）；从文件导入接收 `.dshspace` 分享归档并进入导入预览。版本目录读取失败会直接显示错误并阻止提交。
 
@@ -54,7 +54,7 @@ Browser base 已移除：既有 Browser 空间仍显示并可删除，启动时�
 
 关闭页面不是停止服务。服务失联后不会自动重启、重连、重发管理请求或接管锁。用户再次打开应用可以形成一次新的正常启动，但仍须满足所有权和维护证据规则。
 
-Desktop 错误页的有限手动入口（“重新加载空间界面”与服务启动/重启）仅以 [let-it-crash.md](let-it-crash.md) 为准：前者仅在后台与管理空间仍就绪时以只读方式重建前端壳层控制器，后者先预览受影响空间并明确确认；确认时可选择服务启动后的空间恢复模式。它不续跑任务、不清除证据。
+Desktop 错误页的有限手动入口（“重新加载空间界面”与服务启动/重启）仅以 [let-it-crash.md](let-it-crash.md) 为准：前者仅在后台与工作台仍就绪时以只读方式重建前端壳层控制器，后者先预览受影响空间并明确确认；确认时可选择服务启动后的空间恢复模式。它不续跑任务、不清除证据。
 
 ## 5. 任务、计划与批量操作
 
@@ -83,7 +83,7 @@ queued → running → succeeded / failed / cancelled
 
 同步复制主空间的 `llm-pi-ai` 路由、`llm-deepseek` 配置、默认模型和这些路由引用的 Key。同名路由以主空间为准，空间自己添加的路由保留。预览列出路由、默认模型、Key、跳过项与缺失 Key 的名称；执行前重新读取并比较摘要，变化时在任何写入之前拒绝。运行中空间通过自身 `settings` / `credentials` 接口写入并保持运行，下一次模型请求使用新配置；已停止或异常退出的空间直接写入配置文件；启动中或停止中的空间需等待状态稳定后重试。首处失败保留真实现场，并列出已写入、失败和未执行项。同步之后两边各自独立，主空间再改配置时，需要的话再点一次同步。
 
-“常规”页的模型卡片显示该空间配置文件的已配置、配置不完整或未配置状态，以及默认模型和路由数量。它不代表模型连通性已经验证。登录授权型（OAuth）和表达式路由跳过并列出名称。Browser 空间和管理空间没有这个入口。
+“常规”页的模型卡片显示该空间配置文件的已配置、配置不完整或未配置状态，以及默认模型和路由数量。它不代表模型连通性已经验证。登录授权型（OAuth）和表达式路由跳过并列出名称。Browser 空间和管理工作台没有这个入口。
 
 运行中同步目前只支持可由目标 `credentials` 接口写入的 Key 引用。若主空间使用供应商凭据记录，运行中入口会在任何写入前拒绝；可在正常停止目标空间后，另行发起一次文件同步。
 
@@ -103,7 +103,7 @@ Spaces 内蓝图工作流已于 2026-11-28 移除，旧客户端的蓝图请求�
 
 ## 8. DSH 版本与 Spaces 升级
 
-每个普通空间固定一个精确 DSH 版本，禁止降级。官方基础插件随所选运行时变化，不由 Spaces 作为第三方插件安装进 profile。管理空间跟随宿主运行时。当前基线 SDK 和新空间默认运行时为 `@deepseek-ai/dsh` **0.2.2-rc.1**，最低空间运行时为 `0.2.0-rc.2`（Cordis 4.1.0；宿主 Node ≥24.9，本项目 engines 为 Node 24.21+ 的 24.x 或 26.x）；官方升级指南目前只覆盖到 v0.2.2-alpha.3，rc.1 接缝以版本锁定源码为准。
+每个普通空间固定一个精确 DSH 版本，禁止降级。官方基础插件随所选运行时变化，不由 Spaces 作为第三方插件安装进 profile。当前基线 SDK 和新空间默认运行时为 `@deepseek-ai/dsh` **0.2.2-rc.1**，最低空间运行时为 `0.2.0-rc.2`（Cordis 4.1.0；宿主 Node ≥24.9，本项目 engines 为 Node 24.21+ 的 24.x 或 26.x）；官方升级指南目前只覆盖到 v0.2.2-alpha.3，rc.1 接缝以版本锁定源码为准。
 
 `@klarkxy/dsh-dev-index` 随宿主插件和 view bridge 的组合 patch 以同一行 id 预装：主空间和每个 Web 子空间可用，普通模板与 `.dshspace` 分享不改变这个边界。
 
@@ -115,7 +115,7 @@ Web 空间在空间详情中预览并切换官方版本；不兼容的第三方�
 2. 在管理工作台停止 Spaces 服务；
 3. 重新打开 Spaces。
 
-Supervisor 使用新宿主插件携带的同一组件组，管理插件在管理器启动前对齐。普通既有空间不能仅凭“已经装有桥接”就视为与新组件组版本一致；当前版本状态必须据实判断，不宣称每次启动都会自动重对齐。
+Supervisor 使用新宿主插件携带的同一组件组，工作台 bundle 随该组件组直接发行。普通既有空间不能仅凭“已经装有桥接”就视为与新组件组版本一致；当前版本状态必须据实判断，不宣称每次启动都会自动重对齐。
 
 没有应用内自我更新、一次性启动器交接或升级失败回滚。
 
@@ -125,7 +125,7 @@ Supervisor 使用新宿主插件携带的同一组件组，管理插件在管理
 
 Spaces 在 `<DSH_HOME>/.dsh-spaces-control/logs/` 写入本地 JSONL 诊断日志。`host.jsonl` 记录宿主插件与 Cordis 日志，`supervisor.jsonl` 记录管理服务、管理请求、空间生命周期和子空间输出。每条记录包含 UTC 时间、级别、来源、事件名、进程 ID，以及经过脱敏的消息、上下文或错误堆栈；可以用支持 JSONL 的编辑器按事件名、级别或空间 ID 检索。
 
-打点覆盖 Supervisor 所有权和组件准备、管理空间创建与接入、计划预览和执行、作业阶段、CLI 调用、插件下载/安装/移除、运行时下载/版本校验、空间进程启动/就绪/退出，以及模型同步的写入与读回。阶段事件以 `step.started` / `step.completed` / `step.failed` 记录具体 `step` 和耗时；`operationId` 关联同一请求或作业，`job` 是作业 ID，`space` 是空间 ID。定位失败时先按 `operationId` 或 `job` 收集事件，再查看最后一个完成阶段之后的首个 `error` / `fault`；不会根据日志猜测未知插件归属。
+打点覆盖 Supervisor 所有权和组件准备、计划预览和执行、作业阶段、CLI 调用、插件下载/安装/移除、运行时下载/版本校验、空间进程启动/就绪/退出，以及模型同步的写入与读回。阶段事件以 `step.started` / `step.completed` / `step.failed` 记录具体 `step` 和耗时；`operationId` 关联同一请求或作业，`job` 是作业 ID，`space` 是空间 ID。定位失败时先按 `operationId` 或 `job` 收集事件，再查看最后一个完成阶段之后的首个 `error` / `fault`；不会根据日志猜测未知插件归属。
 
 发布包默认从 `info` 开始，因此只记录关键操作边界、状态和失败，不保留 `debug` 的请求/阶段起始细节或子空间普通输出。需要完整调用时序时，在开发构建中使用默认 `debug` 级别。子空间 Remote 调用只记录 `remote.*` 的方法、目标、状态与耗时，不记录参数和响应载荷。
 
@@ -163,7 +163,7 @@ Spaces 在 `<DSH_HOME>/.dsh-spaces-control/logs/` 写入本地 JSONL 诊断日�
 
 ## English summary
 
-DSH Spaces uses one Supervisor per Home, a dedicated manager profile and independent ordinary-space processes. The original host remains in place; presentation never grants management authority.
+DSH Spaces uses one Supervisor per Home, which also serves the management workbench, and independent ordinary-space processes. The original host remains in place; presentation never grants management authority.
 
 Use [the installation guide](plugin-standard-install.md) to install and initialize. Closing a tab does not stop the service. Mutations use protocol 2 epochs and revisions, dangerous operations use preview then execute, and interrupted jobs are never replayed.
 

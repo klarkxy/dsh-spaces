@@ -1,6 +1,5 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import type { Context } from "@deepseek-ai/cordis";
 import { canonicalHome } from "../../../../src/adapters/node/home/home-operation-lock";
 import { bindDshCli, isCompatibleDshCliVersion } from "../../../../src/adapters/node/products/spaces-service";
@@ -68,6 +67,10 @@ const spaceActions = new Set<string>();
 const IDENTITY_DAMAGED = "Manager identity is damaged or ambiguous and cannot be guessed.";
 const HANDOFF_FAILED = "The workbench entry handoff could not be minted.";
 const ENTRY_UNAVAILABLE = WORKBENCH_ENTRY_UNAVAILABLE;
+
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 export interface WorkbenchHostRuntimeOptions extends HostIdentityInput {
   payloadRoot?: string;
@@ -181,10 +184,6 @@ export class WorkbenchHostRuntime {
     return { recorded };
   }
 
-  get shouldRegisterManager(): boolean {
-    return this.identity.role === "manager" && !this.identity.recoveryRequired && this.identity.confirmed;
-  }
-
   /**
    * Confirmed main host that may expose Creator tools: the operator's own
    * web/desktop profile, never a child space and never the manager profile.
@@ -196,11 +195,6 @@ export class WorkbenchHostRuntime {
     if (!identity.confirmed || identity.recoveryRequired || !identity.home) return false;
     if (identity.role === "manager") return false;
     return identity.profileId === "web" || identity.profileId === "desktop";
-  }
-
-  get canColdStart(): boolean {
-    if (this.identity.recoveryRequired || !this.identity.confirmed) return false;
-    return this.identity.role === "manager";
   }
 
   qualifiesForAutomaticDesktopLaunch(): boolean {
@@ -350,7 +344,7 @@ export class WorkbenchHostRuntime {
     const key = resolve(home);
     const existing = inflight.get(key);
     if (existing) return existing;
-    const pending = this.connectSupervisor(this.canColdStart).finally(() => {
+    const pending = this.connectSupervisor(false).finally(() => {
       if (inflight.get(key) === pending) inflight.delete(key);
     });
     inflight.set(key, pending);
@@ -426,7 +420,7 @@ export class WorkbenchHostRuntime {
     watch?: StartupWatch,
   ): Promise<WorkbenchInitializeResult | null> {
     const deadline = Date.now() + (this.options.supervisorTimeoutMs ?? 240_000);
-    let reasons = ["The manager did not become ready before the startup deadline."];
+    let reasons = ["The Spaces service did not become ready before the startup deadline."];
     let seen: import("../../../../src/shared/workbench-startup").WorkbenchStartupStatus | null = null;
     const read = <T>(load: (signal: AbortSignal) => Promise<T>): Promise<T> => observeStartupRead(load, deadline - Date.now());
     const fail = (
@@ -446,7 +440,7 @@ export class WorkbenchHostRuntime {
       if (state.reasons.length) reasons = [...state.reasons];
       const manager = state.spaces.find(space => space.id === state.managerId);
       if ((state.maintenance && [...state.jobs].reverse().find(job => job.kind === "plan.execute")?.status === "failed") || state.availability === "unavailable" || state.serviceEpoch !== endpoint?.serviceEpoch || manager?.status === "crashed") {
-        const next = state.reasons.length ? reasons : ["The manager launch or its owning service is unavailable."];
+        const next = state.reasons.length ? reasons : ["The Spaces service or its owning supervisor is unavailable."];
         return fail(next, null, state, seen);
       }
       // An already-running manager is healthy on its own. Do not call startupStatus.
@@ -494,40 +488,6 @@ export class WorkbenchHostRuntime {
   ): WorkbenchInitializeResult {
     watch?.({ kind: "terminal", failure, reasons: [...reasons], serviceEpoch, managerId, status });
     return this.initializeFailure(reasons);
-  }
-
-  async managerApi(): Promise<WorkbenchApi> {
-    if (!this.shouldRegisterManager) {
-      throw new Error("workbench/forbidden");
-    }
-    if (this.api && this.endpoint) {
-      let matched = false;
-      try {
-        matched = await pingSupervisorState(this.endpoint, this.options.fetch, this.options.supervisorTimeoutMs);
-      } catch (error) {
-        throw new Error(publicObservationReason(error));
-      }
-      if (matched) return this.api;
-      throw new Error(STARTUP_EPOCH_MISMATCH);
-    }
-    const home = this.identity.home;
-    if (!home) throw new Error("workbench/unavailable");
-    const pending = inflight.get(resolve(home));
-    if (pending) {
-      await pending;
-      if (this.api) return this.api;
-    }
-    const attached = await attachExistingSupervisor({
-      home,
-      allowRealHome: this.options.allowRealHome === true,
-      fetch: this.options.fetch,
-      timeoutMs: this.options.supervisorTimeoutMs,
-    });
-    if ("endpoint" in attached) {
-      await this.remember(attached.endpoint);
-      return this.api!;
-    }
-    throw new Error("workbench/unavailable");
   }
 
   private async runInitialize(home: string): Promise<WorkbenchBootstrapResult> {
@@ -935,7 +895,7 @@ export class WorkbenchHostRuntime {
     }
     const waiting = await this.waitForManager(api, endpoint, (event) => this.observeLaunch(record, event));
     if (generation !== this.connectionGeneration) throw new Error("The connection belongs to the service being manually restarted.");
-    if (waiting) throw new Error(waiting.reasons.join("\n") || "The manager did not become ready.");
+    if (waiting) throw new Error(waiting.reasons.join("\n") || "The Spaces service did not become ready.");
     if (record) {
       updateLaunch(record, (row) => {
         if (row.phase === "failed" || row.phase === "stopped" || row.phase === "ready") return;

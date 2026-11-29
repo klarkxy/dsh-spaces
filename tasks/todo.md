@@ -6,9 +6,9 @@
 
 用户授权修订故障政策（故障只影响所属空间、可释放确认属于自己的资源、致命失败就退出、回收持有者已死亡的锁），执行顺序 A→B→C→D；spaces_ui_* 与 playwright-core 直接移除。#25（xp-compatibility、message-bus 有生产调用方）与 #28（`llm.apiKeyHint` 不存在）的事实更正已评论到 issue。
 
-- [ ] A：#24 永久自锁与停机账本，加 #28 Creator 失败缓存。文档已改：`AGENTS.md`、`let-it-crash.md`、`architecture.md`、CHANGELOG。代码完成，test / test:workbench / test:workbench:recovery / test:spaces / test:llm、三项 typecheck 与 build 通过（未跑 browser 组与 check:all）；真实 Desktop 待验。
+- [x] A：#24 永久自锁与停机账本，加 #28 Creator 失败缓存（`d3f845e`）。
 - [x] B：#25 移除 Blueprint、Browser base 与在线快照（保留 xp-compatibility、message-bus 与单空间配置备份；快照 worker 改名为 runtime-install-worker）；#26 头像与品牌图改为 WebP，24MB 原图移出仓库，分发构建压缩 client。文档已对齐，`docs/blueprint.md` 归档。test:workbench 中 startup-observation 的 700ms 墙钟用例在满载下偶发超时，单独运行通过，归入已跟踪的计时敏感用例。
-- [ ] C：#27 裁撤 spaces-hub（连同 manager-bootstrap 门禁）。spaces_ui_* 与 playwright-core 已移除（分发插件目录约 19.1MB → 5.6MB）；同批修复 B 阶段两处回归（创建空间漏传 `base`、`dsh-client-ui-primitives` 不再被 blueprint 间接安装）。
+- [x] C：#27 spaces_ui_* / Playwright 已移除（`efe13cb`）；spaces-hub 进程裁撤、工作台由 Supervisor 同源托管、遗留 bootstrap 标记归档与旧 profile 保留已完成。最终 `check:all` 15/15 通过（含 28 项浏览器用例、包预检和发布检查）；真实 Desktop/Web 仍待实机验收。
 - [ ] D：#28 控制面合并、#29 侧边栏/SSE/i18n、#30 Node 版本区间（先查清 24.21 下限的原因）与源码门禁。
 
 ## 2026-11-27 正常停机恢复与 Creator 死宿主回收
@@ -28,7 +28,7 @@
 - [x] 前端失败报告补充有界 `visibility`（当前状态与最近变化时间），`host.client-failed` 日志上下文记录 `visibilityState`/`visibilityChangedAt`；缺失证据时记录 `null`。
 - [ ] 真实 Desktop 待验：息屏/Modern Standby 时 Electron webview 是否真的报告 hidden；下一次同类失败看 `visibilityState`/`visibilityChangedAt`。
 - [x] 在本机 Electron 44.7.0 实验中观察到同站异端口 iframe 带 `Origin-Agent-Cluster: ?1` 会进入独立渲染进程并脱离 P0 主线程；首个带头的 P3 文档导航到无头路径后仍保持独立进程。默认 sandbox 在此环境退出，实验使用 `--no-sandbox`；原始数据留在 `.sandbox/exp-oac/`。
-- [ ] 普通子空间视图首个文档改为 view-bridge 入口路由 `/__dsh-spaces/view-entry`（带 `Origin-Agent-Cluster: ?1`，再 `location.replace("/")`），使子空间页面崩溃或长任务不再拖垮 portal/manager；管理空间保持 `/`。子空间 OOPIF 崩溃目前只在该空间位置显示崩溃页，框架不感知也不留证，另需设计。真实 Desktop 待验。
+- [ ] 普通子空间视图首个文档改为 view-bridge 入口路由 `/__dsh-spaces/view-entry`（带 `Origin-Agent-Cluster: ?1`，再 `location.replace("/")`），使子空间页面崩溃或长任务不再拖垮 portal/workbench。子空间 OOPIF 崩溃目前只在该空间位置显示崩溃页，框架不感知也不留证，另需设计。真实 Desktop 待验。
 - [x] 结论：原生外层 90 秒 `selection-timeout` 保持框架级失败，不收窄到目标空间。portal 内层 35 秒选择期限已按空间返回 `selection-rejected`；外层只在 guest/portal 自身无应答时触发，归属到目标空间属于猜测。
 
 ## 2026-11-24 Desktop 桥接诊断、热重载生命周期与仅前端重载
@@ -87,7 +87,7 @@
 - [ ] 最终 0.5.0 制品验收：真实 Desktop 加载后的删除/新建验收；失败空间与作业保留，不自动补配置或重放。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 新空间无模型与自定义图标同屏报插件路径错误。
 - [ ] 主空间模型配置一次性同步（删除 `@dsh-spaces/llm-bridge` 与实时 LLM 委派）：原有一次性同步已完成隔离 `dsh web` 验收；批次 1 的运行中免停机同步、下一次请求生效和摘要预览仍需在真实 Desktop 与隔离实例实测，旧空间首次启动卸载退役包同样待验。
 - [ ] 空间注意光晕：三种空间栏按 `dsh-spaces:space-attention` 通道投影待审批/待提问状态；已有空间的 view-bridge 需按新组件组重新对齐才会上报（此前为 `unknown`、无光晕），真实 Desktop 尚未实测。
-- [ ] 真实 Desktop EXE 与 `cordis` 会话内的 `spaces_plan` / `spaces_execute` / `spaces_ui_*` 审批端到端尚未实测。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 主空间空间总控插件设计。
+- [ ] 真实 Desktop EXE 与 `cordis` 会话内的 `spaces_plan` / `spaces_execute` 审批端到端尚未实测。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 主空间空间总控插件设计。
 - [ ] `plugin.live.*` 对真实子 DSH 进程（真实 cookie 交换 + 真实 `pluginManager`）的端到端冒烟尚未执行。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 主空间空间总控插件设计。
 
 ## 2026-11-10 文案与文档维护态收敛

@@ -44,11 +44,10 @@ export class SpaceRunRegistry {
     return current;
   }
 
-  childViewEnv(profile: string, ctx: { managerId: string | null; origin: string; managerOrigin: string | null; currentEpoch: string }): NodeJS.ProcessEnv {
+  childViewEnv(profile: string, ctx: { origin: string; currentEpoch: string }): NodeJS.ProcessEnv {
     const generation = String(this.generation(profile));
     const view = this.views.get(profile);
-    const parent =
-      profile === ctx.managerId ? ctx.origin : ctx.managerOrigin ?? ctx.origin;
+    const parent = ctx.origin;
     return {
       DSH_SPACES_SUPERVISOR_ORIGIN: ctx.origin,
       [VIEW_ENV.parent]: parent,

@@ -41,13 +41,10 @@ export class WorkbenchPortalGrants {
   }
 }
 
-export function portalCsp(audience: SpaceHostAudience, managerOrigin: string): string {
+export function portalCsp(audience: SpaceHostAudience): string {
   const valid = parseSpaceHostAudience(audience);
-  if (!valid || !parseSpaceHostAudience({ parentOrigin: managerOrigin, channel: valid.channel })) {
-    throw new Error("Invalid space-host audience or manager.");
-  }
-  return "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self' "
-    + managerOrigin + "; frame-ancestors " + valid.parentOrigin;
+  if (!valid) throw new Error("Invalid space-host audience.");
+  return "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self'; frame-ancestors " + valid.parentOrigin;
 }
 
 /**
@@ -55,9 +52,9 @@ export function portalCsp(audience: SpaceHostAudience, managerOrigin: string): s
  * Keep the actual manager and its children in their existing origin chain. A parent selection
  * only opens an already-running view; management remains an explicit action inside the manager.
  */
-export function renderPortalPage(audience: SpaceHostAudience, managerOrigin: string, native = false): string {
-  portalCsp(audience, managerOrigin);
-  const config = JSON.stringify({ ...audience, managerOrigin }).replaceAll("<", "\\u003c");
+export function renderPortalPage(audience: SpaceHostAudience, native = false): string {
+  portalCsp(audience);
+  const config = JSON.stringify(audience).replaceAll("<", "\\u003c");
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Spaces presentation</title>
 <style>html,body{margin:0;width:100%;height:100%;overflow:hidden}iframe{border:0;width:100%;height:100%;display:block}#status{font:14px system-ui;padding:20px}</style></head><body><div id="status" role="status">Spaces</div><script>
 "use strict";
@@ -223,7 +220,7 @@ function forwardSelection() {
   frame.contentWindow.postMessage({ source: "dsh-spaces-surface-parent", type: "select", requestId: request.requestId,
     serviceEpoch: managerView.serviceEpoch, spaceId: managerView.spaceId, generation: managerView.generation,
     channel: managerView.channel, target: request.spaceId,
-    ...(request.targetGeneration === undefined ? {} : { targetGeneration: request.targetGeneration }) }, audience.managerOrigin);
+    ...(request.targetGeneration === undefined ? {} : { targetGeneration: request.targetGeneration }) }, location.origin);
   clearTimeout(selectionTimer);
   selectionTimer = setTimeout(() => {
     if (pending === request) {
@@ -240,37 +237,28 @@ async function ensureManager() {
   if (!row) { if (pending) rejected(pending.requestId); pending = null; return; }
   preparing = true;
   try {
-    const view = await api("view", { spaceId: row.id });
-    if (stopped) return;
-    if (!view || view.spaceId !== row.id || view.generation !== row.generation || view.serviceEpoch !== snapshot.serviceEpoch ||
-        view.entryOrigin !== location.origin || view.origin !== audience.managerOrigin ||
-        view.entryPath !== "/view/" + row.id + "/" + row.generation ||
-        typeof view.channel !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(view.channel)) { fail("manager-view-invalid"); return; }
-    managerView = view;
+    managerView = { serviceEpoch: snapshot.serviceEpoch, spaceId: row.id, generation: row.generation, channel: audience.channel, origin: location.origin };
     frame = document.createElement("iframe");
     frame.title = "Spaces workbench";
     frame.referrerPolicy = "no-referrer";
-    // /view starts on the Supervisor and navigates to the verified manager.
-    // A bare directive defaults to the initial src origin, which excludes it.
-    frame.allow = "clipboard-write " + view.origin;
-    frame.src = view.entryOrigin + view.entryPath + "?epoch=" + encodeURIComponent(view.serviceEpoch) + "&dsh-spaces-contained=1" + (native ? "&dsh-spaces-native=1" : "");
+    frame.allow = "clipboard-write";
+    frame.src = "/workbench/" + audience.channel + (native ? "?native=1" : "");
     frame.addEventListener("load", () => {
       navEmit("iframe-load");
       if (stopped) return;
-      frame.contentWindow.postMessage({ source: "dsh-spaces-view-parent", type: "ping", serviceEpoch: view.serviceEpoch,
-        spaceId: view.spaceId, generation: view.generation, channel: view.channel }, view.origin);
+      frame.contentWindow.postMessage({ source: "dsh-spaces-view-parent", type: "ping", serviceEpoch: managerView.serviceEpoch,
+        spaceId: managerView.spaceId, generation: managerView.generation, channel: managerView.channel }, location.origin);
     });
     navEmit("iframe-append");
     document.getElementById("status").remove(); document.body.append(frame);
     readyTimer = setTimeout(() => { if (!managerReady) { navEmit("deadline", { stage: "view" }); fail("view-ready-timeout"); } }, 35000);
-  } catch (error) { fail(error instanceof RequestFailure && error.diagnostic.code !== "portal/response-invalid" ? "manager-view-request" : "manager-view-invalid",
-    error instanceof RequestFailure ? error.diagnostic : {}); } finally { preparing = false; }
+  } catch (error) { fail("manager-view-request"); } finally { preparing = false; }
 }
 window.addEventListener("message", event => {
   if (stopped) return;
   const message = event.data;
   if (!message || typeof message !== "object" || Array.isArray(message)) return;
-  if (frame && event.source === frame.contentWindow && event.origin === audience.managerOrigin && managerView &&
+  if (frame && event.source === frame.contentWindow && event.origin === location.origin && managerView &&
       message.serviceEpoch === managerView.serviceEpoch && message.spaceId === managerView.spaceId &&
       message.generation === managerView.generation && message.channel === managerView.channel) {
     // A request to SHOW a Desktop confirmation, never authority to stop anything.
@@ -343,7 +331,7 @@ function forwardCreateIntent(requestId) {
   if (!managerReady || !frame || !managerView || pending || lastNativeTarget !== "@settings") return;
   frame.contentWindow.postMessage({ source: "dsh-spaces-surface-parent", type: "intent", intent: "create", requestId,
     serviceEpoch: managerView.serviceEpoch, spaceId: managerView.spaceId, generation: managerView.generation,
-    channel: managerView.channel }, audience.managerOrigin);
+    channel: managerView.channel }, location.origin);
 }
 function forwardDetailIntent(detailIntent) {
   if (detailIntent.requestId <= lastNativeIntent) return;
@@ -353,7 +341,7 @@ function forwardDetailIntent(detailIntent) {
   frame.contentWindow.postMessage({ source: "dsh-spaces-surface-parent", type: "intent", intent: "detail",
     requestId: detailIntent.requestId, targetSpaceId: detailIntent.spaceId,
     serviceEpoch: managerView.serviceEpoch, spaceId: managerView.spaceId, generation: managerView.generation,
-    channel: managerView.channel }, audience.managerOrigin);
+    channel: managerView.channel }, location.origin);
 }
 function refreshWhenVisible() {
   if (typeof document !== "undefined" && document.visibilityState !== "hidden") void refresh();
