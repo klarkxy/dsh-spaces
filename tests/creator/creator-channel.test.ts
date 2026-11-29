@@ -11,7 +11,9 @@ import {
   type CreatorPlan,
 } from "../../src/shared/creator.ts";
 import { parseInstallSpec } from "@deepseek-ai/dsh-plugin-manager";
+import { Context } from "@deepseek-ai/cordis";
 import { SupervisorCreator, type SupervisorCreatorPorts } from "../../src/adapters/node/supervisor/creator.ts";
+import { MainSpaceCreatorService } from "../../packages/plugin/src/host/main-space-creator.ts";
 import { SupervisorLifecycle } from "../../src/adapters/node/supervisor/lifecycle.ts";
 import { SupervisorSpaces } from "../../src/adapters/node/supervisor/spaces.ts";
 import { SpaceRunRegistry } from "../../src/adapters/node/supervisor/space-runs.ts";
@@ -400,6 +402,7 @@ test("issue requires the host bearer and mints a scope that gates business ops",
   });
   assert.equal(second.body.ok, false);
   assert.equal(second.body.error?.code, "creator/conflict");
+  assert.match(second.body.error?.message ?? "", /already in use by the "web" main host/);
 
   const context = await call(fx, "context", scope, {});
   assert.equal(context.body.ok, true, JSON.stringify(context.body));
@@ -1027,6 +1030,64 @@ test("a live previous identity listener keeps the registration conflict", async 
     profile: "web",
   });
   assert.equal(denied.body.error?.code, "creator/conflict");
+  assert.match(denied.body.error?.message ?? "", /already in use by the "web" main host/);
+});
+
+test("a desktop main host is refused while the web host holds the Home", async () => {
+  const home = tempHome();
+  writeProfile(home, "web");
+  writeProfile(home, "desktop");
+  const fx = makePorts(home);
+  await serve(fx);
+  const webListener = await startIdentityServer({ home, profile: "web" });
+  const issued = await issue(fx, webListener, "web");
+  const desktopListener = await startIdentityServer({ home, profile: "desktop" });
+  const denied = await call(fx, "issue", HOST_BEARER, {
+    origin: desktopListener.origin,
+    bearer: desktopListener.bearer,
+    home: fx.home,
+    profile: "desktop",
+  });
+  assert.equal(denied.body.error?.code, "creator/conflict");
+  assert.match(denied.body.error?.message ?? "", /already in use by the "web" main host/);
+
+  const context = await call(fx, "context", issued.scopes.creator!, {});
+  assert.equal(context.body.ok, true, JSON.stringify(context.body));
+});
+
+test("a desktop host attach is refused while the web host holds the Home", async () => {
+  const home = tempHome();
+  writeProfile(home, "web");
+  writeProfile(home, "desktop");
+  const fx = makePorts(home);
+  await serve(fx);
+  const endpoint = {
+    origin: fx.ports.origin(),
+    bearer: HOST_BEARER,
+    protocolVersion: 2 as const,
+    homeId: "h".repeat(64),
+    serviceEpoch: fx.ports.currentServiceEpoch(),
+  };
+  const webCtx = new Context();
+  const desktopCtx = new Context();
+  webCtx.provide("profileContext", { home, name: "web" });
+  desktopCtx.provide("profileContext", { home, name: "desktop" });
+  const web = new MainSpaceCreatorService(webCtx);
+  const desktop = new MainSpaceCreatorService(desktopCtx);
+  try {
+    await web.attach(endpoint);
+    await assert.rejects(
+      () => desktop.attach(endpoint),
+      /creator\/conflict: This Home is already in use by the "web" main host/,
+    );
+    const context = await web.context();
+    assert.equal(context.serviceEpoch, endpoint.serviceEpoch);
+  } finally {
+    await desktop.close();
+    await web.close();
+    await desktopCtx.fiber.dispose();
+    await webCtx.fiber.dispose();
+  }
 });
 
 test("a previous origin that rejects the old bearer is reclaimed as dead", async () => {
@@ -1061,6 +1122,7 @@ test("a hanging previous identity probe remains a conflict", async () => {
     profile: "web",
   });
   assert.equal(denied.body.error?.code, "creator/conflict");
+  assert.match(denied.body.error?.message ?? "", /"web" main host, which did not answer the liveness check/);
   assert.ok(Date.now() - started >= 1_400, "the hung probe must wait for its bounded timeout");
 });
 
@@ -1124,4 +1186,5 @@ test("a previous identity server error remains a conflict instead of a reclaim",
     profile: "web",
   });
   assert.equal(denied.body.error?.code, "creator/conflict");
+  assert.match(denied.body.error?.message ?? "", /"web" main host, which did not answer the liveness check/);
 });

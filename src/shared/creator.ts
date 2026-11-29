@@ -46,7 +46,7 @@ export type CreatorOperation = (typeof CREATOR_OPS)[number];
 export const CREATOR_ERROR = {
   'creator/invalid-input': 'The request is not a valid creator operation.',
   'creator/not-found': 'That item was not found.',
-  'creator/conflict': 'A different main identity is already registered for this service epoch.',
+  'creator/conflict': 'This Home is already in use by another main host.',
   'creator/unregistered': 'The registration id does not match the active registration.',
   'creator/request-conflict': 'A job with this request id already exists for a different creator plan.',
   'creator/plan-expired': 'The preview expired. Request a new preview.',

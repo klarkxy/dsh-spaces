@@ -29,6 +29,8 @@ DSH Spaces 是安装进兼容 DSH Web 或 Desktop 的多空间插件，没有独
 
 主空间（web/desktop profile）在 Creator（`cordis` preset）下获得四个宿主工具：`spaces_context`、`spaces_create_preview`、`spaces_create_execute`、`spaces_job`。它们只通过 Supervisor 的独立 Creator scope 调用，不走管理 Remote，也不依赖 LLM 服务；scope 只对 `context`/`createPreview`/`createExecute`/`job` 有效，不进会话、日志或端点记录。
 
+同一 Home 同时只服务一个主宿主。另一个 web/desktop 宿主接入时以 `creator/conflict` 失败，错误指明占用 Home 的宿主 profile；只有旧宿主身份端点拒绝连接或身份证明失败时才回收注册。不支持多个主宿主共用同一 Home。
+
 创建语义是单个不可取消的组合作业：prepare（含运行时安装）→ create → view-bridge → models-sync（仅 `main` 模型源：从主空间复制一次模型配置）→ 逐项插件安装并读回校验 → 可选 start。预览把输入冻结成一次性计划，绑定服务纪元、状态版本和过期时间；执行在独立 `approveEscalation` 闸门后按 requestId 串行。首个失败即停止：已完成步骤保留为真实结果，未运行步骤保持 `not-run`，不重试、不回滚、不续跑。插件来源只允许 npm 精确版本或 GitHub 完整 commit（可带安全子目录），install script 只在审批明确列出的 `allowBuilds` 键下运行。
 
 ### 2.2 主空间空间总控

@@ -17,6 +17,7 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
   - A failed or interrupted offline plugin change, an interrupted component alignment and a live leftover process now affect only their own space. Plugin-change journals and alignment markers move to `.dsh-spaces-control/failures/` and are reported; the service and other spaces keep working. A leftover process whose owner is proven dead no longer blocks that space's next start.
 - The clean-stop ledger is deleted only by a launch that actually resumes running spaces; "startup settings only" and "service only" keep it, and its spaces carry into the next normal shutdown unless the user started or stopped them meanwhile.
 - A failed Creator registration (for example `creator/conflict`) is reported for that call only; the next tool call issues a new registration instead of replaying the old failure until restart (issue #28).
+- A `creator/conflict` now names the main host profile that holds the Home and says to close it first; a Home still serves only one main host (issue #28).
 
 ### Removed
 

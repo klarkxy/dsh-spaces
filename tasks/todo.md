@@ -14,6 +14,7 @@
 - [x] B：#25 移除 Blueprint、Browser base 与在线快照（保留 xp-compatibility、message-bus 与单空间配置备份；快照 worker 改名为 runtime-install-worker）；#26 头像与品牌图改为 WebP，24MB 原图移出仓库，分发构建压缩 client。文档已对齐，`docs/blueprint.md` 归档。test:workbench 中 startup-observation 的 700ms 墙钟用例在满载下偶发超时，单独运行通过，归入已跟踪的计时敏感用例。
 - [x] C：#27 spaces_ui_* / Playwright 已移除（`efe13cb`）；spaces-hub 进程裁撤、工作台由 Supervisor 同源托管、遗留 bootstrap 标记归档与旧 profile 保留已完成。最终 `check:all` 15/15 通过（含 28 项浏览器用例、包预检和发布检查）；真实 Desktop/Web 仍待实机验收。
 - [ ] D：#28 控制面合并、#29 侧边栏/SSE/i18n、#30 Node 版本区间与源码门禁。
+  - [x] D1d：#28 维持 Home 单主宿主独占，不做多主宿主共存；`creator/conflict` 指明占用宿主 profile 与处理方式，补跨宿主（web 占用、desktop 拒绝）与宿主侧接入失败测试。
   - [x] D2a：支持区间降为 Node 24.9+（24.x）或 26.x，对齐官方宿主下限；CI 改为 24.9.0/26.10.0。
   - [x] D2b-1：源码字符串门禁改为运行时行为断言或删除（已有行为覆盖）；保留 core 依赖边界、web 写路径与 `--dsw-*` token 三处静态 lint，包预检仍检查制品默认日志级别。
   - [x] D2b-2：维护服务六层继承改为组合，`WorkbenchMaintenance` 公有 API 与执行语义不变；维护用例与 recovery 通过，满载目标命令中三例网络夹具/端口分配计时敏感失败单独运行通过。客户端 `WorkbenchController` 九层链随 #29 状态内核一并重构。

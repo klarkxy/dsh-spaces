@@ -255,12 +255,17 @@ export class SupervisorCreator {
       const current = this.registration;
       if (current === previous) {
         if (verdict !== "dead") {
-          throw new CreatorPublicError("creator/conflict", "A creator registration is already active for this service epoch.");
+          throw new CreatorPublicError(
+            "creator/conflict",
+            verdict === "alive"
+              ? `This Home is already in use by the "${previous.profile}" main host. Close it before opening this Home from another host.`
+              : `This Home is registered to the "${previous.profile}" main host, which did not answer the liveness check. Close it before opening this Home from another host.`,
+          );
         }
         this.retireRegistration(previous);
         reclaimedPrevious = previous;
       } else if (current !== undefined) {
-        throw new CreatorPublicError("creator/conflict", "A creator registration is already active for this service epoch.");
+        throw new CreatorPublicError("creator/conflict", `This Home is already in use by the "${current.profile}" main host. Close it before opening this Home from another host.`);
       }
     }
     const creatorScope = randomBytes(32).toString("hex");
