@@ -6,7 +6,9 @@ import { applyXpEmbedCompatibility, XP_PACKAGE_NAME, XP_SUPPORTED_VERSION } from
 import { installSpecFor, pendingBuildKeys, writeBuildPolicy } from "../../products/plugin-exact-source";
 import { WorkbenchJobAbortError, WorkbenchJobError, type WorkbenchJobContext, type WorkbenchJobErrorCode } from "../workbench-jobs";
 import type { MaintenanceLivePluginInput } from "../workbench-maintenance-ports";
-import { MaintenanceCore } from "./core";
+import type { MaintenanceContext } from "./context";
+import type { PluginMutationJournalStore } from "./plugin-mutation-journal";
+import type { MaintenancePluginSource } from "./plugin-source";
 import { PluginBatchItemError, WorkbenchMaintenanceError } from "./errors";
 import { verifyPluginReadback } from "./plugin-readback";
 import type { PluginMutationExpected, ResolvedCommand } from "./types";
@@ -40,8 +42,14 @@ const LIVE_REFUSAL_JOB_CODES: Partial<Record<ControlErrorCode, WorkbenchJobError
  * with the mutation journal and read-back verification. `cleanup-manager`
  * remains stop-mutate-restart because the manager package is guarded.
  */
-export class MaintenancePluginBatch extends MaintenanceCore {
-  protected async runPluginInstall(
+export class MaintenancePluginBatch {
+  constructor(
+    private readonly ctx: MaintenanceContext,
+    private readonly source: MaintenancePluginSource,
+    private readonly journal: PluginMutationJournalStore,
+  ) {}
+
+  async runPluginInstall(
     command: Extract<ResolvedCommand, { kind: "plugin.install" }>,
     ctx: WorkbenchJobContext,
     planId: string,
@@ -63,16 +71,16 @@ export class MaintenancePluginBatch extends MaintenanceCore {
         async () => {
           ctx.phase("download");
           ctx.message(`Downloading ${command.packageName}@${command.version}.`);
-          const spec = await this.ensureExactNpmLibrary(command.catalogId, command.packageName, command.version);
-          this.throwIfAborted(ctx);
+          const spec = await this.source.ensureExactNpmLibrary(command.catalogId, command.packageName, command.version);
+          this.ctx.throwIfAborted(ctx);
           markIrreversible();
           ctx.cancellable(false);
           ctx.phase("install");
           ctx.message(`Installing ${command.packageName}@${command.version}.`);
           const batch = await runBatch(offlineIds, async (spaceId) => {
-            await this.pluginAddImpl(this.ports.home, spaceId, spec);
+            await this.ctx.pluginAddImpl(this.ctx.ports.home, spaceId, spec);
             if (command.packageName === XP_PACKAGE_NAME && command.version === XP_SUPPORTED_VERSION) {
-              applyXpEmbedCompatibility(this.ports.home, spaceId);
+              applyXpEmbedCompatibility(this.ctx.ports.home, spaceId);
             }
           });
           if (batch.failed) {
@@ -109,7 +117,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
    * read-back against the pinned source. No catalog resolution or download
    * step happens for this kind.
    */
-  protected async runPluginInstallSpec(
+  async runPluginInstallSpec(
     command: Extract<ResolvedCommand, { kind: "plugin.install.spec" }>,
     ctx: WorkbenchJobContext,
     planId: string,
@@ -135,9 +143,9 @@ export class MaintenancePluginBatch extends MaintenanceCore {
           ctx.cancellable(false);
           ctx.phase("install");
           ctx.message(`Installing ${plugin.packageName}.`);
-          writeBuildPolicy(join(this.ports.home, "profiles", command.spaceId), plugin.approvedBuilds);
+          writeBuildPolicy(join(this.ctx.ports.home, "profiles", command.spaceId), plugin.approvedBuilds);
           try {
-            await this.pluginAddImpl(this.ports.home, command.spaceId, installSpecFor(plugin));
+            await this.ctx.pluginAddImpl(this.ctx.ports.home, command.spaceId, installSpecFor(plugin));
           } catch (error) {
             const pending = pendingBuildKeys(error instanceof Error ? error.message : String(error));
             if (pending.length) {
@@ -148,7 +156,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
             throw error;
           }
           if (plugin.kind === "npm" && plugin.packageName === XP_PACKAGE_NAME && plugin.version === XP_SUPPORTED_VERSION) {
-            applyXpEmbedCompatibility(this.ports.home, command.spaceId);
+            applyXpEmbedCompatibility(this.ctx.ports.home, command.spaceId);
           }
         },
       );
@@ -169,7 +177,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
     );
   }
 
-  protected async runPluginRemove(
+  async runPluginRemove(
     command: Extract<ResolvedCommand, { kind: "plugin.remove" }>,
     ctx: WorkbenchJobContext,
     planId: string,
@@ -188,7 +196,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
           ctx.cancellable(false);
           ctx.phase("remove");
           ctx.message(`Removing ${command.packageName}.`);
-          await this.pluginRemoveImpl(this.ports.home, command.spaceId, command.packageName);
+          await this.ctx.pluginRemoveImpl(this.ctx.ports.home, command.spaceId, command.packageName);
         },
       );
       return;
@@ -208,7 +216,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
     );
   }
 
-  protected async runPluginToggle(
+  async runPluginToggle(
     command: Extract<ResolvedCommand, { kind: "plugin.toggle" }>,
     ctx: WorkbenchJobContext,
     planId: string,
@@ -233,19 +241,19 @@ export class MaintenancePluginBatch extends MaintenanceCore {
           ctx.cancellable(false);
           ctx.phase("toggle");
           ctx.message(`${command.enabled ? "Installing" : "Removing"} ${command.packageName}.`);
-          await this.setSpacePluginImpl(
-            this.ports.home,
+          await this.ctx.setSpacePluginImpl(
+            this.ctx.ports.home,
             command.spaceId,
             command.pluginId,
             command.enabled,
-            (name) => this.ports.statusOf(name) === "running",
+            (name) => this.ctx.ports.statusOf(name) === "running",
           );
         },
       );
       return;
     }
     const installSpec = command.enabled
-      ? this.resolveToggleLiveSpec(command.pluginId, command.packageName)
+      ? this.source.resolveToggleLiveSpec(command.pluginId, command.packageName)
       : undefined;
     return this.executeLivePlugins(
       [command.spaceId],
@@ -265,7 +273,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
     );
   }
 
-  protected async runCleanupManager(
+  async runCleanupManager(
     command: Extract<ResolvedCommand, { kind: "plugin.cleanup-manager" }>,
     ctx: WorkbenchJobContext,
     planId: string,
@@ -281,7 +289,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
         ctx.cancellable(false);
         ctx.phase("cleanup");
         ctx.message(`Removing ${command.packageName}.`);
-        await this.pluginRemoveImpl(this.ports.home, command.spaceId, command.packageName);
+        await this.ctx.pluginRemoveImpl(this.ctx.ports.home, command.spaceId, command.packageName);
       },
     );
   }
@@ -293,27 +301,27 @@ export class MaintenancePluginBatch extends MaintenanceCore {
     expected: PluginMutationExpected[],
     mutate: () => Promise<void>,
   ) {
-    const running = this.runningOf(spaceIds);
+    const running = this.ctx.runningOf(spaceIds);
     ctx.phase("stop");
     ctx.cancellable(true);
     for (const spaceId of running) {
-      this.throwIfAborted(ctx);
-      await this.ports.stopSpace(spaceId);
+      this.ctx.throwIfAborted(ctx);
+      await this.ctx.ports.stopSpace(spaceId);
     }
     if (ctx.signal.aborted) {
-      await this.startRequired(running);
+      await this.ctx.startRequired(running);
       throw new WorkbenchJobAbortError();
     }
-    this.writePluginMutation(planId, spaceIds, expected);
+    this.journal.write(planId, spaceIds, expected);
     try {
       await mutate();
       ctx.phase("verify");
-      for (const row of expected) verifyPluginReadback(this.ports.home, row);
-      this.clearPluginMutation();
+      for (const row of expected) verifyPluginReadback(this.ctx.ports.home, row);
+      this.journal.clear();
     } catch (error) {
-      if (error instanceof WorkbenchJobAbortError && this.pluginTargetsUnchanged(spaceIds)) {
-        this.clearPluginMutation();
-        await this.startRequired(running);
+      if (error instanceof WorkbenchJobAbortError && this.journal.targetsUnchanged(spaceIds)) {
+        this.journal.clear();
+        await this.ctx.startRequired(running);
         throw error;
       }
       const failedItem = error instanceof PluginBatchItemError ? error : undefined;
@@ -325,7 +333,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
           }
         : expected[0];
       const reason = error instanceof Error ? error.message : String(error);
-      const spaceScoped = this.archivePluginMutation(reason);
+      const spaceScoped = this.journal.archive(reason);
       const stage = failedItem?.stage
         ?? (row?.action === "remove" ? "remove" : row?.action === "install" ? "install" : "plugin");
       const packageName = failedItem?.packageName ?? row?.packageName;
@@ -346,15 +354,15 @@ export class MaintenancePluginBatch extends MaintenanceCore {
         pluginAttribution: packageName ? "known" : "unknown",
       }, { spaceScoped });
     }
-    await this.startRequired(running);
+    await this.ctx.startRequired(running);
   }
 
   private partitionPluginTargets(spaceIds: string[]): { runningIds: string[]; offlineIds: string[] } {
-    this.assertPluginTargetsReady(spaceIds);
+    this.ctx.assertPluginTargetsReady(spaceIds);
     const runningIds: string[] = [];
     const offlineIds: string[] = [];
     for (const id of spaceIds) {
-      const status = this.ports.statusOf(id);
+      const status = this.ctx.ports.statusOf(id);
       if (status === "running") runningIds.push(id);
       else offlineIds.push(id);
     }
@@ -362,7 +370,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
   }
 
   private assertLiveCapable(runningIds: string[]): void {
-    if (runningIds.length > 0 && !this.ports.pluginLive) {
+    if (runningIds.length > 0 && !this.ctx.ports.pluginLive) {
       throw new WorkbenchJobError(
         "workbench/unavailable",
         "The running workspace plugin manager surface is unavailable; running workspaces were not stopped.",
@@ -379,7 +387,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
     stage: "install" | "remove",
     buildInput: (spaceId: string) => MaintenanceLivePluginInput,
   ): Promise<WorkbenchJobResult> {
-    this.throwIfAborted(ctx);
+    this.ctx.throwIfAborted(ctx);
     markIrreversible();
     ctx.cancellable(false);
     const restartRequiredSpaceIds: string[] = [];
@@ -399,13 +407,13 @@ export class MaintenancePluginBatch extends MaintenanceCore {
       const step = steps[allSpaceIds.indexOf(spaceId)]!;
       let writeDispatched = false;
       try {
-        if (this.ports.statusOf(spaceId) !== "running") {
+        if (this.ctx.ports.statusOf(spaceId) !== "running") {
           throw new WorkbenchMaintenanceError(
             "workbench/conflict",
             `The workspace ${spaceId} changed state before the live plugin operation ran.`,
           );
         }
-        const res = await this.ports.pluginLive!(buildInput(spaceId), ctx, {
+        const res = await this.ctx.ports.pluginLive!(buildInput(spaceId), ctx, {
           onWriteDispatched: () => {
             writeDispatched = true;
           },
@@ -467,16 +475,16 @@ export class MaintenancePluginBatch extends MaintenanceCore {
     expected: PluginMutationExpected[],
     mutate: () => Promise<void>,
   ): Promise<void> {
-    this.throwIfAborted(ctx);
-    this.writePluginMutation(planId, offlineIds, expected);
+    this.ctx.throwIfAborted(ctx);
+    this.journal.write(planId, offlineIds, expected);
     try {
       await mutate();
       ctx.phase("verify");
-      for (const row of expected) verifyPluginReadback(this.ports.home, row);
-      this.clearPluginMutation();
+      for (const row of expected) verifyPluginReadback(this.ctx.ports.home, row);
+      this.journal.clear();
     } catch (error) {
-      if (error instanceof WorkbenchJobAbortError && this.pluginTargetsUnchanged(offlineIds)) {
-        this.clearPluginMutation();
+      if (error instanceof WorkbenchJobAbortError && this.journal.targetsUnchanged(offlineIds)) {
+        this.journal.clear();
         throw error;
       }
       const failedItem = error instanceof PluginBatchItemError ? error : undefined;
@@ -488,7 +496,7 @@ export class MaintenancePluginBatch extends MaintenanceCore {
           }
         : expected[0];
       const reason = error instanceof Error ? error.message : String(error);
-      const spaceScoped = this.archivePluginMutation(reason);
+      const spaceScoped = this.journal.archive(reason);
       const stage = failedItem?.stage
         ?? (row?.action === "remove" ? "remove" : row?.action === "install" ? "install" : "plugin");
       const packageName = failedItem?.packageName ?? row?.packageName;
