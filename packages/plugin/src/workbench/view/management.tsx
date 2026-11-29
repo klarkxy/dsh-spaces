@@ -110,12 +110,12 @@ function AutoResumeStatus({ ui, controller }: { ui: WorkbenchViewProps["ui"]; co
   }
   if (!resume.active && resume.failedSpaceIds.length) {
     if (!controller) {
-      parts.push(t(locale, "autoResume.failed", { names: resume.failedSpaceIds.map(nameOf).join(locale === "zh" ? "、" : ", ") }));
+      parts.push(t(locale, "autoResume.failed", { names: resume.failedSpaceIds.map(nameOf).join(t(locale, "app.listSeparator")) }));
     } else {
       parts.push(<span key="failed">
         {t(locale, "autoResume.failed", { names: "" })}
         {resume.failedSpaceIds.map((id, index) => <span key={id}>
-          {index ? (locale === "zh" ? "、" : ", ") : ""}
+          {index ? t(locale, "app.listSeparator") : ""}
           <button type="button" className="dsh-wb-btn" data-auto-resume-space={id} onClick={() => controller.openDetail(id)}>{nameOf(id)}</button>
         </span>)}
       </span>);
@@ -448,7 +448,7 @@ function RuntimeTab({
             {runtime.host ? ` · ${t(locale, "runtime.host")}` : ""}
             {runtime.compatible ? ` · ${t(locale, "runtime.compatible")}` : ` · ${t(locale, "runtime.incompatible")}`}
             {runtime.pinnedBy.length
-              ? ` · ${t(locale, "runtime.pinnedBy", { names: runtime.pinnedBy.map((id) => controller.space(id)?.displayName ?? id).join(locale === "zh" ? "、" : ", ") })}`
+              ? ` · ${t(locale, "runtime.pinnedBy", { names: runtime.pinnedBy.map((id) => controller.space(id)?.displayName ?? id).join(t(locale, "app.listSeparator")) })}`
               : ""}
           </span>
           {runtime.removable ? (

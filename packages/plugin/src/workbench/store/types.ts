@@ -99,6 +99,7 @@ export interface SubmitOptions {
 export interface WorkbenchEnv {
   uuid(): string;
   storage: StorageLike;
+  systemLocaleTag(): string;
   hidden(): boolean;
   onVisibilityChange(listener: () => void): () => void;
   setTimeout(handler: () => void, ms: number): unknown;

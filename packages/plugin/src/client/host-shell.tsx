@@ -148,7 +148,7 @@ export function PortableHostShell({ controller }: { controller: HostShellControl
       onView={() => { controller.closeCreationFailed(); controller.select(null); }}
       onDismiss={() => controller.dismissCreation(ui.creationFailed!.jobId)}
       onClose={controller.closeCreationFailed} />}
-    {ui.pending !== null && <HostLoadingPill label={t.loading} />}
+    {ui.pending !== null && <HostLoadingPill label={t.openingSpace} />}
   </div>;
 }
 

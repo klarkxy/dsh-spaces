@@ -14,7 +14,7 @@ import { bindDshCli, invocationProfile } from "../../src/adapters/node/products/
 import { NATIVE_SELECTION_DEADLINE_MS, NativeHostController } from "../../packages/plugin/src/client/ui/native-controller.ts";
 import { apply as applyClient } from "../../packages/plugin/src/client/index.tsx";
 import { WorkbenchRemoteError } from "../../packages/plugin/src/client/workbench-remote.ts";
-import { nativeTexts } from "../../packages/plugin/src/client/ui/native-texts.ts";
+import { hostTexts } from "../../packages/plugin/src/client/ui/host-texts.ts";
 import type { ClientFailureReport, DesktopLaunchState } from "../../packages/plugin/src/types.ts";
 import { parseNavDiag, type NavDiagRecord } from "../../src/shared/nav-diag.ts";
 import { controlledPresentationStream, presentationStreamFromRead } from "../helpers/presentation-stream.ts";
@@ -603,7 +603,7 @@ test("native failure parsing follows exact trusted native origin/path and reject
     f.observe(f.nativeUrl + suffix);
     assert.equal(f.controller.getSnapshot().phase, "failed");
     assert.equal(f.controller.getSnapshot().portalFailure, null);
-    assert.equal(f.controller.getSnapshot().detail, nativeTexts().portalFailureNoDetail);
+    assert.equal(f.controller.getSnapshot().detail, hostTexts().portalFailureNoDetail);
     assert.ok(f.controller.getSnapshot().failedAt);
     assert.deepEqual(f.calls, ["role", "begin", "directory", "remove", "release"]);
   }
@@ -616,7 +616,7 @@ test("native failure parsing follows exact trusted native origin/path and reject
     f.observe(url + fragment);
     assert.equal(f.controller.getSnapshot().phase, "failed");
     assert.equal(f.controller.getSnapshot().portalFailure, null);
-    assert.equal(f.controller.getSnapshot().detail, nativeTexts().invalidPortalAddress);
+    assert.equal(f.controller.getSnapshot().detail, hostTexts().invalidPortalAddress);
     assert.doesNotMatch(JSON.stringify(f.controller.getSnapshot()), /private|grant|user:/);
     assert.deepEqual(f.calls, ["role", "begin", "directory", "remove", "release"]);
   }
@@ -819,7 +819,7 @@ test("ignored subframe and main-frame -3 stay pending, and another main-frame co
   assert.equal(loads.length, 2);
   assert.deepEqual(released, ["diag-lease"]);
   const failed = controller.getSnapshot();
-  assert.equal(failed.detail, nativeTexts().guestLoadFailed.replace("{detail}", "-2"));
+  assert.equal(failed.detail, hostTexts().guestLoadFailed.replace("{detail}", "-2"));
   for (const hidden of ["secret-token", "channel-secret", "hash-secret", "evil.example"]) assert.equal((failed.detail ?? "").includes(hidden), false, hidden);
   assert.ok(failed.failedAt);
   assert.ok(!Number.isNaN(Date.parse(failed.failedAt!)));
@@ -836,7 +836,7 @@ test("a gone renderer reports its reason and exit code and stamps the failure ti
   await tick();
   const failed = controller.getSnapshot();
   assert.equal(failed.phase, "failed");
-  assert.equal(failed.detail, nativeTexts().guestProcessGone.replace("{detail}", "crashed, 1"));
+  assert.equal(failed.detail, hostTexts().guestProcessGone.replace("{detail}", "crashed, 1"));
   assert.ok(failed.failedAt);
   assert.deepEqual(released, ["diag-lease"]);
   assert.ok(navRecords(captured.lines).some(row => row.ev === "fail"));
@@ -848,7 +848,7 @@ test("the failed panel renders the failure time", async () => {
   const { NativeHostShell } = await import("../../packages/plugin/src/client/ui/native-shell.tsx");
   const controller = nativeController({} as never, {} as never);
   Object.assign(controller, { state: { phase: "failed", selected: "current", pending: null, guide: true,
-    error: nativeTexts().serviceUnavailable, detail: "synthetic detail", failedAt: "2026-11-22T10:15:30.000Z",
+    error: hostTexts().serviceUnavailable, detail: "synthetic detail", failedAt: "2026-11-22T10:15:30.000Z",
     cleanupDetail: null, instanceRetained: null, portalFailure: null, inventory: null,
     navigationIntent: null, createHandoff: false, operation: null, operationError: null, notice: null,
     serviceStopRequest: 0, spaceConfirmation: null, creationFailed: null } });

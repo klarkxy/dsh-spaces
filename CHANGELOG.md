@@ -22,6 +22,8 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 - The Desktop native space sidebar now receives the directory over a host-forwarded typert stream of the Supervisor SSE state instead of polling; a dropped or 45-second silent stream is a terminal failure (issue #29).
 - Host activity light polling now pauses while the page is hidden, clears any stale light, and reads once immediately when the page becomes visible again (issue #29).
 - Portal and bootstrap navigation stage records no longer pass through the guest console; the portal posts bounded batches to the Supervisor diagnostic log as `portal.nav-diag`, correlated by the native channel. Desktop selection-timeout details and client failure reports now carry only controller-side stages plus that channel (issue #29).
+- User interface text now lives in one typed catalog system shared by the Supervisor, workbench, host shells and plugin metadata; plugin locale JSON is generated from that catalog and checked in tests (issue #29).
+- The workbench now follows the system or browser language unless a language was explicitly chosen; explicit Home and per-browser language choices still win (issue #29).
 
 ### Removed
 

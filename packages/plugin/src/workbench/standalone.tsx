@@ -6,6 +6,8 @@ import type { WorkbenchStartupStatus } from "../../../../src/shared/workbench-st
 import { InlineError } from "./inline-error";
 import { WorkbenchApp } from "./app";
 import { createHttpWorkbenchApi } from "./http-api";
+import { resolveUiLocale } from "../../../../src/shared/i18n/locale";
+import { t } from "./i18n";
 
 const CONFIG_GLOBAL = "__DSH_SPACES_WORKBENCH__";
 const CONFIG_ELEMENT_ID = "dsh-spaces-workbench-config";
@@ -128,6 +130,7 @@ function errorText(error: unknown): string {
 }
 
 function StandaloneFailurePanel({ failure }: { failure: StandaloneFailure }): ReactElement {
+  const locale = resolveUiLocale();
   const stateReasons = failure.state?.reasons ?? [];
   const startupReasons = failure.startupStatus?.reasons ?? [];
   const detail = failure.startupStatus?.failure;
@@ -142,10 +145,10 @@ function StandaloneFailurePanel({ failure }: { failure: StandaloneFailure }): Re
   return (
     <div className="dsh-wb-boot" data-standalone-failure="true" style={{ zIndex: 20, background: "#111" }}>
       <div role="alert" style={{ maxWidth: "44rem", padding: "2rem" }}>
-        <h1>Spaces 服务不可用</h1>
+        <h1>{t(locale, "standalone.unavailable")}</h1>
         {rows.map((row) => <InlineError key={row} message={row} origin="standalone-startup" />)}
-        {detail ? <p data-startup-failure-stage={detail.stage}>阶段：{detail.stage}</p> : null}
-        {failure.startupStatus ? <p data-startup-phase={failure.startupStatus.phase}>启动阶段：{failure.startupStatus.phase}</p> : null}
+        {detail ? <p data-startup-failure-stage={detail.stage}>{t(locale, "standalone.stage", { stage: detail.stage })}</p> : null}
+        {failure.startupStatus ? <p data-startup-phase={failure.startupStatus.phase}>{t(locale, "standalone.startupPhase", { phase: failure.startupStatus.phase })}</p> : null}
       </div>
     </div>
   );

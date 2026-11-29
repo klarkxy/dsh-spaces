@@ -31,6 +31,7 @@ function fixture(t: TestContext) {
   } as unknown as WorkbenchClientApi;
   api.stateEvents = stateEventsFromState(() => api.state(), { setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {} });
   const controller = new WorkbenchController(api, { storage: { getItem: () => null, setItem() {} },
+    systemLocaleTag: () => "zh-CN",
     setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {}, hidden: () => false,
     onVisibilityChange: () => () => {}, addMessageListener: () => () => {} });
   t.after(() => controller.stop());

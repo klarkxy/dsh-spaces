@@ -556,6 +556,7 @@ function env(overrides: Partial<WorkbenchEnv> = {}): Partial<WorkbenchEnv> {
   return {
     uuid: () => "uuid-1",
     storage: memoryStorage(),
+    systemLocaleTag: () => "zh-CN",
     hidden: () => false,
     onVisibilityChange: () => () => undefined,
     addMessageListener: () => () => undefined,
@@ -1046,6 +1047,47 @@ test("localStorage only keeps selectedId, locale and theme", async () => {
   });
 });
 
+test("an empty workbench persist follows the system locale", () => {
+  for (const [tag, expected] of [["en-US", "en"], ["zh-CN", "zh"], ["fr-FR", "en"]] as const) {
+    const ctrl = controller(fakeApi(), { storage: memoryStorage(), systemLocaleTag: () => tag });
+    assert.equal(ctrl.getSnapshot().locale, expected);
+  }
+});
+
+test("a persisted workbench locale wins over the system locale", () => {
+  const storage = memoryStorage();
+  writePersist(storage, { selectedId: "__home__", locale: "zh", theme: "system" });
+  assert.equal(controller(fakeApi(), { storage, systemLocaleTag: () => "en-US" }).getSnapshot().locale, "zh");
+  writePersist(storage, { selectedId: "__home__", locale: "en", theme: "system" });
+  assert.equal(controller(fakeApi(), { storage, systemLocaleTag: () => "zh-CN" }).getSnapshot().locale, "en");
+});
+
+test("Home clientDefaults seed an empty workbench persist through the shared locale rule", async () => {
+  for (const [preference, tag, expected] of [
+    ["system", "en-US", "en"],
+    ["system", "zh-CN", "zh"],
+    ["en", "zh-CN", "en"],
+    ["zh", "en-US", "zh"],
+  ] as const) {
+    const api = fakeApi({
+      product: async (request) => {
+        if (request.method === "settings") {
+          return {
+            method: "settings",
+            settings: { portStart: 3100, portEnd: 3199, packageSource: "official", catalogUrl: "", restoreRunningSpacesOnLaunch: true },
+            clientDefaults: { locale: preference, theme: "system" },
+            observation: OBSERVATION,
+          };
+        }
+        return productResult(request);
+      },
+    });
+    const ctrl = controller(api, { storage: memoryStorage(), systemLocaleTag: () => tag });
+    await ctrl.loadSettings();
+    assert.equal(ctrl.getSnapshot().locale, expected);
+  }
+});
+
 test("the shutdown job read delay is 500ms when active, 1s otherwise, slower when hidden", () => {
   assert.equal(pollDelayMs(true, false), 500);
   assert.equal(pollDelayMs(false, false), 1000);
@@ -1065,8 +1107,8 @@ test("icons accept known glyphs and local data images, reject remote URLs", () =
   assert.equal(validateWorkbenchIcon(svg).ok, false);
 });
 
-test("SSR WorkbenchApp defaults to Chinese loading chrome with a 72px rail", () => {
-  const html = renderToStaticMarkup(React.createElement(WorkbenchApp, { api: fakeApi() }));
+test("SSR WorkbenchApp renders Chinese loading chrome under a Chinese system locale", () => {
+  const html = renderToStaticMarkup(React.createElement(WorkbenchApp, { api: fakeApi(), env: { systemLocaleTag: () => "zh-CN" } }));
   assert.ok(html.includes('data-locale="zh"'));
   assert.ok(html.includes("dsh-wb-rail"));
   assert.ok(html.includes("width: 72px"));

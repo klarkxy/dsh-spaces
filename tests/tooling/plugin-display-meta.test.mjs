@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { test } from 'node:test';
+import { pluginLocaleDocuments, renderPluginLocale } from '../../scripts/generate-plugin-locale.mjs';
 
 const root = resolve(import.meta.dirname, '..', '..');
 const manifest = path => JSON.parse(readFileSync(join(path, 'package.json'), 'utf8'));
@@ -31,6 +32,14 @@ test('the repository root keeps the same name, version and icon contract as the 
   assert.equal(repository.version, published.version);
   assert.equal(repository.icon, './packages/plugin/icon.svg');
   assert.equal(repository.exports['./locale/*.json'], './packages/plugin/locale/*.json');
+});
+
+test('committed locale files match the shared meta catalog output', () => {
+  const documents = pluginLocaleDocuments();
+  for (const language of ['en', 'zh']) {
+    const file = join(root, 'packages/plugin', 'locale', `${language}.json`);
+    assert.equal(readFileSync(file, 'utf8'), renderPluginLocale(documents[language]), `${language}.json is stale; run pnpm run i18n:locale`);
+  }
 });
 
 test('every locale file carries a non-empty title and description', () => {

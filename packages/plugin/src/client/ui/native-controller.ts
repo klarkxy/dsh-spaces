@@ -6,7 +6,7 @@ import type { ClientFailureReport, ClientFailureStage, DesktopSpaceAction, Workb
 import { publicGuideDetail } from "../guide-detail";
 import type { DesktopLaunchState } from "../../types";
 import { WorkbenchRemoteError } from "../workbench-remote";
-import { nativeTexts } from "./native-texts";
+import { hostTexts } from "./host-texts";
 import { createNavDiag, parseNavDiag, type NavDiagRecord } from "../../../../../src/shared/nav-diag";
 import { HostActivityPoller, type HostGlow } from "../host-activity";
 
@@ -148,39 +148,39 @@ export class NativeHostController {
   dismissOperationError = () => this.patch({ operationError: null });
   get supportsServiceRestart() { return !!this.guideApi.previewServiceRestart && !!this.guideApi.restartService; }
   previewServiceStop = () => {
-    if (!this.guideApi.previewServiceStop || this.state.phase !== "ready" || this.state.operation) throw Error(nativeTexts().serviceCannotStop);
+    if (!this.guideApi.previewServiceStop || this.state.phase !== "ready" || this.state.operation) throw Error(hostTexts().serviceCannotStop);
     return this.guideApi.previewServiceStop();
   };
   stopService = async (confirmationId: string) => {
-    if (!this.guideApi.stopService || this.state.phase !== "ready" || this.state.operation) throw Error(nativeTexts().serviceCannotStop);
+    if (!this.guideApi.stopService || this.state.phase !== "ready" || this.state.operation) throw Error(hostTexts().serviceCannotStop);
     // End discovery before submission. Only the exact host-side operation decides
     // success; the guest disappearing during this shutdown cannot declare failure.
     this.patch({ phase: "stopping", guide: true, pending: null, selected: "current", error: null, detail: null, failedAt: null });
     this.stop();
     try {
       const result = await this.guideApi.stopService(confirmationId);
-      if (!result.ok || result.connected) throw Error(this.reasonText(result.reasons) ?? nativeTexts().serviceStopUnconfirmed);
+      if (!result.ok || result.connected) throw Error(this.reasonText(result.reasons) ?? hostTexts().serviceStopUnconfirmed);
       this.patch({ phase: "service-stopped", inventory: null });
     } catch (error) {
-      this.patch({ phase: "failed", inventory: null, error: nativeTexts().serviceStopFailed, detail: this.detailOf(error) });
+      this.patch({ phase: "failed", inventory: null, error: hostTexts().serviceStopFailed, detail: this.detailOf(error) });
       throw error;
     }
   };
   previewServiceRestart = () => {
-    if (!this.supportsServiceRestart || !["failed", "service-stopped"].includes(this.state.phase)) throw Error(nativeTexts().restartUnavailable);
+    if (!this.supportsServiceRestart || !["failed", "service-stopped"].includes(this.state.phase)) throw Error(hostTexts().restartUnavailable);
     return this.guideApi.previewServiceRestart!();
   };
   get supportsSurfaceReload() { return !!this.guideApi.desktopLaunchState && !!this.guideApi.presentationSnapshot; }
   reloadSurface = async (): Promise<NativeHostController> => {
-    if (!this.supportsSurfaceReload || this.state.phase !== "failed") throw Error(nativeTexts().surfaceReloadUnavailable);
+    if (!this.supportsSurfaceReload || this.state.phase !== "failed") throw Error(hostTexts().surfaceReloadUnavailable);
     try {
       const role = await this.guideApi.role();
       if (role.unavailable || !role.profileId) {
-        throw Error(this.reasonText(role.reasons) ?? nativeTexts().surfaceReloadFailed);
+        throw Error(this.reasonText(role.reasons) ?? hostTexts().surfaceReloadFailed);
       }
       const launch = await this.guideApi.desktopLaunchState!();
       if (launch.phase !== "ready") {
-        throw Error(this.launchDiagnostics(launch).detail ?? nativeTexts().surfaceReloadServiceNotReady);
+        throw Error(this.launchDiagnostics(launch).detail ?? hostTexts().surfaceReloadServiceNotReady);
       }
       const snapshot = parsePortalSnapshot(await this.guideApi.presentationSnapshot!());
       if (
@@ -189,29 +189,29 @@ export class NativeHostController {
         snapshot.serviceEpoch !== launch.serviceEpoch ||
         (launch.managerId !== null && snapshot.managerId !== launch.managerId)
       ) {
-        throw Error(nativeTexts().surfaceReloadFailed);
+        throw Error(hostTexts().surfaceReloadFailed);
       }
       const manager = snapshot.managerId ? snapshot.spaces.find(row => row.id === snapshot.managerId) : undefined;
       if (!manager || manager.status !== "running") {
-        throw Error(nativeTexts().surfaceReloadServiceNotReady);
+        throw Error(hostTexts().surfaceReloadServiceNotReady);
       }
     } catch (error) {
-      const detail = this.detailOf(error) ?? nativeTexts().surfaceReloadFailed;
+      const detail = this.detailOf(error) ?? hostTexts().surfaceReloadFailed;
       this.reportFailure("reload-surface", detail, new Date().toISOString(), null, error);
       throw error instanceof WorkbenchRemoteError ? new Error(detail) : error;
     }
     const next = new NativeHostController(this.guideApi, this.bridge, { readOnlyLaunch: true });
-    next.notify(nativeTexts().surfaceReloadedNotice);
+    next.notify(hostTexts().surfaceReloadedNotice);
     return next;
   };
   restartService = async (confirmationId: string, resumeMode?: ResumeSpacesMode): Promise<NativeHostController> => {
-    if (!this.supportsServiceRestart || !["failed", "service-stopped"].includes(this.state.phase)) throw Error(nativeTexts().restartUnavailable);
+    if (!this.supportsServiceRestart || !["failed", "service-stopped"].includes(this.state.phase)) throw Error(hostTexts().restartUnavailable);
     const result = await this.guideApi.restartService!(confirmationId, resumeMode);
-    if (!result.ok || !result.connected) throw Error(this.reasonText(result.reasons) ?? nativeTexts().restartFailed);
+    if (!result.ok || !result.connected) throw Error(this.reasonText(result.reasons) ?? hostTexts().restartFailed);
     // The failed controller stays terminal. A confirmed new service gets a new
     // controller, so old async responses and guest events cannot affect it.
     const next = new NativeHostController(this.guideApi, this.bridge);
-    next.notify(nativeTexts().serviceStartedNotice);
+    next.notify(hostTexts().serviceStartedNotice);
     return next;
   };
   private notify(notice: string) {
@@ -253,9 +253,9 @@ export class NativeHostController {
   private detailOf(error: unknown): string | null {
     if (error instanceof WorkbenchRemoteError && error.code === null && error.failureKind === "rpc-transport" && error.endpoint) {
       const stateSuffix = error.connectionState
-        ? nativeTexts().hostRpcConnectionSuffix.replace("{state}", error.connectionState)
+        ? hostTexts().hostRpcConnectionSuffix.replace("{state}", error.connectionState)
         : "";
-      return nativeTexts().hostRpcFailed.replace("{endpoint}", error.endpoint).replace("{state}", stateSuffix);
+      return hostTexts().hostRpcFailed.replace("{endpoint}", error.endpoint).replace("{state}", stateSuffix);
     }
     const detail = publicGuideDetail(error instanceof Error ? error.message : String(error ?? ""));
     return detail || null;
@@ -282,15 +282,15 @@ export class NativeHostController {
       const role = await this.guideApi.role();
       if (this.stopped || generation !== this.launchGeneration) return;
       if (role.unavailable || !role.profileId) return this.fail(this.reasonText(role.reasons), null, undefined, "role");
-      if (!this.guideApi.observePresentation) return this.fail(nativeTexts().desktopLaunchUnsupported, null, undefined, "launch");
+      if (!this.guideApi.observePresentation) return this.fail(hostTexts().desktopLaunchUnsupported, null, undefined, "launch");
       if (this.readOnlyLaunch) {
-        if (!this.guideApi.desktopLaunchState) return this.fail(nativeTexts().desktopLaunchUnsupported, null, undefined, "reload-surface");
+        if (!this.guideApi.desktopLaunchState) return this.fail(hostTexts().desktopLaunchUnsupported, null, undefined, "reload-surface");
         const snapshot = await this.guideApi.desktopLaunchState();
         if (this.stopped || generation !== this.launchGeneration) return;
         await this.applyLaunch(snapshot, generation);
         return;
       }
-      if (!this.guideApi.beginDesktopLaunch || !this.guideApi.desktopLaunchState) return this.fail(nativeTexts().desktopLaunchUnsupported, null, undefined, "launch");
+      if (!this.guideApi.beginDesktopLaunch || !this.guideApi.desktopLaunchState) return this.fail(hostTexts().desktopLaunchUnsupported, null, undefined, "launch");
       const snapshot = await this.guideApi.beginDesktopLaunch();
       if (this.stopped || generation !== this.launchGeneration) return;
       await this.applyLaunch(snapshot, generation);
@@ -322,7 +322,7 @@ export class NativeHostController {
 
   private openDirectoryStream(): void {
     if (this.stopped || this.state.phase === "failed" || this.state.phase === "service-stopped") return;
-    if (!this.guideApi.observePresentation) { this.fail(nativeTexts().desktopLaunchUnsupported, null, undefined, "launch"); return; }
+    if (!this.guideApi.observePresentation) { this.fail(hostTexts().desktopLaunchUnsupported, null, undefined, "launch"); return; }
     if (this.visibilityDocument?.visibilityState === "hidden") return;
     this.abortDirectoryStream();
     const controller = new AbortController();
@@ -336,7 +336,7 @@ export class NativeHostController {
     clearTimeout(this.directoryWatchdog);
     this.directoryWatchdog = setTimeout(() => {
       if (this.directoryController === controller && !controller.signal.aborted && !this.stopped) {
-        this.fail(nativeTexts().directoryStreamStalled, null, undefined, "directory-stream");
+        this.fail(hostTexts().directoryStreamStalled, null, undefined, "directory-stream");
       }
     }, 45_000);
   }
@@ -351,7 +351,7 @@ export class NativeHostController {
         if (!snapshot) throw Error("presentation snapshot rejected");
         if (this.acceptedDirectoryMismatch(snapshot)) {
           const error = Error("presentation snapshot launch identity changed");
-          this.fail(nativeTexts().launchObservationEnded, null, undefined, "directory-stream", error);
+          this.fail(hostTexts().launchObservationEnded, null, undefined, "directory-stream", error);
           return;
         }
         if (this.state.inventory && snapshot.serviceEpoch !== this.state.inventory.serviceEpoch) throw Error("presentation snapshot epoch changed");
@@ -374,7 +374,7 @@ export class NativeHostController {
   private async applyLaunch(snapshot: DesktopLaunchState, generation: number) {
     if (this.stopped || generation !== this.launchGeneration) return;
     // A live observer reports the change and stops. A replaced generation never reaches here.
-    if (!this.acceptsLaunch(snapshot)) { this.fail(nativeTexts().launchObservationEnded, null, undefined, "launch"); return; }
+    if (!this.acceptsLaunch(snapshot)) { this.fail(hostTexts().launchObservationEnded, null, undefined, "launch"); return; }
     const phase = snapshot.phase;
     if (LAUNCH_BUSY.has(phase)) {
       this.patch({ phase });
@@ -399,7 +399,7 @@ export class NativeHostController {
     if (phase === "failed") { this.failLaunch(snapshot); return; }
     if (phase === "stopped") { this.finishStopped(snapshot); return; }
     if (phase === "idle") { this.patch({ phase: "idle" }); return; }
-    this.fail(nativeTexts().desktopLaunchUnsupported, null, undefined, "launch");
+    this.fail(hostTexts().desktopLaunchUnsupported, null, undefined, "launch");
   }
   private acceptsLaunch(snapshot: DesktopLaunchState): boolean {
     if (snapshot.operationId) {
@@ -571,7 +571,7 @@ export class NativeHostController {
       void this.spaceAction(target, "open"); return;
     }
     if (!target.startsWith("@") && !running) {
-      this.patch({ guide: true, error: nativeTexts().spaceNotRunning, detail: null }); return;
+      this.patch({ guide: true, error: hostTexts().spaceNotRunning, detail: null }); return;
     }
     this.navigate(target);
   };
@@ -591,7 +591,7 @@ export class NativeHostController {
     if (action === "stop" || action === "restart") {
       if (confirmed) {
         if (confirmed.serviceEpoch !== inventory.serviceEpoch || confirmed.expectedGeneration !== inventory.spaces.find(row => row.id === spaceId)?.generation) {
-          this.patch({ operationError: nativeTexts().spaceChangedRetry }); return;
+          this.patch({ operationError: hostTexts().spaceChangedRetry }); return;
         }
         request = confirmed;
       } else {
@@ -625,9 +625,9 @@ export class NativeHostController {
       if (!snapshot || snapshot.serviceEpoch !== inventory.serviceEpoch) throw Error("The space service changed during the operation.");
       this.patch({ inventory: snapshot, operation: null, ...(enter && intent === this.sequence ? { pending: spaceId } : {}) });
       const name = snapshot.spaces.find(row => row.id === spaceId)?.displayName ?? spaceId;
-      if (action === "stop") this.notify(nativeTexts().spaceStoppedNotice.replace("{name}", name));
-      else if (action === "restart") this.notify(nativeTexts().spaceRestartedNotice.replace("{name}", name));
-      else if (inventory.spaces.find(row => row.id === spaceId)?.status !== "running") this.notify(nativeTexts().spaceStartedNotice.replace("{name}", name));
+      if (action === "stop") this.notify(hostTexts().spaceStoppedNotice.replace("{name}", name));
+      else if (action === "restart") this.notify(hostTexts().spaceRestartedNotice.replace("{name}", name));
+      else if (inventory.spaces.find(row => row.id === spaceId)?.status !== "running") this.notify(hostTexts().spaceStartedNotice.replace("{name}", name));
       if (enter && intent === this.sequence) {
         const prepared = await preparation;
         if (this.stopped || intent !== this.sequence) return;
@@ -635,7 +635,7 @@ export class NativeHostController {
         this.navigate(spaceId);
       }
     } catch (error) {
-      if (!this.stopped) this.patch({ operation: null, operationError: this.detailOf(error) ?? nativeTexts().spaceActionFailed });
+      if (!this.stopped) this.patch({ operation: null, operationError: this.detailOf(error) ?? hostTexts().spaceActionFailed });
     }
   };
 
@@ -694,7 +694,7 @@ export class NativeHostController {
         if (!this.stopped && this.state.pending === target &&
           actual !== this.nativeUrl + fragment) {
           this.fail(
-            selectRejected ? nativeTexts().selectionLoadMismatch : this.detailOf(error) ?? nativeTexts().guestOpenFailed,
+            selectRejected ? hostTexts().selectionLoadMismatch : this.detailOf(error) ?? hostTexts().guestOpenFailed,
             null,
             undefined,
             selectRejected ? "navigation" : "guest-bootstrap",
@@ -729,7 +729,7 @@ export class NativeHostController {
     element.setAttribute("partition", reservation.partition);
     element.setAttribute("name", reservation.lease);
     element.setAttribute("src", "about:blank#" + reservation.lease);
-    element.setAttribute("aria-label", nativeTexts().guestContent);
+    element.setAttribute("aria-label", hostTexts().guestContent);
     const ready = new Promise<void>((resolve, reject) => {
       let settled = false;
       let initialFinished = false;
@@ -742,7 +742,7 @@ export class NativeHostController {
         error ? reject(error) : resolve();
       };
       const aborted = () => finish(new Error("native guest load aborted"));
-      const timeout = setTimeout(() => finish(new Error(nativeTexts().guestInitialLoadTimeout)), 15000);
+      const timeout = setTimeout(() => finish(new Error(hostTexts().guestInitialLoadTimeout)), 15000);
       this.lifetime.signal.addEventListener("abort", aborted, { once: true });
       // dom-ready is only an observation. Electron can settle the next loadURL
       // on this blank page's did-finish-load or did-stop-loading, so bootstrap
@@ -770,7 +770,7 @@ export class NativeHostController {
           typeof failure.errorCode === "number" ? String(failure.errorCode) : null,
           typeof failure.errorDescription === "string" && failure.errorDescription ? failure.errorDescription : null,
         ].filter((part): part is string => part !== null);
-        this.fail(nativeTexts().guestLoadFailed.replace("{detail}", bits.join(" ") || "unknown"), null, undefined, "guest-load");
+        this.fail(hostTexts().guestLoadFailed.replace("{detail}", bits.join(" ") || "unknown"), null, undefined, "guest-load");
       }
     });
     element.addEventListener("did-start-navigation", event => { this.navNote("did-start-navigation", event); });
@@ -781,7 +781,7 @@ export class NativeHostController {
         typeof details?.reason === "string" && details.reason ? details.reason : null,
         typeof details?.exitCode === "number" ? String(details.exitCode) : null,
       ].filter((part): part is string => part !== null);
-      this.fail(nativeTexts().guestProcessGone.replace("{detail}", bits.join(", ") || "unknown"), null, undefined, "guest-crashed");
+      this.fail(hostTexts().guestProcessGone.replace("{detail}", bits.join(", ") || "unknown"), null, undefined, "guest-crashed");
     });
     element.addEventListener("did-navigate-in-page", event => { this.navNote("did-navigate-in-page", event); this.observed(); });
     this.container!.append(element); await ready;
@@ -799,27 +799,27 @@ export class NativeHostController {
       await element.loadURL(target.origin + target.path + "?native=" + this.channel);
     } catch (error) {
       this.navNote("bootstrap-load-reject");
-      throw new Error(nativeTexts().guestBootstrapFailed, { cause: error });
+      throw new Error(hostTexts().guestBootstrapFailed, { cause: error });
     }
     this.navNote("bootstrap-load-complete");
     if (!this.stopped && element.getURL() !== this.nativeUrl) throw Error("native channel rejected");
-    element.addEventListener("did-navigate", () => { if (!this.stopped && !element.getURL().startsWith(this.nativeUrl! + "#") && element.getURL() !== this.nativeUrl) this.fail(nativeTexts().guestNavigatedAway, null, undefined, "guest-navigated"); });
+    element.addEventListener("did-navigate", () => { if (!this.stopped && !element.getURL().startsWith(this.nativeUrl! + "#") && element.getURL() !== this.nativeUrl) this.fail(hostTexts().guestNavigatedAway, null, undefined, "guest-navigated"); });
   }
   private observed(observedUrl?: string) {
     if (this.stopped || !this.guest || !this.nativeUrl) return;
     let url: URL;
     try { url = new URL(observedUrl ?? this.guest.getURL()); }
-    catch { this.fail(nativeTexts().invalidPortalAddress, null, undefined, "guest-navigated"); return; }
-    if (url.origin + url.pathname !== this.nativeUrl || url.search || url.username || url["password"]) { this.fail(nativeTexts().invalidPortalAddress, null, undefined, "guest-navigated"); return; }
+    catch { this.fail(hostTexts().invalidPortalAddress, null, undefined, "guest-navigated"); return; }
+    if (url.origin + url.pathname !== this.nativeUrl || url.search || url.username || url["password"]) { this.fail(hostTexts().invalidPortalAddress, null, undefined, "guest-navigated"); return; }
     if (/^#service-stop-preview\/[1-9][0-9]{0,9}$/.test(url.hash)) {
       if (this.state.phase === "ready" && this.state.selected === "@settings" && !this.state.pending && !this.state.operation)
         this.patch({ serviceStopRequest: this.state.serviceStopRequest + 1 });
       return;
     }
-    if (url.hash === "#failed") { this.fail(nativeTexts().portalFailureNoDetail, null, undefined, "portal"); return; }
+    if (url.hash === "#failed") { this.fail(hostTexts().portalFailureNoDetail, null, undefined, "portal"); return; }
     if (url.hash.startsWith("#failed")) {
       const failure = parseNativePortalFailureHash(url.hash);
-      this.fail(failure ? portalFailureDetail(failure) : nativeTexts().portalFailureNoDetail, failure, undefined, "portal");
+      this.fail(failure ? portalFailureDetail(failure) : hostTexts().portalFailureNoDetail, failure, undefined, "portal");
       return;
     }
     // Create and detail intents are requests, never answers and never failures.
@@ -831,9 +831,9 @@ export class NativeHostController {
     if (answer.kind === "rejected") {
       this.readySpaces.delete(answer.target);
       if (row) this.failedSpaces.set(row.id, row.generation);
-      this.patch({ pending: null, guide: true, error: nativeTexts().spaceViewFailed, detail: null });
+      this.patch({ pending: null, guide: true, error: hostTexts().spaceViewFailed, detail: null });
       this.navOutcome("fail", true);
-      this.reportFailure("selection-rejected", nativeTexts().spaceViewFailed, new Date().toISOString());
+      this.reportFailure("selection-rejected", hostTexts().spaceViewFailed, new Date().toISOString());
       return;
     }
     if (row?.status === "running" && row.generation === this.navigationGeneration) { this.readySpaces.set(row.id, row.generation); this.failedSpaces.delete(row.id); }
@@ -860,16 +860,16 @@ export class NativeHostController {
     // never fails this shell.
     void this.guest!.loadURL(intent).catch(() => {
       try {
-        if (this.guest?.getURL() !== intent) this.patch({ guide: true, error: nativeTexts().createDialogFailed, detail: null });
-      } catch { this.patch({ guide: true, error: nativeTexts().createDialogFailed, detail: null }); }
+        if (this.guest?.getURL() !== intent) this.patch({ guide: true, error: hostTexts().createDialogFailed, detail: null });
+      } catch { this.patch({ guide: true, error: hostTexts().createDialogFailed, detail: null }); }
     });
   }
   private handOverDetailIntent(spaceId: string) {
     const intent = this.nativeUrl + nativeDetailIntentHash(++this.intentSequence, spaceId);
     void this.guest!.loadURL(intent).catch(() => {
       try {
-        if (this.guest?.getURL() !== intent) this.patch({ guide: true, error: nativeTexts().spaceSettingsFailed, detail: null });
-      } catch { this.patch({ guide: true, error: nativeTexts().spaceSettingsFailed, detail: null }); }
+        if (this.guest?.getURL() !== intent) this.patch({ guide: true, error: hostTexts().spaceSettingsFailed, detail: null });
+      } catch { this.patch({ guide: true, error: hostTexts().spaceSettingsFailed, detail: null }); }
     });
   }
   private clearNavigationIntent() {
@@ -887,9 +887,9 @@ export class NativeHostController {
       "destroyed",
     ]);
     const tail = this.navTrail.filter(row => !ignoredEvents.has(row.ev)).slice(-5);
-    if (tail.length === 0) return nativeTexts().selectionDeadline;
+    if (tail.length === 0) return hostTexts().selectionDeadline;
     const stages = tail.map(row => `${row.src}:${row.ev}${row.stage ? `(${row.stage})` : ""}`).join(" -> ");
-    return nativeTexts().selectionDeadline + nativeTexts().selectionStageSuffix.replace("{stages}", stages);
+    return hostTexts().selectionDeadline + hostTexts().selectionStageSuffix.replace("{stages}", stages);
   }
   private recordNavDiag(row: NavDiagRecord) {
     const clean = parseNavDiag(JSON.stringify(row));
@@ -944,7 +944,7 @@ export class NativeHostController {
     this.rejectFirstDirectory(cause ?? new Error(detail ?? "Directory observation failed."));
     const failedAt = new Date().toISOString();
     this.patch({ phase: "failed", pending: null, operation: null, inventory: null, selected: "current", guide,
-      navigationIntent: null, createHandoff: false, error: nativeTexts().serviceUnavailable, detail, failedAt,
+      navigationIntent: null, createHandoff: false, error: hostTexts().serviceUnavailable, detail, failedAt,
       cleanupDetail: diagnostics?.cleanupDetail ?? null, instanceRetained: diagnostics?.instanceRetained ?? null, portalFailure });
     this.reportFailure(stage, detail, failedAt, portalFailure, cause);
     this.stop();

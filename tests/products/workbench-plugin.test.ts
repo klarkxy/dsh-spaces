@@ -64,7 +64,7 @@ import {
 import { createHttpWorkbenchApi } from "../../packages/plugin/src/workbench/http-api.ts";
 import { apply as applyClient, GuidePanelView, ReturnToWorkbenchPanel } from "../../packages/plugin/src/client/index.tsx";
 import { isHomeView } from "../../packages/plugin/src/client/home-view.ts";
-import { GUIDE_COPY } from "../../packages/plugin/src/client/i18n.ts";
+import { en as HOST_EN } from "../../src/shared/i18n/catalog/host.ts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import viewBridgeHostPlugin, { apply as applyViewHost, handleViewEntryRequest, parseViewEnv, VIEW_ENTRY_PATH as VIEW_BRIDGE_ENTRY_PATH } from "../../packages/view-bridge/src/index.ts";
@@ -1090,7 +1090,7 @@ test("client apply keeps root ownership for non-manager hosts and no-ops for a l
 });
 
 test("guide error cards are details-only; initialize is only first healthy startup", () => {
-  const en = GUIDE_COPY.en;
+  const en = HOST_EN;
   const render = (mode: Parameters<typeof GuidePanelView>[0]["mode"], error: string | null = null) =>
     renderToStaticMarkup(
       createElement(GuidePanelView, {
@@ -1103,7 +1103,7 @@ test("guide error cards are details-only; initialize is only first healthy start
     );
   const noRecoveryActions = (html: string) => {
     assert.equal(html.includes("Retry"), false);
-    assert.equal(html.includes(en.startAction), false);
+    assert.equal(html.includes(en.startWorkbench), false);
     assert.equal(html.includes('data-dsh-spaces-action="initialize"'), false);
     assert.equal(html.includes('data-dsh-spaces-action="enter"'), false);
     assert.equal(html.includes('data-dsh-spaces-copy="details"'), true);
@@ -1127,8 +1127,8 @@ test("guide error cards are details-only; initialize is only first healthy start
 
   const enterFailed = render("enter-failed", "The workbench entry is not available yet.");
   assert.match(enterFailed, /data-dsh-spaces-guide="enter-failed"/);
-  assert.equal(enterFailed.includes(en.enterBody), true);
-  assert.equal(enterFailed.includes(en.startAction), true);
+  assert.equal(enterFailed.includes(en.startBody), true);
+  assert.equal(enterFailed.includes(en.startWorkbench), true);
   assert.equal(enterFailed.includes('data-dsh-spaces-action="initialize"'), true);
   assert.equal(enterFailed.includes("Retry"), false);
   assert.equal(enterFailed.includes('data-dsh-spaces-action="enter"'), false);
@@ -1137,16 +1137,16 @@ test("guide error cards are details-only; initialize is only first healthy start
   const firstInit = render("init");
   assert.match(firstInit, /data-dsh-spaces-guide="init"/);
   assert.equal(firstInit.includes('data-dsh-spaces-action="initialize"'), true);
-  assert.equal(firstInit.includes(en.initAction), true);
+  assert.equal(firstInit.includes(en.initialize), true);
   assert.equal(firstInit.includes("Retry"), false);
-  assert.equal(firstInit.includes(en.startAction), false);
+  assert.equal(firstInit.includes(en.startWorkbench), false);
   assert.equal(firstInit.includes('data-dsh-spaces-copy="details"'), false);
 
   const enter = render("enter");
   assert.match(enter, /data-dsh-spaces-guide="enter"/);
   assert.equal(enter.includes('data-dsh-spaces-action="enter"'), true);
   assert.equal(enter.includes('data-dsh-spaces-action="initialize"'), false);
-  assert.equal(enter.includes(en.startAction), false);
+  assert.equal(enter.includes(en.startWorkbench), false);
   assert.equal(enter.includes("Retry"), false);
 });
 

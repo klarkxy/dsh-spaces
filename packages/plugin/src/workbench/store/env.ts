@@ -7,6 +7,7 @@
  */
 
 import { defaultStorage } from "../persistence";
+import { systemLocaleTag } from "../../../../../src/shared/i18n/locale";
 import type { WorkbenchEnv } from "./types";
 
 function defaultOpenUrl(url: string): void {
@@ -40,6 +41,7 @@ export function createDefaultEnv(): WorkbenchEnv {
   return {
     uuid: () => crypto.randomUUID(),
     storage: defaultStorage(),
+    systemLocaleTag,
     hidden: () => typeof document !== "undefined" && document.hidden,
     onVisibilityChange: (listener) => {
       if (typeof document === "undefined") return () => undefined;

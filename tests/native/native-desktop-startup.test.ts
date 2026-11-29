@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { parseNativeCreateIntent, type PortalSnapshot } from "../../src/shared/space-host.ts";
 import { NativeHostController } from "../../packages/plugin/src/client/ui/native-controller.ts";
-import { nativeTexts } from "../../packages/plugin/src/client/ui/native-texts.ts";
+import { hostTexts } from "../../packages/plugin/src/client/ui/host-texts.ts";
 import type { DesktopLaunchPhase, DesktopLaunchState, WorkbenchGuideApi, WorkbenchReturnTarget } from "../../packages/plugin/src/types.ts";
 import { controlledPresentationStream, presentationStreamFromRead } from "../helpers/presentation-stream.ts";
 
@@ -295,7 +295,7 @@ test("a missing launch observation interface fails without claiming the service 
   const detail = missing.getSnapshot().detail ?? "";
   assert.equal(missing.getSnapshot().phase, "failed");
   assert.equal(missing.getSnapshot().guide, false);
-  assert.equal(detail, nativeTexts().desktopLaunchUnsupported);
+  assert.equal(detail, hostTexts().desktopLaunchUnsupported);
   assert.match(detail, /无法确认|could not be confirmed/);
   assert.doesNotMatch(detail, /没有开始|did not start/);
   await missing.start({} as HTMLElement);
@@ -356,7 +356,7 @@ test("a confirmed manual restart returns a new controller for the supplied recor
   t.after(() => next.stop());
   assert.notEqual(next, current);
   assert.equal(current.getSnapshot().phase, "failed");
-  assert.equal(next.getSnapshot().notice, nativeTexts().serviceStartedNotice);
+  assert.equal(next.getSnapshot().notice, hostTexts().serviceStartedNotice);
   await next.start({} as HTMLElement);
   assert.deepEqual(operations, ["launch-one", "launch-two"]);
   assert.equal(begins, 2);
@@ -377,7 +377,7 @@ for (const change of [{ operationId: "other-operation" }, { serviceEpoch: OTHER_
     const snapshot = f.controller.getSnapshot();
     assert.equal(snapshot.phase, "failed");
     assert.equal(snapshot.guide, false);
-    assert.equal(snapshot.detail, nativeTexts().launchObservationEnded);
+    assert.equal(snapshot.detail, hostTexts().launchObservationEnded);
     assert.equal(snapshot.inventory, null);
     assert.doesNotMatch(snapshot.detail ?? "", /other-operation|other-manager|c{16}/);
     assert.equal(f.calls.directory, 0);
@@ -394,7 +394,7 @@ test("the first directory fails when its epoch differs from the accepted launch"
   await epoch.start();
   assert.equal(epoch.controller.getSnapshot().phase, "failed");
   assert.equal(epoch.controller.getSnapshot().inventory, null);
-  assert.equal(epoch.controller.getSnapshot().detail, nativeTexts().launchObservationEnded);
+  assert.equal(epoch.controller.getSnapshot().detail, hostTexts().launchObservationEnded);
   assert.equal(epoch.calls.acquire, 0);
 });
 
@@ -443,7 +443,7 @@ test("the 45 second directory watchdog fails once and does not reopen", async t 
   assert.equal(f.controller.getSnapshot().phase, "ready");
   t.mock.timers.tick(1); await flush();
   assert.equal(f.controller.getSnapshot().phase, "failed");
-  assert.equal(f.controller.getSnapshot().detail, nativeTexts().directoryStreamStalled);
+  assert.equal(f.controller.getSnapshot().detail, hostTexts().directoryStreamStalled);
   t.mock.timers.tick(45000); await flush();
   assert.equal(f.directoryStream.opens, 1);
 });
@@ -552,7 +552,7 @@ test("the first-frame watchdog settles the launch without consuming the intent",
   await starting;
   await flush();
   assert.equal(f.controller.getSnapshot().phase, "failed");
-  assert.equal(f.controller.getSnapshot().detail, nativeTexts().directoryStreamStalled);
+  assert.equal(f.controller.getSnapshot().detail, hostTexts().directoryStreamStalled);
   assert.equal(reports[0]?.stage, "directory-stream");
   assert.equal(f.calls.portal, 0);
   assert.equal(f.calls.acquire, 0);
@@ -610,7 +610,7 @@ test("reloadSurface reads launch state and directory without calling beginDeskto
   t.after(() => next.stop());
   assert.notEqual(next, controller);
   assert.equal(controller.getSnapshot().phase, "failed", "failed controller stays terminal");
-  assert.equal(next.getSnapshot().notice, nativeTexts().surfaceReloadedNotice);
+  assert.equal(next.getSnapshot().notice, hostTexts().surfaceReloadedNotice);
   assert.equal(begins, 1);
   assert.equal(restarts, 0);
   assert.equal(initializes, 0);
@@ -659,9 +659,9 @@ test("reloadSurface refuses when launch is not ready, manager is not running, or
   assert.equal(controller.getSnapshot().phase, "failed");
 
   launchPhase = "failed";
-  await assert.rejects(() => controller.reloadSurface(), new RegExp(nativeTexts().surfaceReloadServiceNotReady));
+  await assert.rejects(() => controller.reloadSurface(), new RegExp(hostTexts().surfaceReloadServiceNotReady));
   launchPhase = "stopped";
-  await assert.rejects(() => controller.reloadSurface(), new RegExp(nativeTexts().surfaceReloadServiceNotReady));
+  await assert.rejects(() => controller.reloadSurface(), new RegExp(hostTexts().surfaceReloadServiceNotReady));
   launchPhase = "ready";
 
   roleUnavailable = true;
@@ -670,15 +670,15 @@ test("reloadSurface refuses when launch is not ready, manager is not running, or
 
   directoryFail = false;
   managerStatus = "crashed";
-  await assert.rejects(() => controller.reloadSurface(), new RegExp(nativeTexts().surfaceReloadServiceNotReady));
+  await assert.rejects(() => controller.reloadSurface(), new RegExp(hostTexts().surfaceReloadServiceNotReady));
 
   managerStatus = "running";
   includeManagerRow = false;
-  await assert.rejects(() => controller.reloadSurface(), new RegExp(nativeTexts().surfaceReloadServiceNotReady));
+  await assert.rejects(() => controller.reloadSurface(), new RegExp(hostTexts().surfaceReloadServiceNotReady));
   includeManagerRow = true;
 
   managerId = null;
-  await assert.rejects(() => controller.reloadSurface(), new RegExp(nativeTexts().surfaceReloadFailed));
+  await assert.rejects(() => controller.reloadSurface(), new RegExp(hostTexts().surfaceReloadFailed));
   managerId = "hub";
 
   directoryFail = true;

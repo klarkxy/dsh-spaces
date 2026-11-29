@@ -2,13 +2,14 @@ import React, { useRef } from "react";
 import type { PortalSpace } from "../../../../../src/shared/space-host";
 import type { DesktopSpaceAction } from "../../types";
 import { useMenuKeyboard } from "../../workbench/use-menu-keyboard";
-import { nativeStatusText, nativeTexts } from "./native-texts";
+import { hostTexts } from "./host-texts";
+import { nativeStatusText } from "./native-labels";
 
 export function NativeSpaceMenu({ space, x, y, busy, supportsSpaceActions = true, onAction, onSettings, onClose }: {
   space: PortalSpace; x: number; y: number; busy: boolean; supportsSpaceActions?: boolean;
   onAction: (action: DesktopSpaceAction["action"]) => void; onSettings?: () => void; onClose: () => void;
 }) {
-  const texts = nativeTexts();
+  const texts = hostTexts();
   const menu = useRef<HTMLDivElement>(null);
   const keyboard = useMenuKeyboard(menu, { x, y, onClose });
   const starting = space.status === "starting", running = space.status === "running";

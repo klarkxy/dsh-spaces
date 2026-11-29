@@ -141,6 +141,7 @@ function controller(api: WorkbenchClientApi): WorkbenchController {
   const instance = new WorkbenchController(api, {
     uuid: () => "uuid-1",
     storage: memoryStorage(),
+    systemLocaleTag: () => "zh-CN",
     hidden: () => false,
     onVisibilityChange: () => () => undefined,
     addMessageListener: () => () => undefined,

@@ -10,8 +10,9 @@ import { HostRail, HostRailButton, HostRailDivider, HostRailList } from "./host-
 import { PressButton } from "../../../../../src/shared/ui/motion";
 import { useServiceRestart } from "./service-restart";
 import { NativeSpaceMenu } from "./native-space-menu";
-import { nativeStartupLabel, nativeStatusText, nativeTexts } from "./native-texts";
-import { inferSpacesLocale } from "../i18n";
+import { hostTexts } from "./host-texts";
+import { nativeStartupLabel, nativeStatusText } from "./native-labels";
+import { resolveUiLocale } from "../../../../../src/shared/i18n/locale";
 import { NativeDialog } from "./native-dialog";
 import { CreationRailEntry, CreationFailureDialog } from "./creation-rail";
 import { composeSpaceGlow } from "../../../../../src/shared/space-attention";
@@ -60,7 +61,7 @@ function NativeHostShellView({ controller, onRestarted }: { controller: NativeHo
   const onRestartedRef = useRef(onRestarted);
   onRestartedRef.current = onRestarted;
   const restart = useServiceRestart(controller, onRestarted, ui.serviceStopRequest);
-  const texts = nativeTexts();
+  const texts = hostTexts();
   const [menu, setMenu] = useState<{ spaceId: string; x: number; y: number } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const menuSpace = ui.inventory?.spaces.find(space => space.id === menu?.spaceId);
@@ -102,7 +103,7 @@ function NativeHostShellView({ controller, onRestarted }: { controller: NativeHo
         <path d="M6 2.5v11" />
       </svg>
     </button>
-    <HostRail label={texts.rail} layoutId={RAIL_LAYOUT_ID}>
+    <HostRail label={texts.title} layoutId={RAIL_LAYOUT_ID}>
       <HostRailButton
         layoutId={RAIL_LAYOUT_ID}
         label={ui.hostGlow === "attention" ? `${texts.desktopMain} · ${texts.attention}` : ui.hostGlow === "working" ? `${texts.desktopMain} · ${texts.working}` : texts.desktopMain}
@@ -190,10 +191,10 @@ function NativeHostShellView({ controller, onRestarted }: { controller: NativeHo
           : <FadeIn as="p" className="dsh-host-guide-body">{nativeStartupLabel(ui.phase, texts)
             ?? (ui.phase === "stopping" ? texts.guideStopping
             : ui.phase === "service-stopped" ? texts.guideStopped
-            : ui.phase === "loading" ? texts.guideLoading
-            : texts.guideLoading)}</FadeIn>}
+            : ui.phase === "loading" ? texts.connecting
+            : texts.connecting)}</FadeIn>}
         {ui.detail ? <FadeIn as="p" appear={false} className="dsh-host-detail" data-reason="primary" aria-label={texts.failurePrimary}>{texts.failurePrimary}{"\n"}{ui.detail}</FadeIn> : null}
-        {ui.failedAt ? <FadeIn as="p" appear={false} className="dsh-host-detail" data-reason="failed-at" aria-label={texts.failureTime.trimEnd()}>{texts.failureTime}{new Intl.DateTimeFormat(inferSpacesLocale() === "zh" ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "medium" }).format(new Date(ui.failedAt))}</FadeIn> : null}
+        {ui.failedAt ? <FadeIn as="p" appear={false} className="dsh-host-detail" data-reason="failed-at" aria-label={texts.failureTime.trimEnd()}>{texts.failureTime}{new Intl.DateTimeFormat(resolveUiLocale() === "zh" ? "zh-CN" : "en", { dateStyle: "medium", timeStyle: "medium" }).format(new Date(ui.failedAt))}</FadeIn> : null}
         {ui.cleanupDetail ? <FadeIn as="p" appear={false} className="dsh-host-detail" data-reason="cleanup" aria-label={texts.failureCleanup}>{texts.failureCleanup}{"\n"}{ui.cleanupDetail}</FadeIn> : null}
         {typeof ui.instanceRetained === "boolean" ? <FadeIn as="p" appear={false} className="dsh-host-detail" data-reason="instance" aria-label={texts.failureInstance}>{texts.failureInstance}{"\n"}{ui.instanceRetained ? texts.instanceRetainedYes : texts.instanceRetainedNo}</FadeIn> : null}
         {ui.phase === "failed" && restart.reloadAction}

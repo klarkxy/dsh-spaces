@@ -80,7 +80,7 @@ export abstract class WorkbenchCore {
   ) {
     this.env = { ...createDefaultEnv(), ...env };
     this.persistEmpty = persistWasEmpty(this.env.storage);
-    const persist = readPersist(this.env.storage);
+    const persist = readPersist(this.env.storage, this.env.systemLocaleTag());
     this.restoreId = this.env.disableAutoRestore || isHomeSelection(persist.selectedId) ? null : persist.selectedId;
     this.ui = {
       locale: persist.locale,

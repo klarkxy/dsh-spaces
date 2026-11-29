@@ -14,7 +14,8 @@ import { NativeHostShell } from "./ui/native-shell";
 import { NATIVE_HOST_CSS } from "./ui/native-styles";
 import { PortableHostShell, HostShellPanel, HOST_SHELL_CSS } from "./host-shell";
 import { isHomeView } from "./home-view";
-import { guideText, inferSpacesLocale, type SpacesLocale } from "./i18n";
+import { hostTexts } from "./ui/host-texts";
+import type { UiLocale } from "../../../../src/shared/i18n/locale";
 import { publicGuideDetail } from "./guide-detail";
 import { SpacesPanelIcon } from "./icon";
 import type { WorkbenchGuideApi } from "../types";
@@ -82,7 +83,7 @@ export async function apply(ctx: Context): Promise<(() => Promise<void>) | void>
         name: "sidebar.panellist",
         id: SPACES_PANEL_ID,
         order: 100,
-        label: () => (inferSpacesLocale() === "zh" ? "工作台" : SPACES_PANEL_LABEL),
+        label: () => hostTexts().panelLabel,
       },
       SpacesPanelIcon,
     ),
@@ -195,7 +196,7 @@ const copyButtonStyle: CSSProperties = {
 export type GuidePanelMode = "loading" | "failed" | "blocked" | "init" | "init-failed" | "enter" | "enter-failed";
 
 export interface GuidePanelViewProps {
-  locale: SpacesLocale;
+  locale: UiLocale;
   mode: GuidePanelMode;
   error: string | null;
   status: string | null;
@@ -214,21 +215,21 @@ export function GuidePanelView({
   onEnter,
   onInitialize,
 }: GuidePanelViewProps): ReactElement {
-  const copy = (key: Parameters<typeof guideText>[1]) => guideText(locale, key);
+  const copy = hostTexts(locale);
   const detail = error ? publicGuideDetail(error) : null;
   const action =
     mode === "init" || mode === "enter-failed"
       ? {
           name: "initialize" as const,
           label:
-            busy === "initialize" ? copy("initBusy") : mode === "enter-failed" ? copy("startAction") : copy("initAction"),
+            busy === "initialize" ? copy.initBusy : mode === "enter-failed" ? copy.startWorkbench : copy.initialize,
           onClick: onInitialize,
           busy: busy === "initialize",
         }
       : mode === "enter"
         ? {
             name: "enter" as const,
-            label: busy === "enter" ? copy("enterBusy") : copy("enterAction"),
+            label: busy === "enter" ? copy.enterBusy : copy.enterAction,
             onClick: onEnter,
             busy: busy === "enter",
           }
@@ -242,7 +243,7 @@ export function GuidePanelView({
     },
     createElement("h1", { style: { fontSize: "20px", margin: "0 0 8px" } }, guideTitle(locale, mode)),
     createElement("p", { style: bodyStyle }, guideBody(locale, mode)),
-    mode === "loading" ? createElement("p", { role: "status" }, copy("loading")) : null,
+    mode === "loading" ? createElement("p", { role: "status" }, copy.guideChecking) : null,
     action
       ? createElement(
           "button",
@@ -273,7 +274,7 @@ export function GuidePanelView({
                 void clipboard?.writeText(detail);
               },
             },
-            copy("copyDetails"),
+            copy.copyDetails,
           ),
         )
       : null,
@@ -285,19 +286,19 @@ export function ReturnToWorkbenchPanel({ host }: { host: HostShellController }):
   return createElement(HostShellPanel, { controller: host });
 }
 
-function guideTitle(locale: SpacesLocale, mode: GuidePanelMode): string {
-  if (mode === "blocked" || mode === "enter-failed") return guideText(locale, "blockedTitle");
-  if (mode === "enter") return guideText(locale, "enterTitle");
-  if (mode === "failed") return guideText(locale, "blockedTitle");
-  return guideText(locale, "initTitle");
+function guideTitle(locale: UiLocale, mode: GuidePanelMode): string {
+  if (mode === "blocked" || mode === "enter-failed") return hostTexts(locale).blockedTitle;
+  if (mode === "enter") return hostTexts(locale).enterTitle;
+  if (mode === "failed") return hostTexts(locale).blockedTitle;
+  return hostTexts(locale).initialize;
 }
 
-function guideBody(locale: SpacesLocale, mode: GuidePanelMode): string {
-  if (mode === "blocked") return guideText(locale, "blockedBody");
-  if (mode === "failed") return guideText(locale, "roleFailed");
-  if (mode === "init-failed") return guideText(locale, "unavailable");
-  if (mode === "enter-failed") return guideText(locale, "enterBody");
-  if (mode === "enter") return guideText(locale, "enterBody");
-  if (mode === "loading") return guideText(locale, "loading");
-  return guideText(locale, "initBody");
+function guideBody(locale: UiLocale, mode: GuidePanelMode): string {
+  if (mode === "blocked") return hostTexts(locale).blockedBody;
+  if (mode === "failed") return hostTexts(locale).roleFailed;
+  if (mode === "init-failed") return hostTexts(locale).guideUnavailable;
+  if (mode === "enter-failed") return hostTexts(locale).startBody;
+  if (mode === "enter") return hostTexts(locale).startBody;
+  if (mode === "loading") return hostTexts(locale).guideChecking;
+  return hostTexts(locale).guideInitBody;
 }

@@ -7,7 +7,7 @@
 
 import type { WorkbenchCommand, WorkbenchJob, WorkbenchPlanRequest } from "../../../../../../src/shared/workbench";
 import type { WorkbenchMutationContext } from "../../../../../../src/shared/workbench";
-import { localizeError } from "../../i18n";
+import { localizeError, t } from "../../i18n";
 import { ACTIVE_JOB, AUTO_CONFIRM_KINDS } from "../constants";
 import { errorCode, intentKey } from "../errors";
 import { workbenchRequestOrigin } from "../origin";
@@ -174,9 +174,7 @@ export abstract class RequestPart extends CommandPart {
     this.shutdownRequested = true;
     this.stateGeneration++;
     this.abortStateObservation();
-    const unconfirmed = this.ui.locale === "en"
-      ? "Shutdown was requested. This view may close before the result is confirmed. The request has not been resent."
-      : "已请求停止服务。此页面可能在结果确认前关闭；当前结果尚未确认，没有重新发送请求。";
+    const unconfirmed = t(this.ui.locale, "app.shutdownUnconfirmed");
     this.patch({ commandPending: true, commandError: unconfirmed, error: null, requestOrigin: null });
     try {
       const job = await this.api.submit({ kind: "plan.execute", planId }, requestId, context);

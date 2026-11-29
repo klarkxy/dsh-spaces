@@ -110,9 +110,9 @@ export function jobPhaseLabel(locale: WorkbenchLocale, phase: string): string {
   return key ? t(locale, key) : phase;
 }
 
-function localizeApplicationNote(application: string): string {
-  if (application === "live") return "已即时生效";
-  if (application === "restart-required") return "需重启后完全生效";
+function localizeApplicationNote(locale: WorkbenchLocale, application: string): string {
+  if (application === "live") return t(locale, "jobs.application.live");
+  if (application === "restart-required") return t(locale, "jobs.application.restart-required");
   return application;
 }
 
@@ -123,63 +123,68 @@ function localizeApplicationNote(application: string): string {
  */
 export function jobMessageLabel(locale: WorkbenchLocale, message: string): string {
   if (!message || locale === "en" || /^DSH\s+/i.test(message)) return message;
-  const exact: Record<string, string> = {
-    "Stopping owned workspaces.": "正在停止托管空间",
-    "Reinitializing the manager.": "正在重新初始化管理器",
-    "Reading the main space model settings before writing.": "正在读取主空间模型配置",
+  const exact: Record<string, WorkbenchMessageKey> = {
+    "Stopping owned workspaces.": "jobs.message.stoppingOwnedWorkspaces",
+    "Reinitializing the manager.": "jobs.message.reinitializingManager",
+    "Reading the main space model settings before writing.": "jobs.message.readingMainModelSettings",
   };
-  if (exact[message]) return exact[message];
+  const exactKey = exact[message];
+  if (exactKey) return t(locale, exactKey);
   let match: RegExpExecArray | null;
   if ((match = /^Writing (.+) inside the running space\.$/.exec(message))) {
-    return `正在向运行中的空间写入 ${match[1]}`;
+    return t(locale, "jobs.message.writingRunningSpace", { detail: match[1] });
   }
   if ((match = /^Downloading (.+)\.$/.exec(message))) {
-    return `正在下载 ${match[1]}`;
+    return t(locale, "jobs.message.downloading", { detail: match[1] });
   }
   if ((match = /^Installing runtime (.+)\.$/.exec(message))) {
-    return `正在安装 DSH ${match[1]}`;
+    return t(locale, "jobs.message.installingRuntime", { version: match[1] });
   }
   if ((match = /^Removing runtime (.+)\.$/.exec(message))) {
-    return `正在移除 DSH ${match[1]}`;
+    return t(locale, "jobs.message.removingRuntime", { version: match[1] });
   }
   if ((match = /^Pinning (.+) to DSH (.+)\.$/.exec(message))) {
-    return `正在将 ${match[1]} 固定到 DSH ${match[2]}`;
+    return t(locale, "jobs.message.pinningRuntime", { space: match[1], version: match[2] });
   }
   if ((match = /^Stopping (.+)\.$/.exec(message))) {
-    return `正在停止 ${match[1]}`;
+    return t(locale, "jobs.message.stoppingSpace", { name: match[1] });
   }
   if ((match = /^Starting (.+)\.$/.exec(message))) {
-    return `正在启动 ${match[1]}`;
+    return t(locale, "jobs.message.startingSpace", { name: match[1] });
   }
   if ((match = /^Installing (.+) (?:inside|in) (.+?)(?: through its own plugin manager)?\.$/.exec(message))) {
-    return `正在为 ${match[2]} 安装 ${match[1]}`;
+    return t(locale, "jobs.message.installingInSpace", { pkg: match[1], space: match[2] });
   }
   if ((match = /^Installing (.+)\.$/.exec(message))) {
-    return `正在安装 ${match[1]}`;
+    return t(locale, "jobs.message.installing", { pkg: match[1] });
   }
   if ((match = /^Installed (.+) in (.+) \(application=(.+)\)\.$/.exec(message))) {
-    return `已在 ${match[2]} 安装 ${match[1]}（${localizeApplicationNote(match[3])}）`;
+    return t(locale, "jobs.message.installedInSpace", { pkg: match[1], space: match[2], application: localizeApplicationNote(locale, match[3]) });
   }
   if ((match = /^Updating (.+) to (.+) (?:inside|in) (.+?)(?: through its own plugin manager)?\.$/.exec(message))) {
-    return `正在将 ${match[3]} 中的 ${match[1]} 更新到 ${match[2]}`;
+    return t(locale, "jobs.message.updatingInSpace", { pkg: match[1], version: match[2], space: match[3] });
   }
   if ((match = /^Updated (.+) to (.+) in (.+) \(application=(.+)\)\.$/.exec(message))) {
-    return `已将 ${match[3]} 中的 ${match[1]} 更新到 ${match[2]}（${localizeApplicationNote(match[4])}）`;
+    return t(locale, "jobs.message.updatedInSpace", { pkg: match[1], version: match[2], space: match[3], application: localizeApplicationNote(locale, match[4]) });
   }
   if ((match = /^Removing (.+) (?:inside|from) (.+?)(?: through its own plugin manager)?\.$/.exec(message))) {
-    return `正在从 ${match[2]} 移除 ${match[1]}`;
+    return t(locale, "jobs.message.removingFromSpace", { pkg: match[1], space: match[2] });
   }
   if ((match = /^Removing (.+)\.$/.exec(message))) {
-    return `正在移除 ${match[1]}`;
+    return t(locale, "jobs.message.removing", { pkg: match[1] });
   }
   if ((match = /^Removed (.+) from (.+) \(application=(.+)\)\.$/.exec(message))) {
-    return `已从 ${match[2]} 移除 ${match[1]}（${localizeApplicationNote(match[3])}）`;
+    return t(locale, "jobs.message.removedFromSpace", { pkg: match[1], space: match[2], application: localizeApplicationNote(locale, match[3]) });
   }
   if ((match = /^(Enabling|Disabling) (.+) inside (.+)\.$/.exec(message))) {
-    return `正在为 ${match[3]} ${match[1] === "Enabling" ? "启用" : "停用"} ${match[2]}`;
+    return match[1] === "Enabling"
+      ? t(locale, "jobs.message.enablingInSpace", { pkg: match[2], space: match[3] })
+      : t(locale, "jobs.message.disablingInSpace", { pkg: match[2], space: match[3] });
   }
   if ((match = /^(Enabled|Disabled) (.+) in (.+) \(application=(.+)\)\.$/.exec(message))) {
-    return `已在 ${match[3]} ${match[1] === "Enabled" ? "启用" : "停用"} ${match[2]}（${localizeApplicationNote(match[4])}）`;
+    return match[1] === "Enabled"
+      ? t(locale, "jobs.message.enabledInSpace", { pkg: match[2], space: match[3], application: localizeApplicationNote(locale, match[4]) })
+      : t(locale, "jobs.message.disabledInSpace", { pkg: match[2], space: match[3], application: localizeApplicationNote(locale, match[4]) });
   }
   return message;
 }

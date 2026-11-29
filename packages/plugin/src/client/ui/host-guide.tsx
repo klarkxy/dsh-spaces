@@ -29,7 +29,7 @@ export function HostShellPanel({ controller }: { controller: HostShellController
           role="alert"
           data-dsh-spaces-error={ui.error}
         >
-          {t[ui.error]}
+          {ui.error === "unavailable" ? t.hostUnavailable : t[ui.error]}
         </FadeIn>
       ) : (
         <FadeIn as="p" className="dsh-host-guide-body">
@@ -37,7 +37,7 @@ export function HostShellPanel({ controller }: { controller: HostShellController
             ? t.startBody
             : ui.phase === "loading" || ui.phase === "connecting"
               ? t.connecting
-              : t.initBody}
+              : t.hostInitBody}
         </FadeIn>
       )}
       {ui.detail && (
@@ -62,7 +62,7 @@ export function HostShellPanel({ controller }: { controller: HostShellController
           data-dsh-spaces-action="initialize"
           onClick={() => void controller.initialize()}
         >
-          {t.start}
+          {t.startWorkbench}
         </PressButton>
       )}
       {ui.phase === "ready" && (

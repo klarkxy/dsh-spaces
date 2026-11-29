@@ -153,12 +153,12 @@ test("DOM: standalone workbench renders, posts ready, and reposts it after a mat
   origin = server.url;
   t.after(() => server.close());
   const require = createRequire(join(playwrightRoot, "index.js"));
-  const { chromium } = require("playwright") as { chromium: { launch: (opts?: { headless?: boolean; channel?: string; executablePath?: string }) => Promise<{ close: () => Promise<void>; newPage: () => Promise<Page> }> } };
+  const { chromium } = require("playwright") as { chromium: { launch: (opts?: { headless?: boolean; channel?: string; executablePath?: string }) => Promise<{ close: () => Promise<void>; newPage: (options?: { locale?: string }) => Promise<Page> }> } };
   const browser = await (process.env.DSH_TEST_CHROMIUM
     ? chromium.launch({ headless: true, executablePath: process.env.DSH_TEST_CHROMIUM })
     : chromium.launch({ headless: true, channel: "chrome" }).catch(() => chromium.launch({ headless: true })));
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: "zh-CN" });
   await page.goto(server.url, { waitUntil: "load" });
   const frame = page.frameLocator("#workbench");
   await frame.locator("#root > *").first().waitFor({ state: "attached", timeout: 20_000 });
@@ -256,7 +256,7 @@ test("DOM: standalone workbench renders, posts ready, and reposts it after a mat
     (window as unknown as { __READY_MESSAGES: Array<{ channel?: string }> }).__READY_MESSAGES.some(message => message.channel === channel),
   unavailableChannel), false);
 
-  const direct = await browser.newPage();
+  const direct = await browser.newPage({ locale: "zh-CN" });
   await direct.goto(`${server.url}/direct`, { waitUntil: "load" });
   await direct.locator("[data-standalone-failure]").waitFor({ state: "visible", timeout: 20_000 });
   await direct.getByText("A compatible DSH CLI is required before the workbench can start.", { exact: false }).waitFor({ state: "visible", timeout: 20_000 });
@@ -264,7 +264,7 @@ test("DOM: standalone workbench renders, posts ready, and reposts it after a mat
   assert.equal(await direct.locator("[data-startup-phase='failed']").count(), 1);
 
   fixtureStateMode = "error";
-  const failedRead = await browser.newPage();
+  const failedRead = await browser.newPage({ locale: "zh-CN" });
   await failedRead.goto(`${server.url}/direct`, { waitUntil: "load" });
   await failedRead.locator("[data-standalone-failure]").waitFor({ state: "visible", timeout: 20_000 });
   await failedRead.getByText("workbench/failed", { exact: false }).waitFor({ state: "visible", timeout: 20_000 });
