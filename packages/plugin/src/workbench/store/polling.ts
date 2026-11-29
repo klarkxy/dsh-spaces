@@ -1,8 +1,8 @@
 /**
- * The poll cadence of the workbench client.
+ * The read cadence of a submitted shutdown job.
  *
- * A hidden tab polls slower, and a tab with running jobs polls faster. The
- * function was module-level in `workbench/store.ts` and moves here unchanged.
+ * State observation uses the SSE stream, not this timer. A hidden tab reads a
+ * pending shutdown job more slowly.
  */
 
 export function pollDelayMs(activeJobs: boolean, hidden: boolean): number {

@@ -30,7 +30,7 @@ const CODES = [
   "workbench/unsupported", "workbench/busy", "workbench/conflict", "workbench/incompatible",
   "workbench/locked", "workbench/maintenance", "workbench/protected", "workbench/read-only",
   "workbench/recovery-required", "workbench/unmanaged",
-  "portal/request-deadline", "portal/transport-failed", "portal/response-invalid",
+  "portal/request-deadline", "portal/transport-failed", "portal/response-invalid", "portal/stream-stalled",
 ] as const;
 
 export type NavDiagSource = typeof SOURCES[number];
@@ -96,7 +96,7 @@ export function createNavDiag(source: string, sink?: (row: NavDiagRecord) => voi
     "workbench/unsupported": 1, "workbench/busy": 1, "workbench/conflict": 1, "workbench/incompatible": 1,
     "workbench/locked": 1, "workbench/maintenance": 1, "workbench/protected": 1, "workbench/read-only": 1,
     "workbench/recovery-required": 1, "workbench/unmanaged": 1,
-    "portal/request-deadline": 1, "portal/transport-failed": 1, "portal/response-invalid": 1
+    "portal/request-deadline": 1, "portal/transport-failed": 1, "portal/response-invalid": 1, "portal/stream-stalled": 1
   };
   function elapsed() {
     try {

@@ -427,19 +427,43 @@ test("DOM: terminal portal causes retain exact iframe authentication and never r
       });
     </script>`;
   };
+  const eventClients = new Set<{ res: import("node:http").ServerResponse; seenCause: string }>();
+  const stateForCause = () => cause === "state-invalid" ? { ...state, spaces: [{}] }
+    : cause === "service-changed" ? { ...state, serviceEpoch: "ff".repeat(32) }
+    : cause === "manager-generation-changed" ? { ...state, spaces: state.spaces.map(row => ({ ...row, generation: 2 })) }
+    : cause === "manager-stopped" ? { ...state, spaces: state.spaces.map(row => ({ ...row, status: "stopped" })) } : state;
+  const writeState = (res: import("node:http").ServerResponse) => {
+    res.write(["event: state", "data: " + JSON.stringify(stateForCause()), "", ""].join(String.fromCharCode(10)));
+  };
+  const eventTicker = setInterval(() => {
+    for (const client of [...eventClients]) {
+      if (client.seenCause === cause) continue;
+      client.seenCause = cause;
+      if (cause === "state-request") {
+        client.res.write(["event: error", "data: " + JSON.stringify({ code: "workbench/unavailable", message: "private token must not be exposed" }), "", ""].join(String.fromCharCode(10)));
+        client.res.end();
+        eventClients.delete(client);
+      } else writeState(client.res);
+    }
+  }, 10);
+  eventTicker.unref();
   const portal = await serve(async (req, res) => {
-    if (req.url?.startsWith("/api/workbench/")) {
-      if (req.url.endsWith("/view")) { viewReads++; json(res, { ok: false, error: { code: "workbench/not-found" } }); return; }
+    if (req.url === "/api/workbench/events") {
       stateReads++;
       if (cause === "state-request") {
         res.writeHead(503, { "content-type": "application/json" });
         res.end(JSON.stringify({ ok: false, error: { code: "workbench/unavailable", message: "private token must not be exposed" } })); return;
       }
-      const value = cause === "state-invalid" ? { ...state, spaces: [{}] }
-        : cause === "service-changed" ? { ...state, serviceEpoch: "ff".repeat(32) }
-        : cause === "manager-generation-changed" ? { ...state, spaces: state.spaces.map(row => ({ ...row, generation: 2 })) }
-        : cause === "manager-stopped" ? { ...state, spaces: state.spaces.map(row => ({ ...row, status: "stopped" })) } : state;
-      json(res, { ok: true, value }); return;
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" });
+      writeState(res);
+      const client = { res, seenCause: cause };
+      eventClients.add(client);
+      req.on("close", () => eventClients.delete(client));
+      return;
+    }
+    if (req.url?.startsWith("/api/workbench/")) {
+      if (req.url.endsWith("/view")) { viewReads++; json(res, { ok: false, error: { code: "workbench/not-found" } }); return; }
+      json(res, { ok: false, error: { code: "workbench/invalid-input" } }); return;
     }
     const workbenchMatch = /^\/workbench\/([a-f0-9]{32})$/.exec(req.url?.split("?")[0] ?? "");
     if (workbenchMatch) { res.writeHead(200, { "content-type": "text/html" }); res.end(workbenchHtml(workbenchMatch[1]!)); return; }

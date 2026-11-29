@@ -106,6 +106,17 @@ test("DOM: standalone workbench renders, posts ready, and reposts it after a mat
       res.end(appJs);
       return;
     }
+    if (url.pathname === "/api/workbench/events") {
+      if (fixtureStateMode === "error") {
+        res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" });
+        res.end(["event: error", "data: " + JSON.stringify({ code: "workbench/failed", message: "controlled state read failure" }), "", ""].join(String.fromCharCode(10)));
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" });
+      res.write(["event: state", "data: " + JSON.stringify(apiBody("state")), "", ""].join(String.fromCharCode(10)));
+      req.on("close", () => res.end());
+      return;
+    }
     if (url.pathname.startsWith("/api/workbench/")) {
       const method = url.pathname.slice("/api/workbench/".length);
       let body = "";

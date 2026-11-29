@@ -15,6 +15,7 @@
 - [x] C：#27 spaces_ui_* / Playwright 已移除（`efe13cb`）；spaces-hub 进程裁撤、工作台由 Supervisor 同源托管、遗留 bootstrap 标记归档与旧 profile 保留已完成。最终 `check:all` 15/15 通过（含 28 项浏览器用例、包预检和发布检查）；真实 Desktop/Web 仍待实机验收。
 - [ ] D：#28 控制面合并、#29 侧边栏/SSE/i18n、#30 Node 版本区间与源码门禁。
   - [x] D1d：#28 维持 Home 单主宿主独占，不做多主宿主共存；`creator/conflict` 指明占用宿主 profile 与处理方式，补跨宿主（web 占用、desktop 拒绝）与宿主侧接入失败测试。
+  - [x] D3a：#29 Supervisor `/api/workbench/events` SSE 替代工作台与门户的 state 轮询；流断或 45 秒无帧即终态失败，隐藏时关流、可见后新建。宿主侧原生侧栏（typert 流）另做。
   - [x] D2a：支持区间降为 Node 24.9+（24.x）或 26.x，对齐官方宿主下限；CI 改为 24.9.0/26.10.0。
   - [x] D2b-1：源码字符串门禁改为运行时行为断言或删除（已有行为覆盖）；保留 core 依赖边界、web 写路径与 `--dsw-*` token 三处静态 lint，包预检仍检查制品默认日志级别。
   - [x] D2b-2：维护服务六层继承改为组合，`WorkbenchMaintenance` 公有 API 与执行语义不变；维护用例与 recovery 通过，满载目标命令中三例网络夹具/端口分配计时敏感失败单独运行通过。客户端 `WorkbenchController` 九层链随 #29 状态内核一并重构。
@@ -35,7 +36,7 @@
 
 背景：2026-11-27 18:38 Desktop 门户 `state-request` / `portal/request-deadline`（HTTP 200 但响应体未读完），发生在 Windows 息屏（Kernel-Power 566）后约 12 秒；Supervisor 与各空间进程均存活。
 
-- [x] Desktop Supervisor portal 的 `state`/`view` 10 秒请求期限只累计页面可见时间；首个状态握手即使页面 hidden 也会发出，已有快照后的隐藏 tick 不发起新的状态轮询，重新可见时恢复正常轮询；耗尽剩余可见预算仍按原路径终态失败，不重试。
+- [x] Desktop Supervisor portal 的 `state`/`view` 10 秒请求期限只累计页面可见时间；首个状态握手即使页面 hidden 也会发出，耗尽剩余可见预算仍按原路径终态失败，不重试。隐藏关流、可见新建流的行为随后由 D3a 的 SSE 状态流取代轮询。
 - [x] 前端失败报告补充有界 `visibility`（当前状态与最近变化时间），`host.client-failed` 日志上下文记录 `visibilityState`/`visibilityChangedAt`；缺失证据时记录 `null`。
 - [ ] 真实 Desktop 待验：息屏/Modern Standby 时 Electron webview 是否真的报告 hidden；下一次同类失败看 `visibilityState`/`visibilityChangedAt`。
 - [x] 在本机 Electron 44.7.0 实验中观察到同站异端口 iframe 带 `Origin-Agent-Cluster: ?1` 会进入独立渲染进程并脱离 P0 主线程；首个带头的 P3 文档导航到无头路径后仍保持独立进程。默认 sandbox 在此环境退出，实验使用 `--no-sandbox`；原始数据留在 `.sandbox/exp-oac/`。

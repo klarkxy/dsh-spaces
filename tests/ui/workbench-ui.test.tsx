@@ -45,6 +45,8 @@ import {
   writePersist,
 } from "../../packages/plugin/src/workbench/persistence.ts";
 import { localizeError, t } from "../../packages/plugin/src/workbench/i18n.ts";
+import type { WorkbenchClientApi } from "../../packages/plugin/src/workbench/http-api.ts";
+import { controlledStateEvents, stateEventsFromState } from "../helpers/workbench-state-events.ts";
 
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
@@ -411,7 +413,7 @@ test("a state failure after a healthy frame stays visible without unloading that
   assert.equal(ctrl.getSnapshot().selected, "alpha");
 });
 
-test("polling does not duplicate a hanging view request or postpone its timeout", async () => {
+test("repeated explicit state reads do not duplicate a hanging view request or postpone its timeout", async () => {
   const pending = deferred<WorkbenchViewInfo>();
   const timers: Array<() => void> = [];
   let calls = 0;
@@ -463,13 +465,13 @@ function planOf(request: WorkbenchPlanRequest, partial: Partial<WorkbenchPlan> =
   };
 }
 
-interface SpyApi extends WorkbenchApi {
+interface SpyApi extends WorkbenchClientApi {
   calls: Array<{ method: string; arg: unknown; context?: unknown }>;
 }
 
-function fakeApi(overrides: Partial<WorkbenchApi> = {}): SpyApi {
+function fakeApi(overrides: Partial<WorkbenchClientApi> = {}): SpyApi {
   const calls: SpyApi["calls"] = [];
-  const api: SpyApi = {
+  const api = {
     calls,
     state: async () => {
       calls.push({ method: "state", arg: undefined });
@@ -542,7 +544,11 @@ function fakeApi(overrides: Partial<WorkbenchApi> = {}): SpyApi {
       return [{ id: "bak-1", createdAt: "2026-09-12T00:00:00.000Z", reason: "auto" } satisfies WorkbenchBackup];
     },
     ...overrides,
-  };
+  } as SpyApi;
+  if (!overrides.stateEvents) {
+    api.stateEvents = stateEventsFromState(() => api.state());
+    (api as SpyApi & { defaultStateEvents?: boolean }).defaultStateEvents = true;
+  }
   return api;
 }
 
@@ -561,8 +567,12 @@ function env(overrides: Partial<WorkbenchEnv> = {}): Partial<WorkbenchEnv> {
 
 const controllers: WorkbenchController[] = [];
 afterEach(() => { for (const instance of controllers.splice(0)) instance.stop(); });
-function controller(api: WorkbenchApi = fakeApi(), extra?: Partial<WorkbenchEnv>): WorkbenchController {
-  const instance = new WorkbenchController(api, env(extra));
+function controller(api: WorkbenchClientApi = fakeApi(), extra?: Partial<WorkbenchEnv>): WorkbenchController {
+  const environment = env(extra);
+  if ((api as WorkbenchClientApi & { defaultStateEvents?: boolean }).defaultStateEvents) {
+    api.stateEvents = stateEventsFromState(() => api.state(), environment);
+  }
+  const instance = new WorkbenchController(api, environment);
   controllers.push(instance);
   return instance;
 }
@@ -1036,7 +1046,7 @@ test("localStorage only keeps selectedId, locale and theme", async () => {
   });
 });
 
-test("poll delay is 500ms when jobs are active, 1s otherwise, slower when hidden", () => {
+test("the shutdown job read delay is 500ms when active, 1s otherwise, slower when hidden", () => {
   assert.equal(pollDelayMs(true, false), 500);
   assert.equal(pollDelayMs(false, false), 1000);
   assert.equal(pollDelayMs(true, true), 2000);
@@ -2267,7 +2277,7 @@ test("repeat submit of the same pending intent reuses requestId and does not res
   assert.equal(submits, before);
 });
 
-test("settings.update success then later dirty edit is not overwritten by polling the same terminal job", async () => {
+test("settings.update success then later dirty edit is not overwritten by an explicit read of the same terminal job", async () => {
   const saved = { portStart: 3100, portEnd: 3199, packageSource: "official" as PackageSource, catalogUrl: "", restoreRunningSpacesOnLaunch: true };
   let settingsReads = 0;
   let jobs: WorkbenchJob[] = [];
@@ -3381,11 +3391,13 @@ test("space menu unifies space actions and child overlays stack cleanly above we
   assert.deepEqual(ctrl.getSnapshot().overlay, { type: "settings" });
 });
 
-test("a submitted shutdown job is read until terminal and its failure resumes polling", async () => {
+test("a submitted shutdown job is read until terminal and its failure resumes state observation", async () => {
   const timers: Array<() => void> = [];
   const jobReads: string[] = [];
   const submissions: unknown[] = [];
+  const events = controlledStateEvents();
   const api = fakeApi({
+    stateEvents: events.stateEvents,
     submit: async (command, requestId) => {
       submissions.push(command);
       return job({ id: "job-shutdown", requestId, kind: "plan.execute", status: "queued", canCancel: true });
@@ -3401,7 +3413,11 @@ test("a submitted shutdown job is read until terminal and its failure resumes po
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     clearTimeout: () => {},
   });
-  await ctrl.poll();
+  ctrl.start();
+  await flush();
+  assert.equal(events.streams.length, 1);
+  events.streams[0].push({ type: "state", state: state() });
+  await flush();
   ctrl.preview({ kind: "service.shutdown" });
   await flush();
   assert.ok(ctrl.getSnapshot().pendingPlan);
@@ -3409,6 +3425,7 @@ test("a submitted shutdown job is read until terminal and its failure resumes po
   await flush();
   assert.deepEqual(submissions, [{ kind: "plan.execute", planId: "plan-1" }]);
   assert.match(ctrl.getSnapshot().commandError ?? "", /尚未确认|not been resent/);
+  assert.equal(events.streams[0].signal.aborted, true, "shutdown closes the state stream");
   for (let attempt = 0; attempt < 20 && jobReads.length < 2; attempt++) {
     timers.pop()?.();
     await flush();
@@ -3417,10 +3434,9 @@ test("a submitted shutdown job is read until terminal and its failure resumes po
   assert.equal(submissions.length, 1, "the shutdown request is never resubmitted");
   assert.match(ctrl.getSnapshot().commandError ?? "", /Stop failed/);
   assert.equal(ctrl.getSnapshot().error, null);
-  const states = api.calls.filter((call) => call.method === "state").length;
-  await ctrl.poll();
   await flush();
-  assert.equal(api.calls.filter((call) => call.method === "state").length, states + 1, "polling resumes after the failed shutdown");
+  assert.equal(events.streams.length, 2, "a failed shutdown opens state observation again");
+  assert.equal(events.streams[1].signal.aborted, false);
 });
 
 test("a shutdown job read failure keeps the unconfirmed notice instead of the state error page", async () => {
@@ -3543,4 +3559,127 @@ test("contained controller with disableAutoRestore keeps persisted child space f
   } finally {
     detach();
   }
+});
+
+test("state observation opens one stream on start", async () => {
+  const events = controlledStateEvents();
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }));
+  ctrl.start();
+  await flush();
+  assert.equal(events.streams.length, 1);
+  events.streams[0].push({ type: "state", state: state() });
+  await flush();
+  assert.equal(ctrl.getSnapshot().state?.serviceEpoch, EPOCH);
+  assert.equal(ctrl.getSnapshot().boot, "ready");
+});
+
+test("state observation closes while hidden and opens a fresh stream when visible", async () => {
+  const events = controlledStateEvents();
+  let hidden = false;
+  let visibility: (() => void) | undefined;
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    hidden: () => hidden,
+    onVisibilityChange: listener => { visibility = listener; return () => undefined; },
+  });
+  ctrl.start();
+  await flush();
+  assert.equal(events.streams.length, 1);
+  events.streams[0].push({ type: "state", state: state() });
+  await flush();
+  hidden = true;
+  visibility!();
+  await events.streams[0].aborted;
+  assert.equal(events.streams.length, 1);
+  hidden = false;
+  visibility!();
+  await flush();
+  assert.equal(events.streams.length, 2);
+});
+
+test("a state stream error is terminal and never reopens", async () => {
+  const events = controlledStateEvents();
+  let visibility: (() => void) | undefined;
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    onVisibilityChange: listener => { visibility = listener; return () => undefined; },
+  });
+  ctrl.start();
+  await flush();
+  events.streams[0].fail(Object.assign(new Error("stream failed"), { code: "workbench/unavailable" }));
+  await flush();
+  assert.match(ctrl.getSnapshot().error ?? "", /stream failed/);
+  assert.equal(ctrl.getSnapshot().boot, "error");
+  visibility!();
+  await flush();
+  assert.equal(events.streams.length, 1);
+  const ended = controlledStateEvents();
+  const second = controller(fakeApi({ stateEvents: ended.stateEvents }));
+  second.start();
+  await flush();
+  ended.streams[0].end();
+  await flush();
+  assert.match(second.getSnapshot().error ?? "", /state stream ended|workbench request failed/i);
+  assert.equal(ended.streams.length, 1);
+});
+
+test("the 45 second state stream watchdog is a terminal failure", async () => {
+  const events = controlledStateEvents();
+  const timers: Array<() => void> = [];
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    setTimeout: callback => { timers.push(callback); return timers.length; },
+    clearTimeout: () => undefined,
+  });
+  ctrl.start();
+  await flush();
+  events.streams[0].push({ type: "state", state: state() });
+  await flush();
+  assert.equal(ctrl.getSnapshot().error, null);
+  timers.at(-1)!();
+  await flush();
+  assert.match(ctrl.getSnapshot().error ?? "", /stopped sending state updates/);
+  assert.equal(ctrl.getSnapshot().boot, "ready");
+  assert.equal(events.streams.length, 1);
+});
+
+test("shutdown aborts the state stream and its end stays silent", async () => {
+  const events = controlledStateEvents();
+  const ctrl = controller(fakeApi({
+    stateEvents: events.stateEvents,
+    submit: async (command, requestId) => job({ id: `job-${requestId}`, requestId, kind: command.kind, status: "running", canCancel: true }),
+  }));
+  ctrl.start();
+  await flush();
+  events.streams[0].push({ type: "state", state: state() });
+  await flush();
+  ctrl.preview({ kind: "service.shutdown" });
+  await flush();
+  ctrl.confirmPlan();
+  await flush();
+  assert.equal(events.streams[0].signal.aborted, true);
+  events.streams[0].end();
+  await flush();
+  assert.equal(ctrl.getSnapshot().error, null);
+  assert.match(ctrl.getSnapshot().commandError ?? "", /尚未确认|not been resent/);
+});
+
+test("a pushed state wins over a slower explicit state read", async () => {
+  const events = controlledStateEvents();
+  const explicit = deferred<WorkbenchState>();
+  const api = fakeApi({
+    state: async () => explicit.promise,
+    stateEvents: events.stateEvents,
+  });
+  const ctrl = controller(api);
+  ctrl.start();
+  await flush();
+  events.streams[0].push({ type: "state", state: state() });
+  await flush();
+  const reading = ctrl.poll();
+  await flush();
+  events.streams[0].push({ type: "state", state: state({ revision: REVISION_NEXT, spaces: [manager, alpha] }) });
+  await flush();
+  explicit.resolve(state());
+  await reading;
+  await flush();
+  assert.equal(ctrl.getSnapshot().state?.revision, REVISION_NEXT);
+  assert.equal(ctrl.getSnapshot().state?.spaces.some(item => item.id === "beta"), false);
 });

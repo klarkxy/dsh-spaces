@@ -10,6 +10,8 @@ import { importTemplateFile } from "../../packages/plugin/src/workbench/template
 import { TemplatesError } from "../../packages/plugin/src/workbench/templates/errors.tsx";
 import { CreateDialog, ExportShareDialog, SaveTemplateDialog } from "../../packages/plugin/src/workbench/view/create-dialog.tsx";
 import { WorkbenchController, type WorkbenchEnv } from "../../packages/plugin/src/workbench/store.ts";
+import type { WorkbenchClientApi } from "../../packages/plugin/src/workbench/http-api.ts";
+import { stateEventsFromState } from "../helpers/workbench-state-events.ts";
 import { t } from "../../packages/plugin/src/workbench/i18n.ts";
 
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -99,9 +101,10 @@ function defaultProduct(request: WorkbenchProductRequest): WorkbenchProductResul
   throw new Error(request.method);
 }
 
-function fakeApi(product: (request: WorkbenchProductRequest) => WorkbenchProductResult): WorkbenchApi {
+function fakeApi(product: (request: WorkbenchProductRequest) => WorkbenchProductResult): WorkbenchClientApi {
   return {
     state: async () => state(),
+    stateEvents: stateEventsFromState(async () => state()),
     startupStatus: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", phase: "ready" as const, reasons: [], failure: null }),
     detail: async (spaceId) => ({
       space: { id: spaceId, displayName: spaceId, isHost: false, hasWebApp: true, status: "running" },
@@ -134,7 +137,7 @@ afterEach(() => {
   for (const instance of controllers.splice(0)) instance.stop();
 });
 
-function controller(api: WorkbenchApi): WorkbenchController {
+function controller(api: WorkbenchClientApi): WorkbenchController {
   const instance = new WorkbenchController(api, {
     uuid: () => "uuid-1",
     storage: memoryStorage(),

@@ -6,15 +6,12 @@
  * declares the surface the parts implement. The parts themselves live in
  * `./parts/`.
  *
- * Nothing here changes the behaviour of the client. The state, the
- * constructor and the helpers move unchanged; only the visibility of the
- * members that more than one part touches widens from `private` to
- * `protected`, which is a compile-time marker only.
+ * The base owns the client lifetime and the shared state-read failure path;
+ * behavior-specific request and observation logic lives in the parts.
  */
 
 import type { LocalePreference, ThemePreference } from "../../../../../src/shared/types";
 import type {
-  WorkbenchApi,
   WorkbenchCommand,
   WorkbenchJob,
   WorkbenchPlanRequest,
@@ -22,6 +19,7 @@ import type {
   WorkbenchSpace,
   WorkbenchState,
 } from "../../../../../src/shared/workbench";
+import type { WorkbenchClientApi } from "../http-api";
 import type { WorkbenchHomeSettings } from "../../../../../src/shared/workbench-product";
 import { localizeError, t, type WorkbenchLocale, type WorkbenchMessageKey } from "../i18n";
 import { isHomeSelection, persistWasEmpty, readPersist } from "../persistence";
@@ -45,7 +43,8 @@ export abstract class WorkbenchCore {
   protected readonly listeners = new Set<() => void>();
   protected readonly intentRequestIds = new Map<string, string>();
   protected readonly intentInflight = new Set<string>();
-  protected pollTimer: unknown = null;
+  protected stateEventsController: AbortController | null = null;
+  protected stateEventsWatchdog: unknown = null;
   protected waitTimer: unknown = null;
   protected unsubVisibility: (() => void) | null = null;
   protected unsubMessages: (() => void) | null = null;
@@ -76,7 +75,7 @@ export abstract class WorkbenchCore {
   protected ui: WorkbenchUiState;
 
   constructor(
-    protected readonly api: WorkbenchApi,
+    protected readonly api: WorkbenchClientApi,
     env?: Partial<WorkbenchEnv>,
   ) {
     this.env = { ...createDefaultEnv(), ...env };
@@ -160,10 +159,11 @@ export abstract class WorkbenchCore {
     if (this.running) return;
     this.running = true;
     this.unsubVisibility = this.env.onVisibilityChange(() => {
-      if (!this.stateReadFailed) this.schedulePoll();
+      if (this.env.hidden()) this.abortStateObservation();
+      else this.observeState();
     });
     this.unsubMessages = this.env.addMessageListener((event) => this.handleMessage(event));
-    void this.poll();
+    this.observeState();
   }
 
   /** Disconnect this client only. Does not stop the supervisor or spaces. */
@@ -171,8 +171,7 @@ export abstract class WorkbenchCore {
     this.running = false;
     this.cycle += 1;
     this.stateGeneration += 1;
-    if (this.pollTimer !== null) this.env.clearTimeout(this.pollTimer);
-    this.pollTimer = null;
+    this.abortStateObservation();
     this.clearWait();
     this.unsubVisibility?.();
     this.unsubMessages?.();
@@ -191,6 +190,16 @@ export abstract class WorkbenchCore {
 
   protected msg(key: WorkbenchMessageKey): string {
     return t(this.ui.locale, key);
+  }
+
+  protected failStateRead(error: unknown, includeBoot = true): void {
+    if (this.stateReadFailed) return;
+    this.stateReadFailed = true;
+    this.abortStateObservation();
+    this.patch({
+      ...(includeBoot ? { boot: this.ui.state || this.ui.frames.length > 0 ? "ready" as const : "error" as const } : {}),
+      error: localizeError(this.ui.locale, errorCode(error)),
+    });
   }
 
   protected readErrors(surface: WorkbenchReadSurface, message?: string): WorkbenchUiState["readError"] {
@@ -447,7 +456,9 @@ export abstract class WorkbenchCore {
 
   protected abstract flushAutoEnter(state: WorkbenchState): void;
 
-  protected abstract schedulePoll(): void;
+  protected abstract observeState(): void;
+
+  protected abstract abortStateObservation(): void;
 
   protected abstract loadSpacePluginVersions(plugins: WorkbenchPlugin[]): void;
 

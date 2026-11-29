@@ -80,7 +80,7 @@ export const PORTAL_FAILURE_CODES = [
   "workbench/unsupported", "workbench/busy", "workbench/conflict", "workbench/incompatible",
   "workbench/locked", "workbench/maintenance", "workbench/protected", "workbench/read-only",
   "workbench/recovery-required", "workbench/unmanaged",
-  "portal/request-deadline", "portal/transport-failed", "portal/response-invalid",
+  "portal/request-deadline", "portal/transport-failed", "portal/response-invalid", "portal/stream-stalled",
 ] as const;
 /** Closed presentation diagnostics. Never forward an exception, URL or server message. */
 export interface PortalFailure {

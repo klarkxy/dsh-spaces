@@ -25,7 +25,7 @@ const inventory = { serviceEpoch: epoch, managerId: "spaces-hub", spaces: [
 test("repeated manager readiness does not resend a pending selection or extend its deadline", () => {
   const html = renderPortalPage(audience);
   const source = html.match(/<script>([\s\S]*)<\/script>/)![1]!;
-  const startup = source.lastIndexOf("\nvoid refresh();");
+  const startup = source.lastIndexOf("\nvoid openStateStream();");
   assert(startup > 0);
   const sent: unknown[] = [];
   let timers = 0;
@@ -622,11 +622,30 @@ function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
     timers.set(id, { id, fn, ms, due: now + ms, interval });
     return id;
   };
+  const eventStreams: Array<{ pushState: () => void; end: () => void; error: (error: unknown) => void }> = [];
+  const openEventStream = (signal?: AbortSignal) => {
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start: open => { controller = open; } });
+    const write = (text: string) => controller.enqueue(encoder.encode(text));
+    const stream = {
+      pushState: () => {
+        try { write("event: state" + String.fromCharCode(10) + "data: " + JSON.stringify(state) + String.fromCharCode(10, 10)); }
+        catch { /* a terminal stream is closed */ }
+      },
+      end: () => controller.close(),
+      error: (error: unknown) => controller.error(error),
+    };
+    signal?.addEventListener("abort", () => stream.error(new Error("private aborted stream")), { once: true });
+    eventStreams.push(stream);
+    stream.pushState();
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8" } });
+  };
   const script = renderPortalPage(audience).match(/<script>([\s\S]*)<\/script>/)![1];
   new Script(script).runInNewContext({
     parent, window: { addEventListener: (name: string, fn: (event: any) => void) => listeners.set(name, fn) },
     location: { origin }, document,
-    AbortController, AbortSignal, TextDecoder,
+    AbortController, AbortSignal, TextDecoder, TextEncoder,
     performance: { now: () => now },
     fetch: (path: string, options: RequestInit) => new Promise<Response>((resolve, reject) => {
       requests.push(path);
@@ -635,7 +654,7 @@ function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
       options.signal?.addEventListener("abort", aborted, { once: true });
       void Promise.resolve().then(async () => {
         try {
-          resolve(response ? await response() : Response.json({ ok: true, value: path.endsWith("/state") ? state : view }));
+          resolve(response ? await response() : path === "/api/workbench/events" ? openEventStream(options.signal ?? undefined) : Response.json({ ok: true, value: view }));
         } catch (error) { reject(error); }
       });
     }),
@@ -652,10 +671,7 @@ function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
     data: { source: "dsh-spaces-portal-parent", channel, type: "select", requestId, spaceId } });
   const flush = async () => { for (let index = 0; index < 6; index += 1) await tick(); };
   const triggerRefresh = () => {
-    const timer = [...timers.values()].find(row => row.interval && row.ms === 1500);
-    if (!timer) return;
-    timer.due = now + timer.ms;
-    timer.fn();
+    eventStreams.at(-1)?.pushState();
   };
   const refresh = async () => { triggerRefresh(); await flush(); };
   const advance = (ms: number) => {
@@ -681,6 +697,8 @@ function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
   };
   return { sent, forwarded, requests, timers, frame, view, message, select, refresh, triggerRefresh, flush, advance, fireTimeout, setVisibility,
     removed: () => removed, setState: (next: unknown) => { state = next; }, state: () => state as any,
+    pushState: () => eventStreams.at(-1)!.pushState(), endStateStream: () => eventStreams.at(-1)!.end(), eventStreams,
+    eventsResponse: () => openEventStream(),
     setResponse: (next: (() => Response | Promise<Response>) | null) => { response = next; } };
 }
 
@@ -737,72 +755,91 @@ test("host keeps each terminal portal cause and rejects malicious authenticated 
   }
 });
 
-test("rendered portal distinguishes state HTTP, transport, deadline, malformed and invalid data", async () => {
+test("rendered portal distinguishes state HTTP, transport, malformed frames and invalid data", async () => {
+  const sse = (text: string) => new Response(text, { status: 200, headers: { "content-type": "text/event-stream" } });
   const cases = [
     { name: "401", reason: "state-request", response: () => Response.json({ ok: false, error: { code: "workbench/unauthorized", message: "private token" } }, { status: 401 }), code: "workbench/unauthorized", status: 401 },
     { name: "503", reason: "state-request", response: () => Response.json({ ok: false, error: { code: "workbench/unavailable" } }, { status: 503 }), code: "workbench/unavailable", status: 503 },
     { name: "unknown code", reason: "state-request", response: () => Response.json({ ok: false, error: { code: "workbench/private-token", url: "http://private/grant" } }, { status: 403 }), status: 403 },
     { name: "HTTP non-JSON", reason: "state-request", response: () => new Response("private failure", { status: 503 }), status: 503 },
     { name: "transport", reason: "state-request", response: () => { throw Error("http://private/?token=private"); }, code: "portal/transport-failed" },
-    { name: "deadline", reason: "state-request", response: () => { throw Error("private deadline"); }, code: "portal/request-deadline" },
-    { name: "malformed", reason: "state-invalid", response: () => new Response("private not JSON"), code: "portal/response-invalid", status: 200 },
-    { name: "invalid envelope", reason: "state-invalid", response: () => Response.json({ token: "private" }), code: "portal/response-invalid", status: 200 },
-    { name: "invalid data", reason: "state-invalid", response: () => Response.json({ ok: true, value: { protocolVersion: 2 } }) },
+    { name: "wrong content type", reason: "state-invalid", response: () => new Response("private not JSON"), code: "portal/response-invalid", status: 200 },
+    { name: "invalid frame", reason: "state-invalid", response: () => sse(["event: state", "data: private not JSON", "", ""].join(String.fromCharCode(10))), code: "portal/response-invalid", status: 200 },
+    { name: "error event", reason: "state-request", response: () => sse(["event: error", "data: " + JSON.stringify({ code: "workbench/unavailable", message: "private" }), "", ""].join(String.fromCharCode(10))), code: "workbench/unavailable" },
+    { name: "stream end", reason: "state-request", response: () => sse(""), code: "portal/transport-failed", status: 200 },
   ];
   for (const item of cases) {
-    const p = portalFixture(); await tick();
+    const p = portalFixture();
     p.setResponse(item.response);
-    if (item.name === "deadline") { p.triggerRefresh(); p.fireTimeout(10000); await p.flush(); }
-    else await p.refresh();
+    await p.flush();
     const failures = p.sent.filter(message => message.type === "failed");
     assert.equal(failures.length, 1, item.name);
     assert.deepEqual(JSON.parse(JSON.stringify(failures[0].failure)), { reason: item.reason,
       ...(item.code ? { code: item.code } : {}), ...(item.status ? { status: item.status } : {}) });
     assert.doesNotMatch(JSON.stringify(failures), /private|http:|token|grant/);
-    const count = p.requests.length; await p.refresh(); p.select();
+    const count = p.requests.length; p.select();
     assert.equal(p.requests.length, count); assert.equal(p.timers.size, 0);
   }
+  const invalid = portalFixture();
+  await invalid.flush();
+  invalid.setState({ protocolVersion: 2 });
+  invalid.pushState();
+  await invalid.flush();
+  assert.equal(invalid.sent.filter(message => message.type === "failed").length, 1);
+  assert.equal(invalid.sent.at(-1).failure.reason, "state-invalid");
 });
 
-test("portal sends the first state handshake while hidden, pauses later polls, and refreshes when visible again", async () => {
+test("a silent portal state stream fails with the stream-stalled code after 45 visible seconds", async () => {
+  const p = portalFixture();
+  await p.flush();
+  p.advance(45000);
+  await p.flush();
+  const failures = p.sent.filter(message => message.type === "failed");
+  assert.equal(failures.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(failures[0].failure)), { reason: "state-request", code: "portal/stream-stalled" });
+});
+
+test("portal opens the state stream while hidden, closes it after the snapshot, and opens a fresh stream when visible", async () => {
   const p = portalFixture({ visibility: "hidden" }); await p.flush();
-  const stateRequests = () => p.requests.filter(path => path.endsWith("/state")).length;
+  const stateRequests = () => p.requests.filter(path => path === "/api/workbench/events").length;
   assert.equal(stateRequests(), 1, "the first state handshake is not skipped");
-  p.triggerRefresh(); await p.flush();
-  assert.equal(stateRequests(), 1, "periodic polling pauses once a snapshot exists");
+  assert.equal(p.eventStreams.length, 1);
   p.setVisibility("visible"); await p.flush();
-  assert.equal(stateRequests(), 2, "becoming visible resumes polling exactly once");
+  assert.equal(stateRequests(), 2, "becoming visible opens a fresh stream");
+  p.setVisibility("hidden"); await p.flush();
+  assert.equal(stateRequests(), 2, "hiding closes the stream without a new request");
+  p.setVisibility("visible"); await p.flush();
+  assert.equal(stateRequests(), 3);
   assert.equal(p.sent.some(message => message.type === "failed"), false);
 });
 
-test("portal request deadline pauses while hidden and a response inside the remaining visible budget succeeds", async () => {
-  const p = portalFixture(); await p.flush();
+test("portal stream opening deadline pauses while hidden and a first frame inside the remaining visible budget succeeds", async () => {
+  const p = portalFixture();
   let resolveResponse!: (response: Response) => void;
   const pending = new Promise<Response>(resolve => { resolveResponse = resolve; });
   p.setResponse(() => pending);
-  const count = p.requests.length;
-  p.triggerRefresh();
-  assert.equal(p.requests.length, count + 1);
+  await tick();
+  assert.equal(p.requests.length, 1);
   p.advance(2000);
   p.setVisibility("hidden");
   assert.equal([...p.timers.values()].some(row => !row.interval), false);
   p.advance(11000);
-  assert.equal(p.requests.length, count + 1, "hidden interval ticks do not start another state request");
+  assert.equal(p.requests.length, 1, "hidden time neither fires the deadline nor opens another stream");
   p.setVisibility("visible");
   const deadline = [...p.timers.values()].find(row => !row.interval);
   assert.equal(deadline?.ms, 8000);
   p.advance(1000);
-  resolveResponse(Response.json({ ok: true, value: p.state() }));
+  resolveResponse(p.eventsResponse());
   await p.flush();
   assert.equal(p.sent.some(message => message.type === "failed"), false);
-  assert.equal(p.sent.filter(message => message.type === "state").length, 2);
-  assert.equal([...p.timers.values()].some(row => !row.interval), false);
+  assert.equal(p.sent.filter(message => message.type === "state").length, 1);
+  assert.equal([...p.timers.values()].some(row => !row.interval && row.ms === 45000), true);
 });
 
-test("portal request deadline counts only visible time before failing terminally", async () => {
-  const p = portalFixture(); await p.flush();
+test("portal stream opening deadline counts only visible time before failing terminally", async () => {
+  const p = portalFixture();
   p.setResponse(() => new Promise<Response>(() => {}));
-  p.triggerRefresh();
+  await tick();
   p.advance(3000);
   p.setVisibility("hidden");
   p.advance(5000);

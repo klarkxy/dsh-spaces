@@ -52,6 +52,19 @@ async function boot(options: { failState?: { status: number; code: string; messa
     spaces: [{ id: "hub", displayName: SPACE_NAME, status: "running", generation: 1, hasWebApp: true }],
     ...(options.jobs === undefined ? {} : { jobs: options.jobs }),
   };
+  const eventStreams: Array<{ pushState: () => void; end: () => void }> = [];
+  const openEventStream = () => {
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start: open => { controller = open; } });
+    const stream = {
+      pushState: () => controller.enqueue(encoder.encode("event: state\n" + "data: " + JSON.stringify(state) + "\n\n")),
+      end: () => controller.close(),
+    };
+    eventStreams.push(stream);
+    stream.pushState();
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8" } });
+  };
   const view = {
     spaceId: "hub", generation: 1, serviceEpoch: EPOCH, entryOrigin: ORIGIN, origin: MANAGER,
     entryPath: `/workbench/${CHANNEL}`, channel: CHANNEL,
@@ -62,7 +75,7 @@ async function boot(options: { failState?: { status: number; code: string; messa
     return id;
   };
   new Script(portalSource(!options.web)).runInNewContext({
-    location, URL, TextDecoder, AbortController, AbortSignal,
+    location, URL, TextDecoder, TextEncoder, AbortController, AbortSignal,
     parent: { postMessage: (data: Record<string, unknown>, origin: string) => { parentPosts.push({ data, origin }); } },
     console: { log: (line: unknown) => { if (options.throwConsole) throw new Error("console failed"); logs.push(String(line)); } },
     document: {
@@ -73,20 +86,21 @@ async function boot(options: { failState?: { status: number; code: string; messa
     window: { addEventListener: (name: string, fn: (event?: { source?: unknown; origin?: string; data?: unknown }) => void) => listeners.set(name, fn) },
     fetch: async (url: string) => {
       fetches.push(url);
-      const method = url.slice(url.lastIndexOf("/") + 1);
-      if (options.failState && method === "state") {
-        return Response.json({ ok: false, error: { code: options.failState.code, message: options.failState.message } }, { status: options.failState.status });
+      if (url === "/api/workbench/events") {
+        if (options.failState) {
+          return Response.json({ ok: false, error: { code: options.failState.code, message: options.failState.message } }, { status: options.failState.status });
+        }
+        return openEventStream();
       }
-      if (method === "state") return Response.json({ ok: true, value: state });
-      if (method === "view") return Response.json({ ok: true, value: view });
-      throw new Error("unexpected " + method);
+      throw new Error("unexpected " + url);
     },
     setTimeout: schedule, clearTimeout: (id?: number) => { if (id != null) timers.delete(id); },
     setInterval: schedule, clearInterval: (id?: number) => { if (id != null) timers.delete(id); },
   });
   await tick();
   const setJobs = (jobs: unknown) => { state.jobs = jobs; };
-  return { logs, fetches, posts, parentPosts, appended, timers, listeners, iframe, managerWindow, location, setJobs };
+  const pushState = () => eventStreams.at(-1)!.pushState();
+  return { logs, fetches, posts, parentPosts, appended, timers, listeners, iframe, managerWindow, location, setJobs, pushState, eventStreams };
 }
 
 function deliver(world: Awaited<ReturnType<typeof boot>>, data: Record<string, unknown>, origin = MANAGER, source: unknown = world.managerWindow) {
@@ -139,7 +153,7 @@ test("native portal handshake reaches the first settings selection and then stop
   assert.equal(rows.at(-1)!.result, "selected");
   assertClosed(world.logs);
   const marked = world.logs.length;
-  timerOf(world, 1500).fn();
+  world.pushState();
   await tick();
   world.listeners.get("pagehide")!();
   assert.equal(world.logs.length, marked);
@@ -158,7 +172,6 @@ test("rejected manager messages keep the real 35s view deadline and stop further
   assert.equal(world.location.hash, "#select/1/@settings");
   const fetches = world.fetches.length;
   const frames = world.appended.length;
-  const poll = timerOf(world, 1500);
   ready.fn();
   assert.deepEqual(parseNativePortalFailureHash(world.location.hash), { reason: "view-ready-timeout" });
   const rows = records(world.logs);
@@ -166,7 +179,7 @@ test("rejected manager messages keep the real 35s view deadline and stop further
   assert.equal(rows.find(row => row.ev === "fail")!.reason, "view-ready-timeout");
   assert.equal(rows.at(-1)!.ev, "terminal");
   const marked = world.logs.length;
-  poll.fn();
+  world.pushState();
   await tick();
   assert.equal(world.logs.length, marked);
   assert.equal(world.fetches.length, fetches);
@@ -190,7 +203,7 @@ test("a ready manager that never answers selection ends on the real 35s selectio
   assert.equal(rows.at(-1)!.ev, "select-result");
   assert.equal(rows.at(-1)!.result, "rejected");
   const marked = world.logs.length;
-  timerOf(world, 1500).fn();
+  world.pushState();
   await tick();
   world.listeners.get("pagehide")!();
   deliver(world, { source: "dsh-spaces-surface", type: "selected", requestId: 1, target: "@settings", ...identity });
@@ -220,13 +233,11 @@ test("portal HTTP failure keeps the status and code and omits the server message
 test("pagehide is terminal and later timers do not log", async () => {
   const world = await boot();
   const ready = timerOf(world, 35000);
-  const poll = timerOf(world, 1500);
   world.listeners.get("pagehide")!();
   const rows = records(world.logs);
   assert.equal(rows.at(-1)!.ev, "terminal");
   const marked = world.logs.length;
   ready.fn();
-  poll.fn();
   await tick();
   world.listeners.get("pagehide")!();
   assert.equal(world.logs.length, marked);
@@ -322,23 +333,23 @@ test("rendered portals publish real creation jobs instead of failing the state r
   assert.equal(native.posts.filter(post => post.data.type === "select").length, 0);
   assert.equal(parseNativePortalFailureHash(native.location.hash), null);
   assert.equal(native.logs.some(line => parseNavDiag(line)?.ev === "fail"), false);
-  // A job that appears later must not fail the next refresh either.
+  // A job that appears later must not fail the next pushed state either.
   const late = await boot();
   assert.equal(late.fetches.length, 1);
   late.setJobs(jobs);
-  timerOf(late, 1500).fn();
+  late.pushState();
   await tick();
   assert.equal(late.location.hash, "#select/1/@settings");
-  assert.equal(late.fetches.length, 2);
+  assert.equal(late.fetches.length, 1);
   // The web portal publishes both projections to the host.
   const web = await boot({ web: true });
   assert.equal(web.parentPosts.filter(post => post.data.type === "state").length, 1);
   web.setJobs(jobs);
-  timerOf(web, 1500).fn();
+  web.pushState();
   await tick();
   const states = web.parentPosts.filter(post => post.data.type === "state");
   assert.equal(states.length, 2);
   assert.deepEqual(JSON.parse(JSON.stringify((states[1]!.data.snapshot as { creating: unknown }).creating)), expected);
   assert.equal(web.parentPosts.some(post => post.data.type === "failed"), false);
-  assert.equal(web.fetches.filter(url => url.endsWith("/state")).length, 2);
+  assert.equal(web.fetches.filter(url => url === "/api/workbench/events").length, 1);
 });

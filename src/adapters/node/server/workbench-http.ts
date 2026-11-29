@@ -3,8 +3,8 @@ import { WorkbenchPortalGrants, portalCsp, renderPortalPage } from "./workbench-
 import { NAV_DIAG_BOOTSTRAP_REPLACE_CALL, NAV_DIAG_BOOTSTRAP_SCRIPT_RUN } from "../../../shared/nav-diag";
 import type { SpaceSurfaceView } from "../../../shared/space-host";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { redactPublicReason } from "../../../shared/public-reason";
-import { sanitizeLogText } from "../diagnostics/diagnostics";
+import { publicWorkbenchHttpError } from "./workbench-public-error";
+import { WorkbenchStateEvents, type WorkbenchStateEventsOptions } from "./workbench-events";
 import { diagnosticCorrelation, diagnosticNested } from "../diagnostics/operation-log";
 import { MAX_SPACE_ICON_FILE_BYTES } from "../../../shared/space-icon";
 import { MAX_WORKBENCH_SHARE_BASE64 } from "../../../shared/workbench-product";
@@ -151,17 +151,23 @@ export async function bindInitialLoopbackHttp(
   throw new Error("supervisor could not bind a browser-safe loopback port");
 }
 
+export interface WorkbenchHttpOptions {
+  events?: WorkbenchStateEventsOptions;
+}
+
 export async function startWorkbenchHttp(
   host: WorkbenchHttpRuntime,
   port = 0,
+  options: WorkbenchHttpOptions = {},
 ): Promise<WorkbenchHttpServer> {
+  const events = new WorkbenchStateEvents(() => host.dispatch("state", {}), options.events, host.diagnosticLog);
   const bound = await bindInitialLoopbackHttp(
     () => {
       // Authority-bound cookies from other local DSH ports share this host's Cookie header.
       const server = createServer({ maxHeaderSize: 64 * 1024 }, (req, res) => {
-        void handleRequest(host, req, res);
+        void handleRequest(host, events, req, res);
       });
-      // Active pollers call every 1.5–5 s; a 65 s idle close never interrupts them.
+      // State streams disable their own socket timeout; ordinary reads keep 65 s headroom.
       server.keepAliveTimeout = 65_000;
       return server;
     },
@@ -173,6 +179,7 @@ export async function startWorkbenchHttp(
     origin,
     close: () =>
       new Promise((resolveClose) => {
+        events.close();
         bound.server.close(() => resolveClose());
         setTimeout(resolveClose, 2000).unref();
       }),
@@ -181,6 +188,7 @@ export async function startWorkbenchHttp(
 
 async function handleRequest(
   host: WorkbenchHttpRuntime,
+  events: WorkbenchStateEvents,
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
@@ -356,6 +364,32 @@ async function handleRequest(
       return;
     }
 
+    if (url.pathname === "/api/workbench/events") {
+      if (req.method !== "GET") {
+        deny(res, 405, "workbench/invalid-input", "The workbench state event stream is GET only.");
+        return;
+      }
+      const auth = authenticate(host, req);
+      if (auth === "unauthorized") {
+        deny(res, 401, "workbench/unauthorized", "Authentication is required.");
+        return;
+      }
+      if (auth === "workspace") {
+        deny(res, 403, "workbench/forbidden", "Workspace origins cannot call management APIs.");
+        return;
+      }
+      if (auth === "foreign") {
+        deny(res, 403, "workbench/forbidden", "Origin is not allowed.");
+        return;
+      }
+      if (events.full) {
+        deny(res, 503, "workbench/unavailable", "Too many workbench state event streams are open.");
+        return;
+      }
+      events.accept(req, res, corsHeaders(req, host));
+      return;
+    }
+
     if (url.pathname.startsWith(WORKBENCH_API_PREFIX)) {
       await handleApi(host, req, res, url);
       return;
@@ -444,7 +478,7 @@ async function handleApi(
     }
   } catch (error) {
     host.diagnosticLog?.error("http.failed", "Management HTTP request failed.", error, { request: requestId, operationId: requestId, method, durationMs: Date.now() - started });
-    const mapped = publicError(error);
+    const mapped = publicWorkbenchHttpError(error);
     json(res, 200, { ok: false, error: mapped }, corsHeaders(req, host));
   }
 }
@@ -718,53 +752,6 @@ function json(
 
 function deny(res: ServerResponse, status: number, code: string, message: string): void {
   json(res, status, { ok: false, error: { code, message } });
-}
-
-function publicError(error: unknown): { code: string; message: string; details?: Record<string, string | number> } {
-  if (error && typeof error === "object" && "code" in error && "message" in error) {
-    const code = String((error as { code: unknown }).code);
-    if (code.startsWith("workbench/") || code.startsWith("spaces/") || code.startsWith("LLM_")) {
-      const details = "details" in error ? safeLlmDetails((error as { details?: unknown }).details) : undefined;
-      const message = exposeFailureMessage(error);
-      return details ? { code, message, details } : { code, message };
-    }
-  }
-  return { code: "workbench/failed", message: exposeFailureMessage(error) };
-}
-
-function exposeFailureMessage(error: unknown): string {
-  const fallback = "The workbench request failed.";
-  if (!(error instanceof Error) || !error.message.trim()) return fallback;
-  const cleaned = redactPublicReason(sanitizeLogText(error.message));
-  if (!cleaned || cleaned === "[omitted credential material]" || cleaned === "[omitted chat payload]") return fallback;
-  return cleaned;
-}
-
-const SAFE_LLM_DETAIL_KEYS = new Set([
-  "connectionId",
-  "spaceId",
-  "expected",
-  "actual",
-  "leftoverRecordId",
-  "count",
-  "recordId",
-  "field",
-  "api",
-  "modelId",
-  "succeeded",
-  "skipped",
-  "operationId",
-  "status",
-]);
-
-function safeLlmDetails(value: unknown): Record<string, string | number> | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const out: Record<string, string | number> = {};
-  for (const [key, nested] of Object.entries(value)) {
-    if (!SAFE_LLM_DETAIL_KEYS.has(key)) continue;
-    if (typeof nested === "string" || typeof nested === "number") out[key] = nested;
-  }
-  return Object.keys(out).length ? out : undefined;
 }
 
 function sendChildBootstrap(res: ServerResponse, minted: ViewBootstrap): void {

@@ -9,6 +9,8 @@ import type {
   WorkbenchView,
 } from "../../../src/shared/workbench";
 import type { WorkbenchProductRequest, WorkbenchProductResult } from "../../../src/shared/workbench-product";
+import type { WorkbenchClientApi } from "../../../packages/plugin/src/workbench/http-api";
+import { stateEventsFromState } from "../../helpers/workbench-state-events";
 import type { SpaceSharePreview } from "../../../src/shared/space-share";
 import { WorkbenchApp } from "../../../packages/plugin/src/workbench/app";
 import { WorkbenchView as WorkbenchRoot } from "../../../packages/plugin/src/workbench/components";
@@ -180,7 +182,7 @@ function productResult(request: WorkbenchProductRequest): WorkbenchProductResult
   };
 }
 
-function makeApi(supervisor: string, child: string): WorkbenchApi {
+function makeApi(supervisor: string, child: string): WorkbenchClientApi {
   const spaces: WorkbenchSpace[] = window.__WB?.emptySpaces
     ? [
       {
@@ -255,6 +257,7 @@ function makeApi(supervisor: string, child: string): WorkbenchApi {
   const calls = (window.__WB_CALLS ??= []);
   return {
     state: async () => state,
+    stateEvents: stateEventsFromState(async () => state),
     startupStatus: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", phase: "ready" as const, reasons: [], failure: null }),
     detail: async (spaceId) => ({
       space: {
@@ -333,7 +336,7 @@ function makeApi(supervisor: string, child: string): WorkbenchApi {
   };
 }
 
-function RuntimeTestHost({ api }: { api: WorkbenchApi }): React.ReactElement {
+function RuntimeTestHost({ api }: { api: WorkbenchClientApi }): React.ReactElement {
   const controller = useMemo(() => new WorkbenchController(api), [api]);
   const ui = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   useEffect(() => {

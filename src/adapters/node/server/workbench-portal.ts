@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { navDiagPortalPrelude } from "../../../shared/nav-diag";
+import { readWorkbenchEventFrames } from "../../../shared/workbench-events";
 import { parseSpaceHostAudience, parsePortalSnapshot, parsePortalFailure, nativePortalFailureHash,
   parseNativeCreateIntent, parseNativeDetailIntent, parseNativeSpaceHash, projectSpaceCreations, PORTAL_FAILURE_REASONS, PORTAL_FAILURE_CODES, NATIVE_PORTAL_FAILURE_HASH_LIMIT,
   type SpaceHostAudience } from "../../../shared/space-host";
@@ -61,7 +62,7 @@ export function renderPortalPage(audience: SpaceHostAudience, native = false): s
 ${navDiagPortalPrelude()}
 const navEmit = (ev, extra) => { try { emitNavDiag(ev, extra); } catch (e) {} };
 const navEnd = () => { try { emitNavDiag.end(); } catch (e) {} };
-const diagApi = new Set();
+const diagApi = new Set(), diagApiResults = new Set();
 const audience = ${config};
 const native = ${JSON.stringify(native)};
 const failureCodes = ${JSON.stringify(PORTAL_FAILURE_CODES)};
@@ -71,13 +72,14 @@ const NATIVE_PORTAL_FAILURE_HASH_LIMIT = ${NATIVE_PORTAL_FAILURE_HASH_LIMIT};
 const parsePortalFailure = ${parsePortalFailure.toString()};
 const nativePortalFailureHash = ${nativePortalFailureHash.toString()};
 const parseSnapshot = ${parsePortalSnapshot.toString()};
+const readEventFrames = ${readWorkbenchEventFrames.toString()};
 const projectSpaceCreations = ${projectSpaceCreations.toString()};
 const parseNativeCreateIntent = ${parseNativeCreateIntent.toString()};
 const parseNativeDetailIntent = ${parseNativeDetailIntent.toString()};
 const parseNativeSpaceHash = ${parseNativeSpaceHash.toString()};
 let lastNativeRequest = 0, lastNativeIntent = 0, serviceStopPreview = 0;
 let lastNativeTarget = null;
-let stopped = false, reading = false, preparing = false, timer, selectionTimer, readyTimer;
+let stopped = false, preparing = false, selectionTimer, readyTimer;
 let snapshot = null, managerView = null, frame = null, managerReady = false, viewReady = false, surfaceReady = false, pending = null, forwarded = null;
 const lifetime = new AbortController();
 const send = (type, extra = {}) => {
@@ -99,117 +101,174 @@ const fail = (reason, diagnostic = {}) => {
   send("failed", { failure: { reason,
     ...(failureCodes.includes(diagnostic.code) ? { code: diagnostic.code } : {}),
     ...(Number.isInteger(diagnostic.status) && diagnostic.status >= 100 && diagnostic.status <= 599 ? { status: diagnostic.status } : {}) } });
-  stopped = true; removeRefreshVisibilityListener(); lifetime.abort(); clearInterval(timer); clearTimeout(selectionTimer); clearTimeout(readyTimer); if (frame) frame.remove();
+  stopped = true; abortStateStream(); lifetime.abort(); clearTimeout(selectionTimer); clearTimeout(readyTimer); if (frame) frame.remove();
 };
 class RequestFailure extends Error {
   constructor(diagnostic) { super("Portal request failed"); this.diagnostic = diagnostic; }
 }
-async function api(method, payload) {
-  const deadline = new AbortController();
-  let remaining = 10000, startedAt = 0, deadlineTimer;
+function visibleDeadline(ms, fire) {
+  let remaining = ms, startedAt = 0, timer, done = false;
   const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
   const now = () => typeof performance !== "undefined" && performance && typeof performance.now === "function" ? performance.now() : Date.now();
-  const clearDeadline = () => {
-    if (deadlineTimer !== undefined) {
-      clearTimeout(deadlineTimer);
-      deadlineTimer = undefined;
-    }
-  };
-  const startDeadline = () => {
-    if (deadline.signal.aborted || hidden() || deadlineTimer !== undefined) return;
+  const clear = () => { if (timer !== undefined) { clearTimeout(timer); timer = undefined; } };
+  const start = () => {
+    if (done || hidden() || timer !== undefined) return;
     startedAt = now();
-    deadlineTimer = setTimeout(() => { deadlineTimer = undefined; deadline.abort(); }, remaining);
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (done) return;
+      done = true;
+      cleanup();
+      fire();
+    }, remaining);
   };
-  const pauseDeadline = () => {
-    if (deadlineTimer === undefined) return;
-    clearTimeout(deadlineTimer);
-    deadlineTimer = undefined;
+  const pause = () => {
+    if (timer === undefined) return;
+    clear();
     remaining = Math.max(0, remaining - Math.max(0, now() - startedAt));
-    if (remaining <= 0) deadline.abort();
   };
-  const visibilityChanged = () => { if (hidden()) pauseDeadline(); else startDeadline(); };
-  if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", visibilityChanged);
-  startDeadline();
-  let status;
-  const diag = (method === "state" || method === "view") && !diagApi.has(method);
-  if (diag) { diagApi.add(method); navEmit("api-request", { stage: method }); }
-  try {
-  const response = await fetch("/api/workbench/" + method, {
-    method: "POST", credentials: "include", redirect: "error",
-    headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
-    signal: AbortSignal.any([lifetime.signal, deadline.signal])
-  });
-  status = response.status;
-  if (!response.body) throw new RequestFailure({ status, ...(response.ok ? { code: "portal/response-invalid" } : {}) });
-  const reader = response.body.getReader(), decoder = new TextDecoder("utf-8", { fatal: true });
-  let text = "", bytes = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > 4 * 1024 * 1024) throw new RequestFailure({ status, code: "portal/response-invalid" });
-      try { text += decoder.decode(chunk.value, { stream: true }); }
-      catch { throw new RequestFailure({ status, code: "portal/response-invalid" }); }
-    }
-    try { text += decoder.decode(); }
-    catch { throw new RequestFailure({ status, code: "portal/response-invalid" }); }
-  } finally { await reader.cancel().catch(() => {}); }
-  let data;
-  try { data = JSON.parse(text); }
-  catch { throw new RequestFailure({ status, ...(response.ok ? { code: "portal/response-invalid" } : {}) }); }
-  if (!response.ok || data?.ok === false) {
-    throw new RequestFailure({ status, ...(failureCodes.includes(data?.error?.code) ? { code: data.error.code } : {}) });
+  const changed = () => { if (hidden()) pause(); else start(); };
+  const cleanup = () => {
+    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", changed);
+  };
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", changed);
+  start();
+  return { cancel() { done = true; clear(); cleanup(); } };
+}
+let stateStreamController = null, stateStreamToken = 0, stateOpeningDeadline = null, stateStallDeadline = null;
+function clearStateDeadlines() {
+  if (stateOpeningDeadline) stateOpeningDeadline.cancel();
+  if (stateStallDeadline) stateStallDeadline.cancel();
+  stateOpeningDeadline = null;
+  stateStallDeadline = null;
+}
+function abortStateStream() {
+  stateStreamToken++;
+  clearStateDeadlines();
+  const controller = stateStreamController;
+  stateStreamController = null;
+  if (controller) controller.abort();
+}
+function applyState(state) {
+  if (stopped) return;
+  if (!state || state.protocolVersion !== 2 || !["ready", "limited", "unavailable"].includes(state.availability) ||
+      !Array.isArray(state.spaces) || state.spaces.length > 1000 ||
+      state.spaces.some(row => !row || typeof row !== "object" || Array.isArray(row) || typeof row.hasWebApp !== "boolean")) {
+    fail("state-invalid"); return;
   }
-  if (!data || data.ok !== true || !Object.hasOwn(data, "value")) throw new RequestFailure({ status, code: "portal/response-invalid" });
-  if (diag) navEmit("api-result", { stage: method, status, ok: true });
-  return data.value;
+  // Validate every projected row before publishing presentation data to the host.
+  const creating = projectSpaceCreations(state.jobs);
+  const all = parseSnapshot({ serviceEpoch: state.serviceEpoch, managerId: state.managerId,
+    ...(creating.length ? { creating } : {}),
+    spaces: state.spaces.map(row => ({ id: row.id, displayName: row.displayName, status: row.status,
+      generation: row.generation, ...(row.icon === undefined ? {} : { icon: row.icon }),
+      ...(row.attention === undefined ? {} : { attention: row.attention }),
+      ...(row.working === undefined ? {} : { working: row.working }) })) });
+  if (!all) { fail("state-invalid"); return; }
+  if (snapshot && snapshot.serviceEpoch !== state.serviceEpoch) { fail("service-changed"); return; }
+  const previousManager = managerView || snapshot?.spaces.find(row => row.id === snapshot.managerId);
+  const manager = all.spaces.find(row => row.id === state.managerId);
+  if (!manager) { fail("manager-stopped"); return; }
+  if (previousManager && (state.managerId !== (managerView?.spaceId || previousManager.id) ||
+      manager.generation !== previousManager.generation)) { fail("manager-generation-changed"); return; }
+  if (manager.status !== "running") { fail("manager-stopped"); return; }
+  if (state.availability === "unavailable") { fail("state-request", { code: "workbench/unavailable" }); return; }
+  snapshot = { ...all, spaces: all.spaces.filter(row => state.spaces.find(item => item.id === row.id).hasWebApp) };
+  send("state", { snapshot });
+  if (native) { nativeSelection(); void ensureManager(); }
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") abortStateStream();
+}
+async function stateRequestFailure(response) {
+  let data = null;
+  try { data = await response.json(); } catch (error) {}
+  const code = data && data.ok === false && failureCodes.includes(data.error && data.error.code) ? data.error.code : undefined;
+  throw new RequestFailure({ status: response.status, ...(code === undefined ? {} : { code }) });
+}
+function stateDiagResult(diag, status, ok, diagnostic) {
+  if (!diag || diagApiResults.has("state")) return;
+  diagApiResults.add("state");
+  navEmit("api-result", { stage: "state", ...(status === undefined ? {} : { status }), ok,
+    ...(diagnostic && diagnostic.code ? { code: diagnostic.code } : {}) });
+}
+async function openStateStream() {
+  if (stopped || stateStreamController) return;
+  const controller = new AbortController();
+  const token = ++stateStreamToken;
+  stateStreamController = controller;
+  const current = () => !stopped && stateStreamController === controller && token === stateStreamToken && !controller.signal.aborted;
+  const diag = !diagApi.has("state");
+  if (diag) { diagApi.add("state"); navEmit("api-request", { stage: "state" }); }
+  let status, firstFrame = false;
+  stateOpeningDeadline = visibleDeadline(10_000, () => {
+    if (!current() || firstFrame) return;
+    stateDiagResult(diag, status, false, { code: "portal/request-deadline" });
+    fail("state-request", { code: "portal/request-deadline" });
+  });
+  const resetStall = () => {
+    if (stateStallDeadline) stateStallDeadline.cancel();
+    stateStallDeadline = visibleDeadline(45_000, () => {
+      if (!current()) return;
+      stateDiagResult(diag, status, false, { code: "portal/stream-stalled" });
+      fail("state-request", { code: "portal/stream-stalled" });
+    });
+  };
+  try {
+    let response;
+    try {
+      response = await fetch("/api/workbench/events", {
+        method: "GET", credentials: "include", redirect: "error",
+        headers: { accept: "text/event-stream" },
+        signal: AbortSignal.any([lifetime.signal, controller.signal])
+      });
+    } catch (error) {
+      throw new RequestFailure({ code: "portal/transport-failed" });
+    }
+    if (!current()) return;
+    status = response.status;
+    if (!response.ok) await stateRequestFailure(response);
+    if (!(response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
+      throw new RequestFailure({ status, code: "portal/response-invalid" });
+    }
+    for await (const frame of readEventFrames(response)) {
+      if (!current()) return;
+      if (!firstFrame) {
+        firstFrame = true;
+        if (stateOpeningDeadline) stateOpeningDeadline.cancel();
+        stateOpeningDeadline = null;
+        stateDiagResult(diag, status, true);
+      }
+      resetStall();
+      if (frame.event === "ping") continue;
+      if (frame.event === "error") {
+        const code = frame.data && failureCodes.includes(frame.data.code) ? frame.data.code : undefined;
+        throw new RequestFailure({ ...(code === undefined ? {} : { code }) });
+      }
+      if (frame.event !== "state") throw new RequestFailure({ status, code: "portal/response-invalid" });
+      applyState(frame.data);
+      if (stopped) return;
+    }
+    throw new RequestFailure({ status, code: "portal/transport-failed" });
   } catch (error) {
-    if (diag) navEmit("api-result", error instanceof RequestFailure
-      ? { stage: method, ok: false, status: error.diagnostic && error.diagnostic.status, code: error.diagnostic && error.diagnostic.code }
-      : { stage: method, ok: false, ...(status === undefined ? {} : { status }), code: deadline.signal.aborted ? "portal/request-deadline" : "portal/transport-failed" });
-    if (error instanceof RequestFailure) throw error;
-    throw new RequestFailure({ ...(status === undefined ? {} : { status }),
-      code: deadline.signal.aborted ? "portal/request-deadline" : "portal/transport-failed" });
+    if (!current() || stopped) return;
+    if (error instanceof Error && error.name === "WorkbenchEventsInvalid") {
+      stateDiagResult(diag, status, false, { code: "portal/response-invalid" });
+      fail("state-invalid", { status, code: "portal/response-invalid" });
+      return;
+    }
+    const diagnostic = error instanceof RequestFailure ? error.diagnostic : { code: "portal/transport-failed" };
+    stateDiagResult(diag, status, false, diagnostic);
+    if (diagnostic.code === "portal/response-invalid") fail("state-invalid", diagnostic);
+    else fail("state-request", diagnostic);
   } finally {
-    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", visibilityChanged);
-    clearDeadline();
+    if (stateStreamController === controller) stateStreamController = null;
+    if (token === stateStreamToken) clearStateDeadlines();
   }
 }
-async function refresh() {
-  if (snapshot !== null && typeof document !== "undefined" && document.visibilityState === "hidden") return;
-  if (stopped || reading) return;
-  reading = true;
-  try {
-    const state = await api("state", {});
-    if (stopped) return;
-    if (!state || state.protocolVersion !== 2 || !["ready", "limited", "unavailable"].includes(state.availability) ||
-        !Array.isArray(state.spaces) || state.spaces.length > 1000 ||
-        state.spaces.some(row => !row || typeof row !== "object" || Array.isArray(row) || typeof row.hasWebApp !== "boolean")) {
-      fail("state-invalid"); return;
-    }
-    // Validate every projected row before publishing presentation data to the host.
-    const creating = projectSpaceCreations(state.jobs);
-    const all = parseSnapshot({ serviceEpoch: state.serviceEpoch, managerId: state.managerId,
-      ...(creating.length ? { creating } : {}),
-      spaces: state.spaces.map(row => ({ id: row.id, displayName: row.displayName, status: row.status,
-        generation: row.generation, ...(row.icon === undefined ? {} : { icon: row.icon }),
-        ...(row.attention === undefined ? {} : { attention: row.attention }),
-        ...(row.working === undefined ? {} : { working: row.working }) })) });
-    if (!all) { fail("state-invalid"); return; }
-    if (snapshot && snapshot.serviceEpoch !== state.serviceEpoch) { fail("service-changed"); return; }
-    const previousManager = managerView || snapshot?.spaces.find(row => row.id === snapshot.managerId);
-    const manager = all.spaces.find(row => row.id === state.managerId);
-    if (!manager) { fail("manager-stopped"); return; }
-    if (previousManager && (state.managerId !== (managerView?.spaceId || previousManager.id) ||
-        manager.generation !== previousManager.generation)) { fail("manager-generation-changed"); return; }
-    if (manager.status !== "running") { fail("manager-stopped"); return; }
-    if (state.availability === "unavailable") { fail("state-request", { code: "workbench/unavailable" }); return; }
-    snapshot = { ...all, spaces: all.spaces.filter(row => state.spaces.find(item => item.id === row.id).hasWebApp) };
-    send("state", { snapshot });
-    if (native) { nativeSelection(); void ensureManager(); }
-  } catch (error) { fail(error instanceof RequestFailure && error.diagnostic.code !== "portal/response-invalid" ? "state-request" : "state-invalid",
-    error instanceof RequestFailure ? error.diagnostic : {}); } finally { reading = false; }
+function stateVisibilityChanged() {
+  if (stopped || typeof document === "undefined") return;
+  if (document.visibilityState === "hidden") {
+    if (snapshot !== null) abortStateStream();
+  } else if (!stateStreamController) void openStateStream();
 }
 const rejected = (requestId, spaceId = pending?.spaceId) => send("selection-failed", { requestId, ...(native ? { spaceId } : {}) });
 function forwardSelection() {
@@ -343,16 +402,9 @@ function forwardDetailIntent(detailIntent) {
     serviceEpoch: managerView.serviceEpoch, spaceId: managerView.spaceId, generation: managerView.generation,
     channel: managerView.channel }, location.origin);
 }
-function refreshWhenVisible() {
-  if (typeof document !== "undefined" && document.visibilityState !== "hidden") void refresh();
-}
-function removeRefreshVisibilityListener() {
-  if (typeof document !== "undefined" && typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", refreshWhenVisible);
-}
-if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", refreshWhenVisible);
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", stateVisibilityChanged);
 if (native) window.addEventListener("hashchange", nativeSelection);
-window.addEventListener("pagehide", () => { navEmit("terminal"); navEnd(); stopped = true; removeRefreshVisibilityListener(); lifetime.abort(); clearInterval(timer); clearTimeout(selectionTimer); clearTimeout(readyTimer); });
-void refresh();
-timer = setInterval(() => { void refresh(); }, 1500);
+window.addEventListener("pagehide", () => { navEmit("terminal"); navEnd(); stopped = true; abortStateStream(); lifetime.abort(); clearTimeout(selectionTimer); clearTimeout(readyTimer); });
+void openStateStream();
 </script></body></html>`;
 }

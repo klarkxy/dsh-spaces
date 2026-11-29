@@ -1,18 +1,19 @@
 import React, { useEffect, useMemo, useState, useSyncExternalStore, type ReactElement } from "react";
-import type { WorkbenchApi, WorkbenchState } from "../../../../src/shared/workbench";
+import type { WorkbenchState } from "../../../../src/shared/workbench";
 import type { SpaceSurfaceView } from "../../../../src/shared/space-host";
+import type { WorkbenchClientApi } from "./http-api";
 import { attachSurfaceBridge } from "./surface-bridge";
 import { WorkbenchView } from "./components";
 import { WorkbenchController, type WorkbenchEnv } from "./store";
 
 export interface WorkbenchAppProps {
-  api: WorkbenchApi;
+  api: WorkbenchClientApi;
   env?: Partial<WorkbenchEnv>;
   homeUrl?: string;
   contained?: boolean;
   nativeSurface?: boolean;
   surfaceView?: SpaceSurfaceView;
-  /** Read-only observation of accepted service state; never mutates polling. */
+  /** Read-only observation of accepted service state; never mutates the state stream. */
   onState?: (state: WorkbenchState) => void;
   onError?: (message: string) => void;
 }

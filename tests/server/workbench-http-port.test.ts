@@ -431,10 +431,187 @@ test("native bootstrap goes directly to the authenticated portal without an open
   assert.equal(ordinary.headers.get("location"), "/");
 });
 
-test("the supervisor HTTP server keeps 65 s of keep-alive headroom for active pollers", async () => {
+test("the supervisor HTTP server keeps 65 s of keep-alive headroom for ordinary reads", async () => {
   let origin = "";
   const started = await startWorkbenchHttp(runtime(() => origin));
   origin = started.origin;
   closers.push(started.close);
   assert.equal(started.server.keepAliveTimeout, 65_000);
+});
+
+type SseFrame = { event: string; data: unknown };
+
+function sseReader(response: Response): { next: () => Promise<SseFrame | null>; close: () => Promise<void> } {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const parse = (): SseFrame | null => {
+    const end = buffer.indexOf("\n\n");
+    if (end === -1) return null;
+    const raw = buffer.slice(0, end);
+    buffer = buffer.slice(end + 2);
+    let event = "", data = "";
+    for (const line of raw.split("\n")) {
+      if (line.startsWith("event:")) event = line.slice(6).trimStart();
+      if (line.startsWith("data:")) data = line.slice(5).trimStart();
+    }
+    return { event, data: JSON.parse(data) };
+  };
+  return {
+    next: async () => {
+      for (;;) {
+        const frame = parse();
+        if (frame) return frame;
+        const chunk = await reader.read();
+        if (chunk.done) return null;
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+    },
+    close: async () => {
+      await reader.cancel().catch(() => undefined);
+    },
+  };
+}
+
+function stateBody(value: number, jobs: unknown[] = []) {
+  return { protocolVersion: 2, value, jobs };
+}
+
+async function openEvents(origin: string, headers: Record<string, string> = { authorization: "Bearer test-bearer" }): Promise<Response> {
+  return fetch(`${origin}/api/workbench/events`, { headers: { accept: "text/event-stream", ...headers } });
+}
+
+test("workbench events stream sends current state once, pushes changes, and sends heartbeats", async () => {
+  let origin = "", value = 1;
+  const host = runtime(() => origin);
+  host.dispatch = async () => stateBody(value);
+  const started = await startWorkbenchHttp(host, 0, { events: { tickMs: 10, activeTickMs: 5, heartbeatMs: 25 } });
+  origin = started.origin;
+  closers.push(started.close);
+  const response = await openEvents(origin);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /text\/event-stream/);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const stream = sseReader(response);
+  const first = await stream.next();
+  assert.equal(first?.event, "state");
+  assert.equal((first?.data as { value: number }).value, 1);
+  await new Promise(resolve => setTimeout(resolve, 35));
+  value = 2;
+  const frames: SseFrame[] = [];
+  for (let index = 0; index < 6; index += 1) frames.push((await stream.next())!);
+  assert.equal(frames.some(frame => frame.event === "state" && (frame.data as { value: number }).value === 2), true);
+  assert.equal(frames.some(frame => frame.event === "ping"), true);
+  assert.equal(frames.filter(frame => frame.event === "state").length, 1);
+  await stream.close();
+});
+
+test("a subscriber joining during a read shares that read as its first state", async () => {
+  let origin = "", reads = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const host = runtime(() => origin);
+  host.dispatch = async () => {
+    reads += 1;
+    await gate;
+    return stateBody(1);
+  };
+  const started = await startWorkbenchHttp(host, 0, { events: { tickMs: 1_000, heartbeatMs: 5 } });
+  origin = started.origin;
+  closers.push(started.close);
+  const firstResponsePromise = openEvents(origin);
+  for (let attempt = 0; attempt < 50 && reads === 0; attempt += 1) await new Promise(resolve => setTimeout(resolve, 2));
+  assert.equal(reads, 1);
+  const secondResponsePromise = openEvents(origin);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  release();
+  const [firstResponse, secondResponse] = await Promise.all([firstResponsePromise, secondResponsePromise]);
+  const first = sseReader(firstResponse), second = sseReader(secondResponse);
+  assert.equal((await first.next())?.event, "state");
+  assert.equal((await second.next())?.event, "state");
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(reads, 1, "the coalesced read is not duplicated for the joining subscriber");
+  await first.close();
+  await second.close();
+});
+
+test("workbench events share one read per tick across subscribers", async () => {
+  let origin = "", reads = 0;
+  const host = runtime(() => origin);
+  host.dispatch = async () => { reads += 1; return stateBody(1); };
+  const started = await startWorkbenchHttp(host, 0, { events: { tickMs: 15, heartbeatMs: 1_000 } });
+  origin = started.origin;
+  closers.push(started.close);
+  const firstResponse = await openEvents(origin);
+  const secondResponse = await openEvents(origin);
+  assert.equal(firstResponse.status, 200);
+  assert.equal(secondResponse.status, 200);
+  const first = sseReader(firstResponse), second = sseReader(secondResponse);
+  await first.next();
+  await second.next();
+  const baseline = reads;
+  await new Promise(resolve => setTimeout(resolve, 55));
+  assert.ok(reads - baseline >= 2, `expected repeated ticks, got ${reads - baseline}`);
+  assert.ok(reads - baseline <= 5, `reads were duplicated across subscribers: ${reads - baseline}`);
+  await first.close();
+  await second.close();
+});
+
+test("workbench events enforce authentication, method, and subscriber cap", async () => {
+  let origin = "";
+  const host = runtime(() => origin);
+  const started = await startWorkbenchHttp(host, 0, { events: { maxSubscribers: 1, heartbeatMs: 1_000 } });
+  origin = started.origin;
+  closers.push(started.close);
+  assert.equal((await openEvents(origin, {})).status, 401);
+  assert.equal((await fetch(`${origin}/api/workbench/events`, { method: "POST" })).status, 405);
+  const first = await openEvents(origin);
+  assert.equal(first.status, 200);
+  assert.equal((await openEvents(origin)).status, 503);
+  await first.body?.cancel();
+});
+
+test("workbench events reject a workspace cookie Origin before streaming", async () => {
+  let origin = "";
+  const host = runtime(() => origin);
+  host.isWorkspaceOrigin = value => value === "http://workspace.example";
+  const started = await startWorkbenchHttp(host);
+  origin = started.origin;
+  closers.push(started.close);
+  const response = await fetch(`${origin}/api/workbench/events`, {
+    headers: { cookie: "dsh-auth-test=session", origin: "http://workspace.example" },
+  });
+  assert.equal(response.status, 403);
+  await response.arrayBuffer();
+});
+
+test("a workbench events read failure sends one error event and ends", async () => {
+  let origin = "";
+  const host = runtime(() => origin);
+  host.dispatch = async () => { throw Object.assign(new Error("state unavailable"), { code: "workbench/unavailable" }); };
+  const started = await startWorkbenchHttp(host, 0, { events: { heartbeatMs: 1_000 } });
+  origin = started.origin;
+  closers.push(started.close);
+  const response = await openEvents(origin);
+  assert.equal(response.status, 200);
+  const stream = sseReader(response);
+  const frame = await stream.next();
+  assert.equal(frame?.event, "error");
+  assert.equal((frame?.data as { code?: string }).code, "workbench/unavailable");
+  assert.equal(await stream.next(), null);
+});
+
+test("workbench http close ends an open events stream", async () => {
+  let origin = "";
+  const host = runtime(() => origin);
+  host.dispatch = async () => stateBody(1);
+  const started = await startWorkbenchHttp(host, 0, { events: { heartbeatMs: 1_000 } });
+  origin = started.origin;
+  const response = await openEvents(origin);
+  assert.equal(response.status, 200);
+  const stream = sseReader(response);
+  assert.equal((await stream.next())?.event, "state");
+  const ended = stream.next();
+  await started.close();
+  assert.equal(await ended, null);
 });

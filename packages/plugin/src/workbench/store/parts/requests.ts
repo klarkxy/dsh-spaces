@@ -2,8 +2,7 @@
  * The API calls of the workbench client.
  *
  * This part owns the request side: the preview of a plan, the submit of a
- * command, the polling loop and the busy accounting around them. The code
- * moves unchanged from `workbench/store.ts`.
+ * command, the state stream and the busy accounting around them.
  */
 
 import type { WorkbenchCommand, WorkbenchJob, WorkbenchPlanRequest } from "../../../../../../src/shared/workbench";
@@ -12,6 +11,7 @@ import { localizeError } from "../../i18n";
 import { ACTIVE_JOB, AUTO_CONFIRM_KINDS } from "../constants";
 import { errorCode, intentKey } from "../errors";
 import { workbenchRequestOrigin } from "../origin";
+import { WorkbenchRemoteError } from "../../http-api";
 import { pollDelayMs } from "../polling";
 import type { SubmitOptions } from "../types";
 import { CommandPart } from "./commands";
@@ -70,16 +70,9 @@ export abstract class RequestPart extends CommandPart {
       const state = await this.api.state();
       if (this.stateReadFailed || this.shutdownRequested || !this.stillOpen(cycle) || generation !== this.stateGeneration) return;
       this.applyState(state);
-      if (this.running && !this.stateReadFailed) this.schedulePoll();
     } catch (error) {
       if (!this.stillOpen(cycle) || generation !== this.stateGeneration) return;
-      this.stateReadFailed = true;
-      if (this.pollTimer !== null) this.env.clearTimeout(this.pollTimer);
-      this.pollTimer = null;
-      this.patch({
-        boot: this.ui.state || this.ui.frames.length > 0 ? "ready" : "error",
-        error: localizeError(this.ui.locale, errorCode(error)),
-      });
+      this.failStateRead(error);
     }
   };
 
@@ -180,8 +173,7 @@ export abstract class RequestPart extends CommandPart {
     const requestId = this.env.uuid(), cycle = this.cycle;
     this.shutdownRequested = true;
     this.stateGeneration++;
-    if (this.pollTimer !== null) this.env.clearTimeout(this.pollTimer);
-    this.pollTimer = null;
+    this.abortStateObservation();
     const unconfirmed = this.ui.locale === "en"
       ? "Shutdown was requested. This view may close before the result is confirmed. The request has not been resent."
       : "已请求停止服务。此页面可能在结果确认前关闭；当前结果尚未确认，没有重新发送请求。";
@@ -193,7 +185,7 @@ export abstract class RequestPart extends CommandPart {
       if (job.status === "failed" || job.status === "cancelled") {
         this.shutdownRequested = false;
         this.patch({ commandError: localizeError(this.ui.locale, job.error ?? { code: "workbench/failed" }) });
-        this.schedulePoll();
+        this.observeState();
       } else if (job.status === "succeeded") {
         this.patch({ commandError: null });
       } else {
@@ -204,7 +196,7 @@ export abstract class RequestPart extends CommandPart {
       if (errorCode(error).code) {
         this.shutdownRequested = false;
         this.patch({ commandError: localizeError(this.ui.locale, errorCode(error)) });
-        this.schedulePoll();
+        this.observeState();
       }
     } finally {
       if (this.stillOpen(cycle)) this.patch({ commandPending: false });
@@ -237,7 +229,7 @@ export abstract class RequestPart extends CommandPart {
         } else {
           this.shutdownRequested = false;
           this.patch({ commandError: localizeError(this.ui.locale, job.error ?? { code: "workbench/failed" }) });
-          this.schedulePoll();
+          this.observeState();
         }
         return;
       }
@@ -259,13 +251,67 @@ export abstract class RequestPart extends CommandPart {
     return false;
   }
 
-  protected schedulePoll(): void {
-    if (!this.running || this.shutdownRequested || this.stateReadFailed) return;
-    if (this.pollTimer !== null) this.env.clearTimeout(this.pollTimer);
-    const active = (this.ui.state?.jobs ?? []).some((job) => ACTIVE_JOB.has(job.status));
-    const delay = pollDelayMs(active, this.env.hidden());
-    this.pollTimer = this.env.setTimeout(() => {
-      void this.poll();
-    }, delay);
+  /** Open the single state stream whenever this client is allowed to observe. */
+  protected observeState(): void {
+    if (!this.running || this.shutdownRequested || this.stateReadFailed || this.env.hidden() || this.stateEventsController) return;
+    const controller = new AbortController();
+    this.stateEventsController = controller;
+    this.armStateEventsWatchdog(controller);
+    void this.consumeStateEvents(controller);
   }
+
+  protected abortStateObservation(): void {
+    const controller = this.stateEventsController;
+    this.stateEventsController = null;
+    this.clearStateEventsWatchdog();
+    controller?.abort();
+  }
+
+  private stateEventsCurrent(controller: AbortController): boolean {
+    return this.stateEventsController === controller && !controller.signal.aborted;
+  }
+
+  private clearStateEventsWatchdog(): void {
+    if (this.stateEventsWatchdog !== null) this.env.clearTimeout(this.stateEventsWatchdog);
+    this.stateEventsWatchdog = null;
+  }
+
+  private armStateEventsWatchdog(controller: AbortController): void {
+    this.clearStateEventsWatchdog();
+    this.stateEventsWatchdog = this.env.setTimeout(() => {
+      if (!this.stateEventsCurrent(controller)) return;
+      this.failStateRead(new WorkbenchRemoteError(null, "The Spaces service stopped sending state updates.", {
+        endpoint: "/api/workbench/events",
+        failureKind: "rpc-transport",
+      }));
+    }, 45_000);
+  }
+
+  private async consumeStateEvents(controller: AbortController): Promise<void> {
+    const cycle = this.cycle;
+    try {
+      for await (const item of this.api.stateEvents(controller.signal)) {
+        if (!this.stateEventsCurrent(controller) || !this.stillOpen(cycle)) return;
+        this.armStateEventsWatchdog(controller);
+        if (item.type !== "state") continue;
+        const generation = ++this.stateGeneration;
+        if (this.stateReadFailed || this.shutdownRequested || generation !== this.stateGeneration) return;
+        this.applyState(item.state);
+      }
+      if (this.stateEventsCurrent(controller) && this.stillOpen(cycle)) {
+        this.failStateRead(new WorkbenchRemoteError(null, "The Spaces service state stream ended.", {
+          endpoint: "/api/workbench/events",
+          failureKind: "rpc-transport",
+        }));
+      }
+    } catch (error) {
+      if (this.stateEventsCurrent(controller) && this.stillOpen(cycle)) this.failStateRead(error);
+    } finally {
+      if (this.stateEventsController === controller) {
+        this.stateEventsController = null;
+        this.clearStateEventsWatchdog();
+      }
+    }
+  }
+
 }

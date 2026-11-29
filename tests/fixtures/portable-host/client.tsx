@@ -6,7 +6,8 @@ import { PortableHostShell, HOST_SHELL_CSS } from "../../../packages/plugin/src/
 import { WorkbenchApp } from "../../../packages/plugin/src/workbench/app";
 import { startViewBridge } from "../../../packages/view-bridge/src/client";
 import { readViewHint } from "../../../packages/view-bridge/src/env";
-import type { WorkbenchApi } from "../../../src/shared/workbench";
+import type { WorkbenchClientApi } from "../../../packages/plugin/src/workbench/http-api";
+import { stateEventsFromState } from "../../helpers/workbench-state-events";
 
 const config = (window as any).__PORTABLE_FIXTURE__ as { role: string };
 const root = document.querySelector<HTMLElement>("#root")!;
@@ -39,7 +40,8 @@ if (config.role === "parent") {
     const api = new Proxy({}, { get: (_target, method) => async (...args: unknown[]) => {
       const body = method === "view" ? { spaceId: args[0] } : method === "product" ? { request: args[0] } : {};
       return json("/fixture-api/" + String(method), body);
-    } }) as WorkbenchApi;
+    } }) as WorkbenchClientApi;
+    api.stateEvents = stateEventsFromState(() => api.state());
     createRoot(root).render(<WorkbenchApp api={api} contained surfaceView={view} />);
   } else createRoot(root).render(<main><h1>Alpha workspace</h1><textarea aria-label="Space draft" /></main>);
 }

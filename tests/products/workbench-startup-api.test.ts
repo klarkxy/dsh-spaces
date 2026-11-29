@@ -162,3 +162,95 @@ test("standalone HTTP API maps success, backend failure, transport failure, and 
     return true;
   });
 });
+
+
+function eventsResponse(body: string, init: ResponseInit = {}): Response {
+  return new Response(body, {
+    ...init,
+    headers: { "content-type": "text/event-stream; charset=utf-8", ...(init.headers as Record<string, string> | undefined) },
+  });
+}
+
+test("standalone stateEvents opens the SSE endpoint and yields state and ping frames", async () => {
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const state = { protocolVersion: 2, serviceEpoch: EPOCH, marker: "state" };
+  const remote = createHttpWorkbenchApi(async (url, init) => {
+    calls.push({ url: String(url), init: init ?? {} });
+    return eventsResponse([
+      "event: state",
+      "data: " + JSON.stringify(state),
+      "",
+      "event: ping",
+      "data: {}",
+      "",
+      "",
+    ].join(String.fromCharCode(10)));
+  });
+  const items = [];
+  for await (const item of remote.stateEvents(new AbortController().signal)) items.push(item);
+  assert.deepEqual(items, [{ type: "state", state }, { type: "ping" }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.url, "/api/workbench/events");
+  assert.equal(calls[0]?.init.method, "GET");
+  assert.equal(calls[0]?.init.credentials, "same-origin");
+  assert.equal((calls[0]?.init.headers as Record<string, string>).accept, "text/event-stream");
+});
+
+test("standalone stateEvents maps backend, error-event, transport, and malformed responses", async () => {
+  const backend = createHttpWorkbenchApi(async () => Response.json({
+    ok: false,
+    error: { code: "workbench/unavailable", message: "backend unavailable" },
+  }, { status: 503 }));
+  await assert.rejects(async () => {
+    for await (const item of backend.stateEvents(new AbortController().signal)) void item;
+  }, (error: unknown) => {
+    assert.ok(error instanceof WorkbenchRemoteError);
+    assert.equal(error.failureKind, "backend-error");
+    assert.equal(error.code, "workbench/unavailable");
+    assert.equal(error.message, "backend unavailable");
+    assert.equal(error.endpoint, "/api/workbench/events");
+    return true;
+  });
+
+  const eventFailure = createHttpWorkbenchApi(async () => eventsResponse([
+    "event: error",
+    "data: " + JSON.stringify({ code: "workbench/forbidden", message: "event forbidden" }),
+    "",
+    "",
+  ].join(String.fromCharCode(10))));
+  await assert.rejects(async () => {
+    for await (const item of eventFailure.stateEvents(new AbortController().signal)) void item;
+  }, (error: unknown) => {
+    assert.ok(error instanceof WorkbenchRemoteError);
+    assert.equal(error.failureKind, "backend-error");
+    assert.equal(error.code, "workbench/forbidden");
+    assert.equal(error.message, "event forbidden");
+    return true;
+  });
+
+  const transport = createHttpWorkbenchApi(async () => { throw new Error("socket secret"); });
+  await assert.rejects(async () => {
+    for await (const item of transport.stateEvents(new AbortController().signal)) void item;
+  }, (error: unknown) => {
+    assert.ok(error instanceof WorkbenchRemoteError);
+    assert.equal(error.failureKind, "rpc-transport");
+    assert.equal(error.code, null);
+    assert.equal(error.message, "The workbench request failed.");
+    return true;
+  });
+
+  for (const response of [
+    eventsResponse(["event: state", "data: {broken", "", ""].join(String.fromCharCode(10))),
+    new Response("{}", { status: 200, headers: { "content-type": "application/json" } }),
+  ]) {
+    const invalid = createHttpWorkbenchApi(async () => response.clone());
+    await assert.rejects(async () => {
+      for await (const item of invalid.stateEvents(new AbortController().signal)) void item;
+    }, (error: unknown) => {
+      assert.ok(error instanceof WorkbenchRemoteError);
+      assert.equal(error.failureKind, "invalid-response");
+      assert.equal(error.code, null);
+      return true;
+    });
+  }
+});
