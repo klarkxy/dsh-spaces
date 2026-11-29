@@ -27,17 +27,16 @@ Spaces are upgraded through the host plugin: update the Spaces plugin in the hos
 
 ## Launch (runnable local build)
 
-Compile from the repository root with `pnpm run build:spaces`. Pack the view-bridge archive **outside** its package tree, and use a **disposable** Home for development — do not pass `--allow-real-home` and do not point `--home` at `~/.dsh`.
+Compile from the repository root with `pnpm run build:spaces`. The build writes the view-bridge archive as `packages/plugin/lib/view-bridge.tgz` inside the component group. Use a **disposable** Home for development — do not pass `--allow-real-home` and do not point `--home` at `~/.dsh`.
 
 ```powershell
 pnpm run build:spaces
-npm pack ./packages/view-bridge --ignore-scripts --pack-destination D:\dsh-packages
 
 node packages/plugin/lib/supervisor/index.js `
   --home D:\dsh-workbench-dev\home `
   --bin D:\path\to\@deepseek-ai\dsh\lib\bin.js `
   --node D:\path\to\node.exe `
-  --view-bridge-artifact D:\dsh-packages\dsh-spaces-view-bridge-0.5.0.tgz `
+  --view-bridge-artifact D:\path\to\dsh-spaces\packages\plugin\lib\view-bridge.tgz `
   --control-tool-root D:\dsh-workbench-dev\tools `
   --component-payload <absolute-component-payload-directory> `
   --runtime-install-worker <absolute-runtime-install-worker-file>
@@ -57,7 +56,7 @@ Ordinary workspaces only attach; they do not cold-start a second controller. A f
 | `--port` | Listen port. Omit to reuse the saved entry port. `0` picks an ephemeral port. Always `127.0.0.1`. |
 | `--control-tool-root` | Toolchain / payload copies outside trees the current binary still treats as replaceable. Product cold start uses a sibling directory of the Home. |
 | `--supervisor-asset-root` | Optional static assets for the stable entry. |
-| `--view-bridge-artifact` | File path of the packed view bridge for ordinary spaces. Required. |
+| `--view-bridge-artifact` | File path of the prebuilt view-bridge archive for ordinary spaces. Required. |
 | `--component-payload` | Selected component directory of the same group. Required for product cold start. |
 | `--runtime-install-worker` | Same-group worker for official DSH runtime installation. Not restore. |
 | `--exit-with-host` | No value. Passed only by the Desktop host, paired with an IPC channel. |

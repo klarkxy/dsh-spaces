@@ -64,7 +64,10 @@ const PLUGIN_REQUIRED = [
   "lib/view-bridge/lib/settings.js",
   "lib/view-bridge/lib/typert.host.js",
   "lib/space-control.js",
+  "lib/view-bridge.tgz",
 ];
+
+const PLUGIN_PACKED_TARBALLS = ["lib/view-bridge.tgz"];
 
 const VIEW_REQUIRED = [
   "package.json",
@@ -264,16 +267,22 @@ function normalizePacked(entry) {
   return entry.replaceAll("\\", "/").replace(/^package\//, "");
 }
 
-function assertPackedFiles(label, files, required) {
+function assertPackedFiles(label, files, required, allowedTarballs = []) {
   const set = new Set(files.map(normalizePacked));
   const missing = required.filter((rel) => !set.has(rel));
   if (missing.length) {
     throw new Error(`${label} tarball contents missing: ${missing.join(", ")}`);
   }
-  const forbidden = [...set].filter((rel) => FORBIDDEN_PACKED.some((re) => re.test(rel)));
+  const allowed = new Set(allowedTarballs);
+  const forbidden = [...set].filter((rel) => !allowed.has(rel) && FORBIDDEN_PACKED.some((re) => re.test(rel)));
   if (forbidden.length) {
     throw new Error(`${label} tarball contains forbidden paths: ${forbidden.join(", ")}`);
   }
+}
+
+function unexpectedTarballs(files, allowedTarballs) {
+  const allowed = new Set(allowedTarballs);
+  return files.map(normalizePacked).filter((rel) => rel.toLowerCase().endsWith(".tgz") && !allowed.has(rel));
 }
 
 function assertManifest(pkg, { name, directory, keywords }) {
@@ -400,11 +409,12 @@ function preflightOnDisk() {
   return { pluginPkg, viewPkg, dest, pluginStray, viewStray };
 }
 
-function packOne(nodeExe, npmCli, packageDir, dest, required, label) {
+function packOne(nodeExe, npmCli, packageDir, dest, required, label, allowedTarballs = []) {
   const dry = runNpmPack(nodeExe, npmCli, packageDir, dest, { dryRun: true });
-  assertPackedFiles(label, dry.files, required);
-  if (dry.files.some((rel) => rel.toLowerCase().endsWith(".tgz"))) {
-    throw new Error(`${label} would nest a .tgz (dry-run file list)`);
+  assertPackedFiles(label, dry.files, required, allowedTarballs);
+  const dryTarballs = unexpectedTarballs(dry.files, allowedTarballs);
+  if (dryTarballs.length) {
+    throw new Error(`${label} would nest a .tgz (dry-run file list): ${dryTarballs.join(", ")}`);
   }
   const packed = runNpmPack(nodeExe, npmCli, packageDir, dest, { dryRun: false });
   if (!existsSync(packed.path)) throw new Error(`${label} npm pack filename missing on disk: ${packed.path}`);
@@ -412,9 +422,10 @@ function packOne(nodeExe, npmCli, packageDir, dest, required, label) {
     throw new Error(`${label} wrote the tarball back into the package directory`);
   }
   const entries = listTarEntries(packed.path).map(normalizePacked);
-  assertPackedFiles(label, entries, required);
-  if (entries.some((rel) => rel.toLowerCase().endsWith(".tgz"))) {
-    throw new Error(`${label} tarball contents include a nested .tgz`);
+  assertPackedFiles(label, entries, required, allowedTarballs);
+  const nestedTarballs = unexpectedTarballs(entries, allowedTarballs);
+  if (nestedTarballs.length) {
+    throw new Error(`${label} tarball contents include a nested .tgz: ${nestedTarballs.join(", ")}`);
   }
   const sha256 = createHash("sha256").update(readFileSync(packed.path)).digest("hex");
   pass(`${label} packed ${packed.filename} sha256=${sha256} files=${entries.length}`);
@@ -432,16 +443,16 @@ async function main() {
   if (preflightOnly) {
     const pluginDry = runNpmPack(nodeExe, npmCli, PLUGIN_DIR, dest, { dryRun: true });
     const viewDry = runNpmPack(nodeExe, npmCli, VIEW_DIR, dest, { dryRun: true });
-    assertPackedFiles("dsh-spaces", pluginDry.files, PLUGIN_REQUIRED);
+    assertPackedFiles("dsh-spaces", pluginDry.files, PLUGIN_REQUIRED, PLUGIN_PACKED_TARBALLS);
     assertPackedFiles("@dsh-spaces/view-bridge", viewDry.files, VIEW_REQUIRED);
-    pass("preflight dry-run file lists include prebuilt payload and exclude nested tarballs");
+    pass("preflight dry-run file lists include prebuilt payload and no undeclared nested tarballs");
     const preview = join(dest, pluginDry.filename);
     printAddCommand(preview);
     console.log("(preflight: command path is the destination filename; tarball is not written)");
     return { status: "preflight", dest, plugin: pluginDry, view: viewDry };
   }
 
-  const plugin = packOne(nodeExe, npmCli, PLUGIN_DIR, dest, PLUGIN_REQUIRED, "dsh-spaces");
+  const plugin = packOne(nodeExe, npmCli, PLUGIN_DIR, dest, PLUGIN_REQUIRED, "dsh-spaces", PLUGIN_PACKED_TARBALLS);
   verifyPackedPayload(plugin.path, payload);
   const view = packOne(nodeExe, npmCli, VIEW_DIR, dest, VIEW_REQUIRED, "@dsh-spaces/view-bridge");
   const command = printAddCommand(plugin.path);

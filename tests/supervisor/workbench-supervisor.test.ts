@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -44,7 +44,7 @@ import { CLEAN_STOP_SPACES_FILE } from "../../src/adapters/node/supervisor/clean
 import { WorkbenchMaintenance as WorkbenchMaintenanceService } from "../../src/adapters/node/maintenance/workbench-maintenance.ts";
 import type { PatchWriter } from "../../src/adapters/node/profile/patch-writer.ts";
 import type { ProcessRuntime } from "../../src/adapters/node/runtime/process-manager.ts";
-import { writeComponentPayloadManifest, COMPONENT_PAYLOAD_PACKAGES, type ValidatedComponentPayload } from "../../src/adapters/node/payload/component-payload.ts";
+import { writeComponentPayloadManifest, writeViewBridgeArchive, COMPONENT_PAYLOAD_PACKAGES, type ValidatedComponentPayload } from "../../src/adapters/node/payload/component-payload.ts";
 import type { WorkbenchPlan, WorkbenchPlanRequest } from "../../src/shared/workbench.ts";
 import { VIEW_ENTRY_PATH } from "../../src/shared/space-host.ts";
 import {
@@ -843,13 +843,10 @@ test("the workbench asset comes only from the selected supervisor component grou
   const home = tempHome();
   const payloadRoot = mkdtempSync(join(tmpdir(), "dsh-selected-asset-payload-"));
   temps.push(payloadRoot);
-  const artifactDir = mkdtempSync(join(tmpdir(), "dsh-selected-asset-artifacts-"));
-  temps.push(artifactDir);
   const payload = writePayload(join(payloadRoot, "plugin"));
-  const artifacts = packPayloadArtifacts(payload, artifactDir);
   const handle = await startSupervisor(home, {
     componentPayloadRoot: payload.payloadRootLib,
-    viewBridgeArtifact: artifacts.viewBridgeArtifact,
+    viewBridgeArtifact: join(payload.payloadRootLib, "view-bridge.tgz"),
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   const asset = await fetch(`${handle.origin}/assets/workbench-app.js`, { headers: { cookie } });
@@ -1901,30 +1898,8 @@ function writePayload(pluginRoot: string, marker = "payload"): ValidatedComponen
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, content);
   }
+  writeViewBridgeArchive(join(pluginRoot, "lib"));
   return writeComponentPayloadManifest(join(pluginRoot, "lib"));
-}
-
-function packNpmTar(sourceDir: string, destTgz: string): string {
-  const staging = mkdtempSync(join(tmpdir(), "dsh-align-tar-"));
-  cpSync(sourceDir, join(staging, "package"), { recursive: true });
-  const tar = process.platform === "win32"
-    ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
-    : "tar";
-  const packed = spawnSync(tar, ["-czf", destTgz, "-C", staging, "package"], { encoding: "utf8" });
-  if (packed.status !== 0) {
-    throw new Error(packed.stderr || packed.stdout || "tar pack failed");
-  }
-  return destTgz;
-}
-
-function packPayloadArtifacts(
-  payload: ValidatedComponentPayload,
-  destDir: string,
-): { viewBridgeArtifact: string } {
-  mkdirSync(destDir, { recursive: true });
-  return {
-    viewBridgeArtifact: packNpmTar(join(payload.packageRoot, "lib", "view-bridge"), join(destDir, "view.tgz")),
-  };
 }
 
 function alignProcessRuntime(spawned: string[]): Partial<ProcessRuntime> {

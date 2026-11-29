@@ -148,7 +148,7 @@ Supervisor 用主空间绑定的 CLI 执行 `dsh --profile <main> --dump-config`
 
 主发行包保持项目级身份 `dsh-spaces`。默认直接安装 Git 仓库根地址：安装器在获得本插件构建授权后运行根包 `prepare`，生成完整组件组并按 `files` 白名单安装。构建依赖留在准备阶段，安装后的主包不依赖被排除的源码目录。Git 安装路径位于 `node_modules`，不会触发开发检出模式；Supervisor 仍按组件摘要暂存并使用同组制品。具体命令见[标准安装](plugin-standard-install.md#git-source-install)。npm 发行包由已发布 GitHub Release 触发，在标签提交完成 CI、打包、发布及公开字节核对；正式版使用 latest，预发布版使用 next。手动打包继续提供可审阅的 tarball，流程见 [npm 发布](npm-publishing.md)。公共插件清单保存在本仓库 `catalog/`，接受独立作者提交；目录贡献无需核心包发布权限。目录生成只读取 npm 元数据，不运行插件代码；收录不代表实际兼容性认证。
 
-Spaces 以同一构建的不可变组件组发行 Supervisor（含工作台浏览器 bundle）、宿主插件、view bridge 和运行时安装 worker。制品按版本与摘要校验，不混用不同构建。
+Spaces 以同一构建的不可变组件组发行 Supervisor（含工作台浏览器 bundle）、宿主插件、view bridge 和运行时安装 worker。view-bridge 的 npm 形态归档在构建时写入 `lib/view-bridge.tgz` 并纳入组件摘要；冷启动直接使用该归档，不再运行 `npm pack` 或下载私有 Node。制品按版本与摘要校验，不混用不同构建。
 
 当前目标宿主和默认新空间运行时为 `@deepseek-ai/dsh` **0.2.2-rc.1**（Cordis 4.1.0、loader 1.1.0、schemastery 3.19）；普通空间最低运行时为 0.2.0-rc.2。宿主自身要求 Node ≥24.9；本项目 engines 为 Node 24.9+ 的 24.x 或 26.x，与宿主下限一致。宿主插件声明的 peer 范围接受 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.2-rc.1；官方升级指南只记录到 v0.2.2-alpha.3，rc.1 差异（Cordis `internal/config` 首参由 config 改为 fiber、`agent/request` 标记 deprecated、`GenerateOptions.purpose` 改为生产方声明合并、fs-observation-policy 默认禁用并新增 `apply_patch`）以版本锁定源码为补充依据。这些语义差异不改变本产品的授权、隔离和失败政策。
 

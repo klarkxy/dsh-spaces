@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
-import { COMPONENT_PAYLOAD_PACKAGES, writeComponentPayloadManifest } from "../../src/adapters/node/payload/component-payload.ts";
+import { COMPONENT_PAYLOAD_PACKAGES, writeComponentPayloadManifest, writeViewBridgeArchive } from "../../src/adapters/node/payload/component-payload.ts";
 import {
   coldStartLockLabel,
   ComponentSelectionError,
@@ -64,6 +64,7 @@ function dummyPayload(): { root: string; lib: string } {
     ["lib/space-control.js", "export const control = 1;\n"],
   ];
   for (const [rel, content] of files) writeRel(root, rel, content);
+  writeViewBridgeArchive(join(root, "lib"));
   return { root, lib: join(root, "lib") };
 }
 
@@ -108,6 +109,7 @@ test("stage reads a validated payload from profiles/web inside the target Home",
   ];
   for (const [rel, content] of files) writeRel(pluginRoot, rel, content);
   const lib = join(pluginRoot, "lib");
+  writeViewBridgeArchive(lib);
   const source = writeComponentPayloadManifest(lib);
   const staged = stageComponentPayload(home, tools, lib);
   assert.equal(staged.digest, source.digest);

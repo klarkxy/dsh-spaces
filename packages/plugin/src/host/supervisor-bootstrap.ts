@@ -23,7 +23,6 @@ import { HomeOperationLock, HomeLockBusyError } from "../../../../src/adapters/n
 import { retirePreviousSupervisor, beginLaunchDiagnostics, readLaunchMarker, readLastSupervisorDiagnostics } from "../../../../src/adapters/node/home/supervisor-launch";
 import { readSupervisorDiagnostics, reportSupervisorLaunchFailure, reportSupervisorExit } from "../../../../src/adapters/node/diagnostics/supervisor-diagnostics";
 import { hostProcessDiagnosticLogger } from "../../../../src/adapters/node/diagnostics/host-log";
-import { packLocalArtifacts, type PackOneRequest } from "./supervisor-pack";
 import { attachExistingSupervisor, type SupervisorAttachResult } from "./supervisor-attach";
 import {
   diagnoseEndpointResidue,
@@ -38,7 +37,6 @@ export type { SupervisorEndpoint } from "../../../../src/adapters/node/home/supe
 export { readLastSupervisorDiagnostics } from "../../../../src/adapters/node/home/supervisor-launch";
 
 export const SUPERVISOR_PAYLOAD_DIRNAME = "supervisor";
-export const VIEW_BRIDGE_PAYLOAD_DIRNAME = "view-bridge";
 
 /** Matches parseSupervisorArgs in src/adapters/node/workbench-supervisor.ts. */
 export const SUPERVISOR_CLI_FLAGS = {
@@ -100,7 +98,6 @@ export interface SupervisorBootstrapOptions {
   pollMs?: number;
   fetch?: WorkbenchHttpFetch;
   spawn?: (request: SupervisorSpawnRequest) => ChildProcess | void;
-  pack?: (request: PackOneRequest) => Promise<string>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** Fine-grained startup stages emitted while this caller launches the supervisor. */
@@ -115,8 +112,8 @@ export interface SupervisorBootstrapOptions {
 /**
  * Attach a live supervisor if the private endpoint authenticates and the
  * HomeLease matches. Otherwise, for allowed roles, validate and
- * stage the full v2 component group outside Home, pack plugin/view-bridge/
- * view-bridge tarballs from the selected package, and cold-start the supervisor CLI.
+ * stage the full v2 component group outside Home, pass its prebuilt
+ * view-bridge archive, and cold-start the supervisor CLI.
  */
 export async function bootstrapSupervisor(
   options: SupervisorBootstrapOptions,
@@ -285,23 +282,13 @@ export async function bootstrapSupervisor(
       if (devCheckout) {
         artifactArgv.push(DEV_CHECKOUT_ARGV_FLAG, devCheckout);
       } else {
-        const viewRoot = realDirectory(join(selected.payloadRootLib, VIEW_BRIDGE_PAYLOAD_DIRNAME));
-        if (!viewRoot) {
-          return fail(["Installed plugin package or view-bridge payload is missing."]);
+        const viewBridgeArtifact = join(selected.payloadRootLib, "view-bridge.tgz");
+        if (!isRealFile(viewBridgeArtifact) || !inside(selected.payloadRootLib, viewBridgeArtifact)) {
+          return fail(["Selected view-bridge archive is missing or not a real file inside the selected payload."]);
         }
-        const packedArtifacts = await packLocalArtifacts({
-          viewBridgeRoot: viewRoot,
-          artifactDir: join(toolsRoot, "artifacts"),
-          home,
-          execPath,
-          env,
-          timeoutMs: options.timeoutMs ?? DEFAULT_SUPERVISOR_TIMEOUT_MS,
-          pack: options.pack,
-        });
-        if ("reasons" in packedArtifacts) return fail(packedArtifacts.reasons);
         artifactArgv.push(
           SUPERVISOR_CLI_FLAGS.viewBridgeArtifact,
-          packedArtifacts.viewBridgeArtifact,
+          viewBridgeArtifact,
         );
       }
       diagnostic.info("supervisor.artifacts-ready", "The Supervisor and child component artifacts are ready.", { devCheckout: Boolean(devCheckout) });

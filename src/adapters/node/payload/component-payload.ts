@@ -3,7 +3,7 @@ import { inside, lstatSync, realpathSync, samePath } from "../../../shared/node/
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { list as listTarArchive } from "tar";
+import { create as createTarArchive, list as listTarArchive } from "tar";
 import { atomicWrite } from "../atomic";
 import { assertNotRealHome, isInsideRealHome } from "../home/home-guard";
 import { isExactRuntimeVersion } from "../../../shared/runtime";
@@ -59,6 +59,7 @@ export const COMPONENT_PAYLOAD_REQUIRED_FILES: Record<ComponentPayloadName, read
     "lib/typert.remote-client.js",
     "lib/client.js",
     "lib/space-control.js",
+    "lib/view-bridge.tgz",
   ],
   "view-bridge": [
     "lib/view-bridge/package.json",
@@ -169,6 +170,39 @@ export function writeComponentPayloadManifest(payloadRootLib: string): Validated
   assertDeclaredFiles(roots.packageRoot, manifest, joinFromRel(roots.packageRoot, COMPONENT_PAYLOAD_MANIFEST_REL));
   atomicWrite(joinFromRel(roots.packageRoot, COMPONENT_PAYLOAD_MANIFEST_REL), serializeManifest(manifest));
   return validateComponentPayload(roots.payloadRootLib);
+}
+
+const VIEW_BRIDGE_SOURCE_PREFIX = "lib/view-bridge/";
+const VIEW_BRIDGE_ARCHIVE_MTIME = new Date("1985-10-26T08:15:00.000Z");
+
+/**
+ * Write the npm-shaped view-bridge archive into the payload before the
+ * manifest is hashed. File selection is exactly the view-bridge component
+ * selection, with paths relative to lib/view-bridge/ below package/.
+ */
+export function writeViewBridgeArchive(payloadRootLib: string): string {
+  const roots = resolvePayloadRoots(payloadRootLib);
+  const files = collectComponentFiles(roots.packageRoot, "view-bridge").map((file) => {
+    if (!file.path.startsWith(VIEW_BRIDGE_SOURCE_PREFIX)) {
+      fail(`Component view-bridge declares a file outside its package: ${file.path}`);
+    }
+    return file.path.slice(VIEW_BRIDGE_SOURCE_PREFIX.length);
+  }).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const artifact = joinFromRel(roots.packageRoot, "lib/view-bridge.tgz");
+  createTarArchive(
+    {
+      file: artifact,
+      cwd: joinFromRel(roots.packageRoot, "lib/view-bridge"),
+      prefix: "package",
+      portable: true,
+      mtime: VIEW_BRIDGE_ARCHIVE_MTIME,
+      gzip: true,
+      sync: true,
+    },
+    files,
+  );
+  readRegularFile(roots.packageRoot, "lib/view-bridge.tgz");
+  return artifact;
 }
 
 /**

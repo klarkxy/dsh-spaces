@@ -125,8 +125,12 @@ async function writeSpacesComponentPayload() {
     const check = spawnSync(process.execPath, ['--check', outfile], { cwd: root, stdio: 'inherit', windowsHide: true });
     if (check.status !== 0) throw new Error('Invalid bundled component payload module');
     const mod = await import(pathToFileURL(outfile).href);
-    if (typeof mod.writeComponentPayloadManifest !== 'function') {
-      throw new Error('component-payload module did not export writeComponentPayloadManifest');
+    if (typeof mod.writeViewBridgeArchive !== 'function' || typeof mod.writeComponentPayloadManifest !== 'function') {
+      throw new Error('component-payload module did not export the payload writers');
+    }
+    const archive = mod.writeViewBridgeArchive(at('packages/plugin/lib'));
+    if (typeof archive !== 'string' || !archive.replaceAll("\\", '/').endsWith('/lib/view-bridge.tgz')) {
+      throw new Error('view-bridge archive write did not return lib/view-bridge.tgz');
     }
     const result = mod.writeComponentPayloadManifest(at('packages/plugin/lib'));
     if (!result?.manifest || typeof result.digest !== 'string' || !/^[a-f0-9]{64}$/.test(result.digest)) {

@@ -15,6 +15,7 @@ import {
 import {
   COMPONENT_PAYLOAD_PACKAGES,
   writeComponentPayloadManifest,
+  writeViewBridgeArchive,
 } from "../../src/adapters/node/payload/component-payload.ts";
 import {
   bindSupervisorComponentPayload,
@@ -82,6 +83,7 @@ function writeCheckoutPayload(root: string): string {
     ["lib/space-control.js", "export {};\n"],
   ];
   for (const [rel, content] of files) writeRel(pluginRoot, rel, content);
+  writeViewBridgeArchive(join(pluginRoot, "lib"));
   return writeComponentPayloadManifest(join(pluginRoot, "lib")).payloadRootLib;
 }
 

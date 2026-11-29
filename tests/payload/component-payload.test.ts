@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -24,7 +25,9 @@ import {
   listTarEntries,
   readTarEntry,
   validateComponentPayload,
+  validateComponentPayloadArtifacts,
   writeComponentPayloadManifest,
+  writeViewBridgeArchive,
   type ComponentPayloadManifest,
 } from "../../src/adapters/node/payload/component-payload.ts";
 import { extractArchiveAsync } from "../../src/adapters/node/runtime/toolchain.ts";
@@ -84,6 +87,7 @@ function dummyTree(options: { skip?: string[] } = {}): { root: string; lib: stri
     if (skip.has(rel)) continue;
     writeRel(root, rel, content);
   }
+  writeViewBridgeArchive(join(root, "lib"));
   return { root, lib: join(root, "lib") };
 }
 
@@ -124,6 +128,28 @@ test("write and validate a complete four-component dummy payload", () => {
   const again = validateComponentPayload(lib);
   assert.equal(again.digest, written.digest);
   assert.equal(again.files.length, written.files.length);
+});
+
+test("view-bridge archive is deterministic and validates against the payload manifest", async () => {
+  const first = dummyTree();
+  const second = dummyTree();
+  const firstArchive = join(first.lib, "view-bridge.tgz");
+  const secondArchive = join(second.lib, "view-bridge.tgz");
+  const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+  assert.equal(sha256(firstArchive), sha256(secondArchive));
+
+  const written = writeComponentPayloadManifest(first.lib);
+  assert.ok(written.files.some((file) => file.path === "lib/view-bridge.tgz"));
+  await validateComponentPayloadArtifacts(written, { viewBridgeArtifact: firstArchive });
+  assert.deepEqual((await listTarEntries(firstArchive)).sort(), [
+    "package/LICENSE",
+    "package/cordis.patch.yml",
+    "package/lib/client.js",
+    "package/lib/index.js",
+    "package/lib/settings.js",
+    "package/lib/typert.host.js",
+    "package/package.json",
+  ].sort());
 });
 
 test("manifest identity must agree with the package bytes", () => {
@@ -321,6 +347,7 @@ test("pack-spaces-plugin required list includes the v2 manifest and bridge asset
     "lib/typert.host.js",
     "lib/typert.remote-client.js",
     "lib/client.js",
+    "lib/view-bridge.tgz",
   ]) {
     assert.ok(PLUGIN_REQUIRED.includes(rel), `PLUGIN_REQUIRED missing ${rel}`);
   }

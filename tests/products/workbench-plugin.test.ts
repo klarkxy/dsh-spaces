@@ -34,7 +34,7 @@ import {
   bootstrapSupervisor,
   writeEndpointFile,
 } from "../../packages/plugin/src/host/supervisor-bootstrap.ts";
-import { writeComponentPayloadManifest, validateComponentPayload, COMPONENT_PAYLOAD_PACKAGES } from "../../src/adapters/node/payload/component-payload.ts";
+import { writeComponentPayloadManifest, validateComponentPayload, writeViewBridgeArchive, COMPONENT_PAYLOAD_PACKAGES } from "../../src/adapters/node/payload/component-payload.ts";
 import {
   readSelectedComponentPayload,
   selectComponentPayload,
@@ -170,16 +170,9 @@ function writePayload(pluginRoot: string, marker = "payload"): string {
     ["lib/space-control.js", "export {};\n"],
   ];
   for (const [rel, content] of files) writeRel(pluginRoot, rel, content);
+  writeViewBridgeArchive(join(pluginRoot, "lib"));
   writeComponentPayloadManifest(join(pluginRoot, "lib"));
   return join(pluginRoot, "lib");
-}
-
-async function stubPack(request: { packageRoot: string; destination: string }): Promise<string> {
-  mkdirSync(request.destination, { recursive: true });
-  const name = request.packageRoot.includes("view-bridge") ? "view-bridge-0.2.0.tgz" : "plugin-0.2.0.tgz";
-  const path = join(request.destination, name);
-  writeFileSync(path, "tarball");
-  return path;
 }
 
 function v2State(epoch: string) {
@@ -393,7 +386,7 @@ test("guide bootstrap refuses damaged identity and does not clear locks", async 
   assert.ok(readFileSync(join(home, HOME_CONTROL_DIR_NAME, HOME_CONTROL_MANAGER_FILE), "utf8").includes("{not-json"));
 });
 
-test("bootstrap copies payload, packs artifacts, passes CLI flags, and pings before connected", async () => {
+test("bootstrap copies payload, passes the prebuilt artifact and CLI flags, and pings before connected", async () => {
   const home = tempDir("dsh-wb-boot-");
   writeProfile(home, "web");
   const bin = writeCli(home);
@@ -404,7 +397,6 @@ test("bootstrap copies payload, packs artifacts, passes CLI flags, and pings bef
   const epochRef = { value: HEX64_A };
   const fixture = await startFixture({ bearer, epochRef });
   const spawned: string[][] = [];
-  const packedRoots: string[] = [];
   let spawnEntry = "";
   try {
     const result = await bootstrapSupervisor({
@@ -418,10 +410,6 @@ test("bootstrap copies payload, packs artifacts, passes CLI flags, and pings bef
       allowRealHome: false,
       timeoutMs: 3_000,
       pollMs: 20,
-      pack: async (request) => {
-        packedRoots.push(request.packageRoot);
-        return stubPack(request);
-      },
       fetch: (input, init) => fetch(input, init),
       spawn: (request) => {
         spawned.push([...request.argv]);
@@ -443,10 +431,10 @@ test("bootstrap copies payload, packs artifacts, passes CLI flags, and pings bef
     assert.match(spawnEntry.replaceAll("\\", "/"), /lib\/supervisor\/index\.js$/);
     assert.ok(spawned[0]?.some((row) => /runtime-install-worker\.mjs$/.test(row.replaceAll("\\", "/"))));
     assert.ok(spawned[0]?.some((row) => /[/\\]lib$/.test(row) || row.replaceAll("\\", "/").endsWith("/lib")));
-    assert.ok(packedRoots.some((root) => root.replaceAll("\\", "/").includes("/components/")));
-    assert.ok(packedRoots.some((root) => root.replaceAll("\\", "/").includes("view-bridge")));
     const selected = readSelectedComponentPayload(home, toolsRoot);
     assert.ok(selected);
+    const artifactIndex = spawned[0]?.indexOf(SUPERVISOR_CLI_FLAGS.viewBridgeArtifact) ?? -1;
+    assert.equal(spawned[0]?.[artifactIndex + 1], join(selected!.payloadRootLib, "view-bridge.tgz"));
     assert.equal(result.payloadDir, selected?.payloadRootLib);
     assert.equal(JSON.stringify({ origin: result.origin }).includes(bearer), false);
   } finally {
@@ -463,11 +451,9 @@ test("two bootstrap callers serialize preparation and connect to the same single
   const epochRef = { value: HEX64_A };
   const fixture = await startFixture({ bearer, epochRef });
   let spawns = 0;
-  let packs = 0;
   const options = {
     home, argv: [process.execPath, bin], execPath: process.execPath, payloadRoot, toolsRoot,
     allowRealHome: false, timeoutMs: 3_000, pollMs: 10,
-    pack: async (request: { packageRoot: string; destination: string }) => { packs++; return stubPack(request); },
     spawn: () => {
       spawns++;
       const handle = leaseWeb(home, fixture.origin);
@@ -479,7 +465,6 @@ test("two bootstrap callers serialize preparation and connect to the same single
     const results = await Promise.all([bootstrapSupervisor(options), bootstrapSupervisor(options)]);
     for (const result of results) assert.equal(result.connected, true, JSON.stringify(result));
     assert.equal(spawns, 1);
-    assert.equal(packs, 1);
     assert.equal(new HomeOperationLock(toolsRoot).inspect().held, false);
   } finally {
     await fixture.close();
@@ -495,7 +480,7 @@ test("an actual early child exit is reported promptly with exit code and no seco
   const before = Date.now();
   const result = await bootstrapSupervisor({
     home, argv: [process.execPath, bin], execPath: process.execPath, payloadRoot, toolsRoot,
-    allowRealHome: false, timeoutMs: 30_000, pollMs: 10, pack: stubPack,
+    allowRealHome: false, timeoutMs: 30_000, pollMs: 10,
     spawn: (request) => {
       spawns++;
       return spawnChild(process.execPath, ["-e", "process.exit(23)"], { env: request.env, stdio: "ignore", windowsHide: true });
@@ -524,17 +509,14 @@ test("an opener that overlaps preparation does not start again after that prepar
   // release continuation runs before bootstrap resumes its first await.
   finish();
   let spawns = 0;
-  let packs = 0;
   const result = await bootstrapSupervisor({
     home, argv: [process.execPath, bin], execPath: process.execPath, payloadRoot, toolsRoot,
     allowRealHome: false, timeoutMs: 500, pollMs: 10,
-    pack: async (request) => { packs++; return stubPack(request); },
     spawn: () => { spawns++; },
   });
   await hold;
   assert.equal(result.connected, false);
   assert.equal(spawns, 0);
-  assert.equal(packs, 0);
 });
 
 test("a waiting opener reports the other startup ending without a ready supervisor", async () => {
@@ -553,7 +535,6 @@ test("a waiting opener reports the other startup ending without a ready supervis
   const pending = bootstrapSupervisor({
     home, argv: [process.execPath, bin], execPath: process.execPath, payloadRoot, toolsRoot,
     allowRealHome: false, timeoutMs: 5_000, pollMs: 10,
-    pack: stubPack,
     spawn: () => {
       throw new Error("a waiter must never start a second supervisor");
     },
@@ -589,7 +570,6 @@ test("bootstrap reuses a missing priorDiscovery instead of probing the entry att
       home, argv: [process.execPath, bin], execPath: process.execPath, payloadRoot, toolsRoot,
       allowRealHome: false, timeoutMs: 3_000, pollMs: 20,
       fetch: trackFetch,
-      pack: stubPack,
       priorDiscovery: { missing: true },
       spawn: () => {
         throw new Error("a discovered service must not be cold-started");
@@ -624,7 +604,6 @@ test("bootstrap probes the entry attach when no priorDiscovery is provided", asy
       home, argv: [process.execPath, bin], execPath: process.execPath, payloadRoot, toolsRoot,
       allowRealHome: false, timeoutMs: 3_000, pollMs: 20,
       fetch: trackFetch,
-      pack: stubPack,
     });
     assert.equal(result.connected, true, result.connected ? "" : result.reasons.join(" | "));
     assert.equal(pings, 1);
@@ -650,7 +629,6 @@ test("bootstrap re-probes the entry attach when priorDiscovery is not a missing 
       home, argv: [process.execPath, bin], execPath: process.execPath, payloadRoot, toolsRoot,
       allowRealHome: false, timeoutMs: 3_000, pollMs: 20,
       fetch: (input, init) => fetch(input, init),
-      pack: stubPack,
       priorDiscovery: { blocked: true, reasons: ["stale claim from an earlier probe"] },
       spawn: () => {
         throw new Error("a discovered service must not be cold-started");
@@ -677,7 +655,6 @@ test("bootstrap reports prepare and launch stages around a real cold start", asy
       home, argv: [process.execPath, bin], execPath: process.execPath, payloadRoot, toolsRoot,
       allowRealHome: false, allowColdStart: true, timeoutMs: 3_000, pollMs: 20,
       fetch: (input, init) => fetch(input, init),
-      pack: stubPack,
       progress: (stage) => stages.push(stage),
       spawn: () => {
         const handle = leaseWeb(home, fixture.origin);
@@ -729,7 +706,6 @@ test("v1 supervisor manifest is not a successful payload", async () => {
     toolsRoot: tempDir("dsh-wb-v1-tools-"),
     allowColdStart: true,
     timeoutMs: 200,
-    pack: stubPack,
     spawn: () => {
       spawned += 1;
     },
@@ -764,7 +740,6 @@ test("a selected payload with a different digest is replaced by the bundled payl
       allowColdStart: true,
       timeoutMs: 3_000,
       pollMs: 20,
-      pack: stubPack,
       fetch: (input, init) => fetch(input, init),
       spawn: (request) => {
         spawned.push([...request.argv]);
@@ -796,7 +771,6 @@ test("a selected payload matching the bundled digest launches without restaging"
   const epochRef = { value: HEX64_A };
   const fixture = await startFixture({ bearer, epochRef });
   const spawned: string[][] = [];
-  const packedRoots: string[] = [];
   try {
     const result = await bootstrapSupervisor({
       home,
@@ -808,7 +782,6 @@ test("a selected payload matching the bundled digest launches without restaging"
       allowColdStart: true,
       timeoutMs: 3_000,
       pollMs: 20,
-      pack: async (request) => { packedRoots.push(request.packageRoot); return stubPack(request); },
       fetch: (input, init) => fetch(input, init),
       spawn: (request) => {
         spawned.push([...request.argv]);
@@ -818,7 +791,8 @@ test("a selected payload matching the bundled digest launches without restaging"
       },
     });
     assert.equal(result.connected, true, result.connected ? "" : result.reasons.join(" | "));
-    assert.deepEqual(packedRoots, [join(selected.payloadRootLib, "view-bridge")]);
+    const artifactIndex = spawned[0]?.indexOf(SUPERVISOR_CLI_FLAGS.viewBridgeArtifact) ?? -1;
+    assert.equal(spawned[0]?.[artifactIndex + 1], join(selected.payloadRootLib, "view-bridge.tgz"));
     assert.ok(spawned[0]?.includes(selected.payloadRootLib));
     assert.deepEqual(readdirSync(join(toolsRoot, "components")), [selected.digest]);
     assert.equal(readSelectedComponentPayload(home, toolsRoot)?.digest, selected.digest);
@@ -852,7 +826,6 @@ test("a well-formed pointer to a payload that fails validation is replaced by th
       allowColdStart: true,
       timeoutMs: 3_000,
       pollMs: 20,
-      pack: stubPack,
       fetch: (input, init) => fetch(input, init),
       spawn: (request) => {
         spawned.push([...request.argv]);
@@ -890,7 +863,6 @@ test("invalid selected pointer fails closed without falling back to bundled payl
     toolsRoot,
     allowColdStart: true,
     timeoutMs: 200,
-    pack: stubPack,
     spawn: () => {
       spawned += 1;
     },
@@ -1407,7 +1379,7 @@ test("ordinary profile does not cold-start a second controller", async () => {
     supervisorTimeoutMs: 500,
     bootstrap: async (options) => {
       if (options.allowColdStart) spawned += 1;
-      return bootstrapSupervisor({ ...options, pack: stubPack, spawn: () => {
+      return bootstrapSupervisor({ ...options, spawn: () => {
         spawned += 1;
       } });
     },
@@ -1446,7 +1418,6 @@ test("stale endpoint with a live foreign owner is not overwritten", async () => 
     allowColdStart: true,
     allowRealHome: false,
     timeoutMs: 500,
-    pack: stubPack,
     spawn: () => {
       spawned += 1;
     },
@@ -1770,7 +1741,7 @@ process.exit(17);`);
           writeEndpointFile(endpointFile, v2Endpoint(home, "http://127.0.0.1:9", "O".repeat(32), replacement.nonce));
           ownerBytes = readFileSync(ownerFile); endpointBytes = readFileSync(endpointFile);
         }
-        return bootstrapSupervisor({ ...options, pack: stubPack, pollMs: 20, spawn: () => {
+        return bootstrapSupervisor({ ...options, pollMs: 20, spawn: () => {
           starts++;
           assert.equal(lease.inspect().held, false);
           assert.equal(existsSync(endpointFile), false);
