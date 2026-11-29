@@ -615,3 +615,167 @@ test("workbench http close ends an open events stream", async () => {
   await started.close();
   assert.equal(await ended, null);
 });
+
+function postNavDiag(origin: string, body: string, headers: Record<string, string> = {}) {
+  return fetch(`${origin}/api/workbench/nav-diag`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body,
+  });
+}
+
+function navDiagPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    channel: "b".repeat(32),
+    records: [
+      { v: 1, src: "portal", seq: 1, t: 0, ev: "document-start" },
+      { v: 1, src: "bootstrap", seq: 2, t: 1, ev: "replace-call" },
+    ],
+    ...overrides,
+  };
+}
+
+test("workbench nav diagnostics write one sanitized supervisor log entry", async () => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-spaces-nav-diag-log-"));
+  let origin = "";
+  const host = runtime(() => origin);
+  host.diagnosticLog = createDiagnosticLogger(home, "supervisor");
+  const started = await startWorkbenchHttp(host, 0);
+  origin = started.origin;
+  closers.push(started.close);
+  try {
+    const response = await postNavDiag(origin, JSON.stringify(navDiagPayload()), { cookie: "dsh-auth-test=session" });
+    assert.equal(response.status, 204);
+    await response.arrayBuffer();
+    const rows = readFileSync(join(home, ".dsh-spaces-control", "logs", "supervisor.jsonl"), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line) as { event?: string; context?: Record<string, unknown> });
+    const entry = rows.find(row => row.event === "portal.nav-diag");
+    assert.ok(entry);
+    assert.equal(entry.context?.channel, "b".repeat(32));
+    assert.deepEqual(entry.context?.records, navDiagPayload().records);
+    assert.equal(rows.some(row => row.event === "http.completed"), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("workbench nav diagnostics enforce authentication and workspace Origin denial", async () => {
+  let origin = "";
+  const workspaceOrigin = "http://127.0.0.1:39999";
+  const host = runtime(() => origin);
+  host.isWorkspaceOrigin = value => value === workspaceOrigin;
+  const started = await startWorkbenchHttp(host, 0);
+  origin = started.origin;
+  closers.push(started.close);
+  const body = JSON.stringify(navDiagPayload());
+  const unauthenticated = await postNavDiag(origin, body);
+  assert.equal(unauthenticated.status, 401);
+  await unauthenticated.arrayBuffer();
+  const workspace = await postNavDiag(origin, body, { cookie: "dsh-auth-test=session", origin: workspaceOrigin });
+  assert.equal(workspace.status, 403);
+  await workspace.arrayBuffer();
+});
+
+test("workbench nav diagnostics reject malformed batches without logging", async () => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-spaces-nav-diag-invalid-"));
+  let origin = "";
+  const host = runtime(() => origin);
+  host.diagnosticLog = createDiagnosticLogger(home, "supervisor");
+  const started = await startWorkbenchHttp(host, 0);
+  origin = started.origin;
+  closers.push(started.close);
+  const auth = { authorization: "Bearer test-bearer" };
+  try {
+    const record = { v: 1, src: "portal", seq: 1, t: 0, ev: "document-start" };
+    const invalid = [
+      navDiagPayload({ channel: "not-a-channel" }),
+      navDiagPayload({ extra: true }),
+      navDiagPayload({ records: [] }),
+      navDiagPayload({ records: Array.from({ length: 97 }, (_, seq) => ({ ...record, seq: seq + 1 })) }),
+      navDiagPayload({ records: [{ ...record, src: "controller" }] }),
+      navDiagPayload({ records: [{ ...record, ev: "unknown-event" }] }),
+      navDiagPayload({ records: [JSON.stringify(record)] }),
+    ];
+    for (const payload of invalid) {
+      const response = await postNavDiag(origin, JSON.stringify(payload), auth);
+      assert.equal(response.status, 400, JSON.stringify(payload).slice(0, 120));
+      assert.equal((await response.json()).error.code, "workbench/invalid-input");
+    }
+    const oversized = await postNavDiag(origin, JSON.stringify(navDiagPayload()) + " ".repeat(65 * 1024), auth);
+    assert.equal(oversized.status, 413);
+    await oversized.arrayBuffer();
+    assert.throws(() => readFileSync(join(home, ".dsh-spaces-control", "logs", "supervisor.jsonl"), "utf8"));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("workbench nav diagnostics chunk 96 maximal-field records without omitting evidence", async () => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-spaces-nav-diag-parts-"));
+  let origin = "";
+  const host = runtime(() => origin);
+  host.diagnosticLog = createDiagnosticLogger(home, "supervisor");
+  const started = await startWorkbenchHttp(host, 0);
+  origin = started.origin;
+  closers.push(started.close);
+  try {
+    const maximal = Array.from({ length: 96 }, (_, index) => ({
+      v: 1,
+      src: "portal",
+      seq: index + 1,
+      t: 90_000,
+      ev: "did-fail-load",
+      isMainFrame: true,
+      errorCode: -105,
+      ignored: true,
+      route: "loopback-other",
+      hashKind: "service-stop-preview",
+      targetKind: "settings",
+    }));
+    const response = await postNavDiag(origin, JSON.stringify({ channel: "b".repeat(32), records: maximal }), {
+      authorization: "Bearer test-bearer",
+    });
+    assert.equal(response.status, 204);
+    await response.arrayBuffer();
+    const rows = readFileSync(join(home, ".dsh-spaces-control", "logs", "supervisor.jsonl"), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line) as { event?: string; context?: Record<string, unknown> })
+      .filter(row => row.event === "portal.nav-diag");
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows.map(row => row.context?.part), [1, 2, 3]);
+    assert.deepEqual(rows.map(row => row.context?.parts), [3, 3, 3]);
+    assert.ok(rows.every(row => row.context?.omitted === undefined));
+    const parts = rows.map(row => row.context?.records as Array<{ seq: number }>);
+    assert.deepEqual(parts.map(part => part.length), [32, 32, 32]);
+    assert.deepEqual(parts.flat().map(row => row.seq), Array.from({ length: 96 }, (_, index) => index + 1));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a one-record workbench nav diagnostic batch writes one part of one", async () => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-spaces-nav-diag-one-"));
+  let origin = "";
+  const host = runtime(() => origin);
+  host.diagnosticLog = createDiagnosticLogger(home, "supervisor");
+  const started = await startWorkbenchHttp(host, 0);
+  origin = started.origin;
+  closers.push(started.close);
+  try {
+    const record = { v: 1, src: "bootstrap", seq: 1, t: 0, ev: "script-run" };
+    const response = await postNavDiag(origin, JSON.stringify({ channel: null, records: [record] }), {
+      authorization: "Bearer test-bearer",
+    });
+    assert.equal(response.status, 204);
+    await response.arrayBuffer();
+    const rows = readFileSync(join(home, ".dsh-spaces-control", "logs", "supervisor.jsonl"), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line) as { event?: string; context?: Record<string, unknown> })
+      .filter(row => row.event === "portal.nav-diag");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.context?.part, 1);
+    assert.equal(rows[0]!.context?.parts, 1);
+    assert.equal(rows[0]!.context?.omitted, undefined);
+    assert.deepEqual(rows[0]!.context?.records, [record]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -379,6 +379,7 @@ test("Typert descriptors expose only the trusted host guide surface", () => {
       "workbenchGuide/presentationSnapshot",
       "workbenchGuide/spaceActivity",
       "workbenchGuide/spaceAction",
+      "workbenchGuide/observePresentation",
       "workbenchGuide/bootstrap",
       "workbenchGuide/returnTarget",
       "workbenchGuide/portalTarget",
@@ -423,7 +424,8 @@ test("Typert descriptors expose only the trusted host guide surface", () => {
   assert.equal(
     clientFailureReportSchema.safeParse({
       surface: "desktop-native",
-      stage: "directory-poll",
+      channel: "b".repeat(32),
+      stage: "directory-stream",
       detail: "Host RPC interrupted",
       failedAt: "2026-11-24T02:30:00.000Z",
       rpcEndpoint: "workbenchGuide/presentationSnapshot",
@@ -439,6 +441,14 @@ test("Typert descriptors expose only the trusted host guide surface", () => {
     { surface: "desktop-native", stage: "role", detail: "x".repeat(501), failedAt: "2026-11-24T02:30:00.000Z" },
     { surface: "desktop-native", stage: "role", detail: null, failedAt: "2026-11-24T02:30:00.000Z", extra: true },
     { surface: "desktop-native", stage: "role", detail: null, failedAt: "2026-11-24T02:30:00.000Z", rpcEndpoint: "http://127.0.0.1/secret" },
+    { surface: "desktop-native", channel: "not-a-channel", stage: "role", detail: null, failedAt: "2026-11-24T02:30:00.000Z" },
+    {
+      surface: "desktop-native",
+      stage: "portal",
+      detail: null,
+      failedAt: "2026-11-24T02:30:00.000Z",
+      navTrail: [{ v: 1, src: "portal", seq: 1, t: 0, ev: "fail" }],
+    },
     {
       surface: "desktop-native",
       stage: "portal",

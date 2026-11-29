@@ -145,6 +145,7 @@ export class WorkbenchHostRuntime {
     this.clientFailureWindowCount += 1;
     const context: Record<string, string | number | boolean | null> = {
       surface: report.surface,
+      channel: report.channel ?? null,
       stage: report.stage,
       clientFailedAt: report.failedAt,
       ...(report.rpcEndpoint ? { rpcEndpoint: report.rpcEndpoint } : {}),

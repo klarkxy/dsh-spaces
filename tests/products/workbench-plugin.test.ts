@@ -2258,6 +2258,8 @@ test("WorkbenchRemoteError carries bounded transport metadata and flushes client
 test("client failure report visibility evidence is closed and timestamped", () => {
   const base = { surface: "desktop-native" as const, stage: "portal" as const, detail: null, failedAt: "2026-11-24T02:30:00.000Z" };
   assert.equal(validClientFailureReport(base), true);
+  assert.equal(validClientFailureReport({ ...base, channel: "b".repeat(32) }), true);
+  assert.equal(validClientFailureReport({ ...base, channel: "not-a-channel" }), false);
   for (const visibility of [
     { state: "visible" as const, changedAt: null },
     { state: "hidden" as const, changedAt: "2026-11-24T02:29:59.123Z" },
@@ -2289,6 +2291,7 @@ test("workbenchGuide/reportClientFailure writes sanitized host.client-failed ent
   );
   const res = await plugin.guide.reportClientFailure({
     surface: "desktop-native",
+    channel: "b".repeat(32),
     stage: "portal",
     detail: "Failed C:\\Users\\alice\\.dsh Bearer secret-token",
     failedAt: "2026-11-24T02:30:00.000Z",
@@ -2299,7 +2302,7 @@ test("workbenchGuide/reportClientFailure writes sanitized host.client-failed ent
     visibility: { state: "hidden", changedAt: "2026-11-24T02:29:59.000Z" },
     navTrail: [
       { v: 1, src: "controller", seq: 1, t: 0, ev: "user-select", targetKind: "settings" },
-      { v: 1, src: "portal", seq: 2, t: 15, ev: "fail", reason: "manager-disconnected" },
+      { v: 1, src: "controller", seq: 2, t: 15, ev: "fail" },
     ],
   });
   assert.deepEqual(res, { recorded: true });
@@ -2317,13 +2320,14 @@ test("workbenchGuide/reportClientFailure writes sanitized host.client-failed ent
   assert.ok(entry);
   assert.equal(entry.level, "error");
   assert.equal(entry.context?.surface, "desktop-native");
+  assert.equal(entry.context?.channel, "b".repeat(32));
   assert.equal(entry.context?.stage, "portal");
   assert.equal(entry.context?.rpcEndpoint, "workbenchGuide/presentationSnapshot");
   assert.equal(entry.context?.portalReason, "manager-disconnected");
   assert.equal(entry.context?.visibilityState, "hidden");
   assert.equal(entry.context?.visibilityChangedAt, "2026-11-24T02:29:59.000Z");
   assert.equal(entry.context?.navCount, 2);
-  assert.match(String(entry.context?.navTail), /controller:user-select@0 portal:fail\(manager-disconnected\)@15/);
+  assert.match(String(entry.context?.navTail), /controller:user-select@0 controller:fail@15/);
 
   const withoutVisibility = await plugin.guide.reportClientFailure({
     surface: "desktop-native",

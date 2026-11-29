@@ -59,7 +59,7 @@ export function renderPortalPage(audience: SpaceHostAudience, native = false): s
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Spaces presentation</title>
 <style>html,body{margin:0;width:100%;height:100%;overflow:hidden}iframe{border:0;width:100%;height:100%;display:block}#status{font:14px system-ui;padding:20px}</style></head><body><div id="status" role="status">Spaces</div><script>
 "use strict";
-${navDiagPortalPrelude()}
+${navDiagPortalPrelude(audience.channel)}
 const navEmit = (ev, extra) => { try { emitNavDiag(ev, extra); } catch (e) {} };
 const navEnd = () => { try { emitNavDiag.end(); } catch (e) {} };
 const diagApi = new Set(), diagApiResults = new Set();
@@ -404,7 +404,7 @@ function forwardDetailIntent(detailIntent) {
 }
 if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", stateVisibilityChanged);
 if (native) window.addEventListener("hashchange", nativeSelection);
-window.addEventListener("pagehide", () => { navEmit("terminal"); navEnd(); stopped = true; abortStateStream(); lifetime.abort(); clearTimeout(selectionTimer); clearTimeout(readyTimer); });
+window.addEventListener("pagehide", () => { armNavDiagBeacon(); navEmit("terminal"); flushNavDiag(true); navEnd(); stopped = true; abortStateStream(); lifetime.abort(); clearTimeout(selectionTimer); clearTimeout(readyTimer); });
 void openStateStream();
 </script></body></html>`;
 }

@@ -120,6 +120,7 @@ export type ClientFailureStage = typeof CLIENT_FAILURE_STAGES[number];
 
 export interface ClientFailureReport {
   surface: "desktop-native" | "portable-host";
+  channel?: string;
   stage: ClientFailureStage;
   detail: string | null;
   failedAt: string;
@@ -133,6 +134,7 @@ export interface ClientFailureReport {
 
 const CLIENT_FAILURE_REPORT_KEYS = new Set([
   "surface",
+  "channel",
   "stage",
   "detail",
   "failedAt",
@@ -149,6 +151,7 @@ export function validClientFailureReport(value: unknown): value is ClientFailure
   const row = value as Record<string, unknown>;
   if (Object.keys(row).some(key => !CLIENT_FAILURE_REPORT_KEYS.has(key))) return false;
   if (row.surface !== "desktop-native" && row.surface !== "portable-host") return false;
+  if (row.channel !== undefined && (typeof row.channel !== "string" || !/^[a-f0-9]{32}$/.test(row.channel))) return false;
   if (typeof row.stage !== "string" || !CLIENT_FAILURE_STAGES.includes(row.stage as ClientFailureStage)) return false;
   if (!(row.detail === null || (typeof row.detail === "string" && row.detail.length <= 500))) return false;
   if (
@@ -203,7 +206,8 @@ export function validClientFailureReport(value: unknown): value is ClientFailure
     if (!Array.isArray(row.navTrail) || row.navTrail.length > 64) return false;
     for (const item of row.navTrail) {
       if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-      if (parseNavDiag(JSON.stringify(item)) === null) return false;
+      const clean = parseNavDiag(item);
+      if (clean === null || clean.src !== "controller") return false;
     }
   }
   return true;

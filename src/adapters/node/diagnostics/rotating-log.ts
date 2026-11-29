@@ -15,6 +15,7 @@ import {
   diagnosticLevelEnabled,
   type DiagnosticLogEntry,
   type DiagnosticLogInput,
+  type DiagnosticLogValue,
   type DiagnosticLogLevel,
 } from "../../../shared/diagnostic-log";
 import { assertNotRealHome } from "../home/home-guard";
@@ -380,13 +381,30 @@ export function sanitizeDiagnosticText(text: string, maxChars = DIAGNOSTIC_LOG_M
   return truncateUtf8(sanitized, maxChars);
 }
 
+function sanitizeContextValue(value: DiagnosticLogValue, depth: number): DiagnosticLogValue | undefined {
+  if (value === null || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (typeof value === "string") return sanitizeDiagnosticText(value, 1000);
+  if (depth >= 4) return undefined;
+  if (Array.isArray(value)) {
+    return value.slice(0, 96).map(item => sanitizeContextValue(item, depth + 1) ?? null);
+  }
+  const output: { [key: string]: DiagnosticLogValue } = {};
+  for (const [key, item] of Object.entries(value).slice(0, 32)) {
+    if (!/^[a-z][a-zA-Z0-9.-]{0,63}$/.test(key)) continue;
+    const clean = sanitizeContextValue(item, depth + 1);
+    if (clean !== undefined) output[key] = clean;
+  }
+  return output;
+}
+
 function sanitizeContext(input: DiagnosticLogInput["context"]): DiagnosticLogEntry["context"] | undefined {
   if (!input) return undefined;
   const output: NonNullable<DiagnosticLogEntry["context"]> = {};
   for (const [key, value] of Object.entries(input).slice(0, 32)) {
     if (!/^[a-z][a-zA-Z0-9.-]{0,63}$/.test(key)) continue;
-    if (typeof value === "number" && !Number.isFinite(value)) continue;
-    output[key] = typeof value === "string" ? sanitizeDiagnosticText(value, 1000) : value;
+    const clean = sanitizeContextValue(value, 0);
+    if (clean !== undefined) output[key] = clean;
   }
   const encoded = JSON.stringify(output);
   if (encoded.length <= DIAGNOSTIC_LOG_MAX_CONTEXT_CHARS) return Object.keys(output).length ? output : undefined;

@@ -775,10 +775,6 @@ export class NativeHostController {
     });
     element.addEventListener("did-start-navigation", event => { this.navNote("did-start-navigation", event); });
     element.addEventListener("did-frame-navigate", event => { this.navNote("did-frame-navigate", event); });
-    element.addEventListener("console-message", event => {
-      const rec = parseNavDiag((event as Event & { message?: unknown }).message);
-      if (rec) this.recordNavDiag(rec);
-    });
     element.addEventListener("render-process-gone", event => {
       const details = (event as Event & { details?: { reason?: unknown; exitCode?: unknown } }).details;
       const bits = [
@@ -912,6 +908,7 @@ export class NativeHostController {
     const boundedDetail = detail ? publicGuideDetail(detail).slice(0, 500) || null : null;
     const report: ClientFailureReport = {
       surface: "desktop-native",
+      channel: this.channel,
       stage,
       detail: boundedDetail,
       failedAt,

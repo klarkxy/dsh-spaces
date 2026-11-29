@@ -16,7 +16,7 @@ import { apply as applyClient } from "../../packages/plugin/src/client/index.tsx
 import { WorkbenchRemoteError } from "../../packages/plugin/src/client/workbench-remote.ts";
 import { nativeTexts } from "../../packages/plugin/src/client/ui/native-texts.ts";
 import type { ClientFailureReport, DesktopLaunchState } from "../../packages/plugin/src/types.ts";
-import { parseNavDiag } from "../../src/shared/nav-diag.ts";
+import { parseNavDiag, type NavDiagRecord } from "../../src/shared/nav-diag.ts";
 import { controlledPresentationStream, presentationStreamFromRead } from "../helpers/presentation-stream.ts";
 
 /** Ready host record for one fixture. Epoch and manager come from that fixture, not a hidden fallback. */
@@ -630,7 +630,8 @@ test("actual native portal HTTP failure emits a safe fragment consumed by the tr
     const location = { origin: "http://127.0.0.1:3333", hash: "", replace(hash: string) { writes.push(hash); this.hash = hash; } };
     new Script(source).runInNewContext({
       location, AbortController, AbortSignal, TextDecoder,
-      fetch: async () => {
+      fetch: async (url: string) => {
+        if (url === "/api/workbench/nav-diag") return { ok: true };
         requests++;
         return Response.json({ ok: false, error: { code: status === 401 ? "workbench/unauthorized" : "workbench/unavailable",
           message: "http://private/?token=synthetic-native-secret", grant: "synthetic-native-grant" } }, { status });
@@ -702,16 +703,14 @@ test("native first open prepares the portal alongside launch and only shows gree
 const navToken = "b".repeat(32);
 function captureNavLines(throwAfterRecord = false) {
   const lines: string[] = [];
-  const prior = console.log;
-  console.log = ((first: unknown, ...rest: unknown[]) => {
-    if (typeof first === "string" && first.startsWith("dsh-spaces-nav-diag ")) {
-      lines.push(first);
-      if (throwAfterRecord) throw new Error("diag sink");
-      return;
-    }
-    prior(first, ...rest);
-  }) as typeof console.log;
-  return { lines, restore: () => { console.log = prior; } };
+  const prototype = NativeHostController.prototype as unknown as { recordNavDiag(row: NavDiagRecord): void };
+  const prior = prototype.recordNavDiag;
+  prototype.recordNavDiag = function(row: NavDiagRecord) {
+    lines.push(JSON.stringify(row));
+    if (throwAfterRecord) throw new Error("diag sink");
+    return prior.call(this, row);
+  };
+  return { lines, restore: () => { prototype.recordNavDiag = prior; } };
 }
 function navRecords(lines: string[]) {
   return lines.map(line => {
@@ -898,33 +897,26 @@ test("the 90 second selection deadline still fails once and does not relaunch", 
   assert.equal(controller.getSnapshot().phase, "failed");
 });
 
-test("portal navDiag milestones appear in selectionDeadline detail when deadline expires", async t => {
+test("selection-timeout detail lists controller stages only", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const captured = captureNavLines();
-  t.after(captured.restore);
   const { controller, guest, stream } = await openSettingsGuest(t);
   controller.select("@settings"); await tick();
-  for (const [seq, ev] of [
-    [1, "iframe-append"],
-    [2, "view-ready"],
-    [3, "surface-ready"],
-    [4, "select-forward"],
-  ] as const) {
-    guest.dispatchEvent(Object.assign(new Event("console-message"), {
-      message: `dsh-spaces-nav-diag ${JSON.stringify({ v: 1, src: "portal", seq, t: seq * 10, ev })}`,
-    }));
-  }
+  guest.dispatchEvent(Object.assign(new Event("console-message"), {
+    message: JSON.stringify({ v: 1, src: "portal", seq: 1, t: 1, ev: "select-forward" }),
+  }));
   await advanceStreamTime(t, stream, NATIVE_SELECTION_DEADLINE_MS);
   const failed = controller.getSnapshot();
   assert.equal(failed.phase, "failed");
   for (const expected of [
-    "portal:iframe-append",
-    "portal:view-ready",
-    "portal:surface-ready",
-    "portal:select-forward",
+    "controller:guest-load-stopped",
+    "controller:bootstrap-load-start",
+    "controller:bootstrap-load-complete",
+    "controller:select-load-start",
+    "controller:select-load-complete",
   ]) {
     assert.ok((failed.detail ?? "").includes(expected), `missing ${expected} in ${failed.detail}`);
   }
+  assert.equal((failed.detail ?? "").includes("portal:"), false);
 });
 
 test("a rejected bootstrap load is recorded once and still fails through the original path", async t => {
@@ -1246,7 +1238,7 @@ snapshot=${JSON.stringify({ serviceEpoch: epoch, managerId: "hub", spaces: [{ id
   detach();
 });
 
-test("NativeHostController reports RPC transport failure context and guest navDiag trail", async t => {
+test("NativeHostController reports RPC context, channel, and a controller-only navDiag trail", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const reports: ClientFailureReport[] = [];
   let failDirectory = true;
@@ -1337,8 +1329,6 @@ test("NativeHostController reports RPC transport failure context and guest navDi
   guest.dispatchEvent(new Event("did-finish-load"));
   guest.dispatchEvent(new Event("did-stop-loading"));
   await tick();
-  const portalDiag = 'dsh-spaces-nav-diag {"v":1,"src":"portal","seq":1,"t":12,"ev":"fail","reason":"manager-disconnected"}';
-  guest.dispatchEvent(Object.assign(new Event("console-message"), { message: portalDiag }));
   guest.url = guest.url.split("#")[0]! + nativePortalFailureHash({ reason: "manager-disconnected" })!;
   guest.dispatchEvent(new Event("did-navigate-in-page"));
   await tick();
@@ -1354,7 +1344,9 @@ test("NativeHostController reports RPC transport failure context and guest navDi
   assert.deepEqual(portalReports[1]!.visibility, { state: "visible", changedAt: null });
   const trail = portalReports[0]!.navTrail ?? [];
   assert.ok(trail.some(row => row.src === "controller" && row.ev === "user-select"));
-  assert.ok(trail.some(row => row.src === "portal" && row.ev === "fail" && row.reason === "manager-disconnected"));
+  assert.ok(trail.every(row => row.src === "controller"));
+  assert.match(portalReports[0]!.channel ?? "", /^[a-f0-9]{32}$/);
+  assert.equal(portalReports[0]!.channel, (portalController as unknown as { channel: string }).channel);
 });
 
 test("NativeHostController disposedBeforeTerminal distinguishes live remount from terminal failure or stop", async t => {

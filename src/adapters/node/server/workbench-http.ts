@@ -1,11 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { WorkbenchPortalGrants, portalCsp, renderPortalPage } from "./workbench-portal";
-import { NAV_DIAG_BOOTSTRAP_REPLACE_CALL, NAV_DIAG_BOOTSTRAP_SCRIPT_RUN } from "../../../shared/nav-diag";
+import { NAV_DIAG_BOOTSTRAP_BEACON, parseNavDiag, type NavDiagRecord } from "../../../shared/nav-diag";
+import type { DiagnosticLogValue } from "../../../shared/diagnostic-log";
 import type { SpaceSurfaceView } from "../../../shared/space-host";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { publicWorkbenchHttpError } from "./workbench-public-error";
 import { WorkbenchStateEvents, type WorkbenchStateEventsOptions } from "./workbench-events";
 import { diagnosticCorrelation, diagnosticNested } from "../diagnostics/operation-log";
+import { DIAGNOSTIC_LOG_MAX_CONTEXT_CHARS } from "../diagnostics/rotating-log";
 import { MAX_SPACE_ICON_FILE_BYTES } from "../../../shared/space-icon";
 import { MAX_WORKBENCH_SHARE_BASE64 } from "../../../shared/workbench-product";
 import { WORKBENCH_API_METHODS, WORKBENCH_QUIET_READS, type WorkbenchApiMethod } from "../../../shared/workbench";
@@ -364,6 +366,28 @@ async function handleRequest(
       return;
     }
 
+    if (url.pathname === "/api/workbench/nav-diag") {
+      if (req.method !== "POST") {
+        deny(res, 405, "workbench/invalid-input", "Navigation diagnostics are POST JSON.");
+        return;
+      }
+      const auth = authenticate(host, req);
+      if (auth === "unauthorized") {
+        deny(res, 401, "workbench/unauthorized", "Authentication is required.");
+        return;
+      }
+      if (auth === "workspace") {
+        deny(res, 403, "workbench/forbidden", "Workspace origins cannot call management APIs.");
+        return;
+      }
+      if (auth === "foreign") {
+        deny(res, 403, "workbench/forbidden", "Origin is not allowed.");
+        return;
+      }
+      await handleNavDiag(host, req, res);
+      return;
+    }
+
     if (url.pathname === "/api/workbench/events") {
       if (req.method !== "GET") {
         deny(res, 405, "workbench/invalid-input", "The workbench state event stream is GET only.");
@@ -417,6 +441,81 @@ async function handleRequest(
   } catch {
     deny(res, 500, "workbench/failed", "The supervisor request failed.");
   }
+}
+
+const NAV_DIAG_CHUNK_RECORD_LIMIT = 32;
+const NAV_DIAG_CONTEXT_RECORD_BUDGET = DIAGNOSTIC_LOG_MAX_CONTEXT_CHARS - 1024;
+
+function navDiagChunks(records: NavDiagRecord[]): NavDiagRecord[][] {
+  const chunks: NavDiagRecord[][] = [];
+  let chunk: NavDiagRecord[] = [];
+  let bytes = 2;
+  for (const record of records) {
+    const size = JSON.stringify(record).length;
+    const nextBytes = bytes + (chunk.length > 0 ? 1 : 0) + size;
+    if (chunk.length > 0 && (chunk.length >= NAV_DIAG_CHUNK_RECORD_LIMIT || nextBytes > NAV_DIAG_CONTEXT_RECORD_BUDGET)) {
+      chunks.push(chunk);
+      chunk = [];
+      bytes = 2;
+    }
+    chunk.push(record);
+    bytes += (chunk.length > 1 ? 1 : 0) + size;
+  }
+  if (chunk.length > 0) chunks.push(chunk);
+  return chunks;
+}
+
+async function handleNavDiag(
+  host: WorkbenchHttpRuntime,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  let payload: unknown;
+  try {
+    payload = (await readJsonBody(req, 64 * 1024)).payload;
+  } catch (error) {
+    if (error instanceof BodyLimitError) {
+      deny(res, 413, "workbench/invalid-input", "The request body is too large.");
+      return;
+    }
+    deny(res, 400, "workbench/invalid-input", "The request is not valid JSON.");
+    return;
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    deny(res, 400, "workbench/invalid-input", "Invalid navigation diagnostics.");
+    return;
+  }
+  const body = payload as { channel?: unknown; records?: unknown };
+  if (Object.keys(body).sort().join(",") !== "channel,records" ||
+      !(body.channel === null || typeof body.channel === "string" && /^[a-f0-9]{32}$/.test(body.channel)) ||
+      !Array.isArray(body.records) || body.records.length < 1 || body.records.length > 96) {
+    deny(res, 400, "workbench/invalid-input", "Invalid navigation diagnostics.");
+    return;
+  }
+  const records: NavDiagRecord[] = [];
+  for (const item of body.records) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      deny(res, 400, "workbench/invalid-input", "Invalid navigation diagnostics.");
+      return;
+    }
+    const row = parseNavDiag(item);
+    if (!row || row.src !== "portal" && row.src !== "bootstrap") {
+      deny(res, 400, "workbench/invalid-input", "Invalid navigation diagnostics.");
+      return;
+    }
+    records.push(row);
+  }
+  const chunks = navDiagChunks(records);
+  for (const [index, chunk] of chunks.entries()) {
+    host.diagnosticLog?.info("portal.nav-diag", "Portal navigation stages.", {
+      channel: body.channel,
+      part: index + 1,
+      parts: chunks.length,
+      records: JSON.parse(JSON.stringify(chunk)) as DiagnosticLogValue[],
+    });
+  }
+  res.writeHead(204, { "cache-control": "no-store", ...corsHeaders(req, host) });
+  res.end();
 }
 
 async function handleApi(
@@ -761,7 +860,7 @@ function sendChildBootstrap(res: ServerResponse, minted: ViewBootstrap): void {
     "cache-control": "no-store",
     "referrer-policy": "no-referrer",
     "set-cookie": minted.setCookies,
-    "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'",
+    "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'",
   });
   const safe = dest.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
   res.end(`<!doctype html>
@@ -774,9 +873,8 @@ function sendChildBootstrap(res: ServerResponse, minted: ViewBootstrap): void {
 </head>
 <body>
 <p>正在进入工作空间…</p>
-<script>${NAV_DIAG_BOOTSTRAP_SCRIPT_RUN}
-location.replace(${JSON.stringify(dest)});
-${NAV_DIAG_BOOTSTRAP_REPLACE_CALL}</script>
+<script>${NAV_DIAG_BOOTSTRAP_BEACON}
+location.replace(${JSON.stringify(dest)});</script>
 </body>
 </html>`);
 }

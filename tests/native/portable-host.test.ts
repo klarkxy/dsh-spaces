@@ -28,6 +28,7 @@ test("repeated manager readiness does not resend a pending selection or extend i
   const startup = source.lastIndexOf("\nvoid openStateStream();");
   assert(startup > 0);
   const sent: unknown[] = [];
+  const timerDelays: number[] = [];
   let timers = 0;
   new Script(source.slice(0, startup) + `
     managerReady = true;
@@ -40,10 +41,10 @@ test("repeated manager readiness does not resend a pending selection or extend i
   `).runInNewContext({ received: sent, AbortController,
     location: { origin: parentOrigin },
     window: { addEventListener() {} },
-    setTimeout: () => ++timers, clearTimeout() {},
+    setTimeout: (fn: unknown, ms: number) => { timerDelays.push(ms); return ++timers; }, clearTimeout() {},
   });
   assert.deepEqual(sent.map(value => (value as { requestId: number }).requestId), [1, 2]);
-  assert.equal(timers, 2);
+  assert.equal(timerDelays.filter(ms => ms === 35000).length, 2);
 });
 
 test("host transport requires exact same-site origin, bounded channel, and closed fields", () => {
@@ -819,12 +820,13 @@ test("portal stream opening deadline pauses while hidden and a first frame insid
   const pending = new Promise<Response>(resolve => { resolveResponse = resolve; });
   p.setResponse(() => pending);
   await tick();
-  assert.equal(p.requests.length, 1);
+  const stateRequests = () => p.requests.filter(path => path === "/api/workbench/events").length;
+  assert.equal(stateRequests(), 1);
   p.advance(2000);
   p.setVisibility("hidden");
   assert.equal([...p.timers.values()].some(row => !row.interval), false);
   p.advance(11000);
-  assert.equal(p.requests.length, 1, "hidden time neither fires the deadline nor opens another stream");
+  assert.equal(stateRequests(), 1, "hidden time neither fires the deadline nor opens another stream");
   p.setVisibility("visible");
   const deadline = [...p.timers.values()].find(row => !row.interval);
   assert.equal(deadline?.ms, 8000);

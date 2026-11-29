@@ -8,11 +8,13 @@ declare const __DSH_SPACES_LOG_LEVEL__: DiagnosticLogLevel | undefined;
 export const DEFAULT_DIAGNOSTIC_LOG_LEVEL: DiagnosticLogLevel =
   typeof __DSH_SPACES_LOG_LEVEL__ === "string" ? __DSH_SPACES_LOG_LEVEL__ : "debug";
 
+export type DiagnosticLogValue = string | number | boolean | null | DiagnosticLogValue[] | { [key: string]: DiagnosticLogValue };
+
 export interface DiagnosticLogInput {
   level: DiagnosticLogLevel;
   event: string;
   message: string;
-  context?: Record<string, string | number | boolean | null>;
+  context?: Record<string, DiagnosticLogValue>;
   error?: unknown;
 }
 
@@ -24,7 +26,7 @@ export interface DiagnosticLogEntry {
   event: string;
   message: string;
   pid: number;
-  context?: Record<string, string | number | boolean | null>;
+  context?: Record<string, DiagnosticLogValue>;
   error?: { name: string; message: string; stack?: string; code?: string };
 }
 
