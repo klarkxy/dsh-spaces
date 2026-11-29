@@ -26,6 +26,16 @@ import {
 import { ControlPublicError } from "../../src/shared/control.ts";
 import type { WorkbenchJobContext } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
 import type { LivePlanRequest } from "../../src/adapters/node/supervisor/child-remote.ts";
+import {
+  installChildPluginBundle,
+  removeChildPluginBundle,
+  updateChildPluginBundle,
+  verifyChildPluginRemoved,
+  verifyChildPluginVersion,
+  verifyExactChildPluginInstall,
+  type ChildPluginRemoteCaller,
+  type ChildPluginRemoteMethod,
+} from "../../src/adapters/node/supervisor/child-plugin-ops.ts";
 import { createDiagnosticLogger } from "../../src/adapters/node/diagnostics/rotating-log.ts";
 import { diagnosticOperation } from "../../src/adapters/node/diagnostics/operation-log.ts";
 
@@ -694,4 +704,184 @@ test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github 
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+
+type PluginOpCall = { method: ChildPluginRemoteMethod; args: Record<string, unknown> };
+
+function pluginOpsFixture(answers: Partial<Record<ChildPluginRemoteMethod, unknown | (() => unknown)>>) {
+  const calls: PluginOpCall[] = [];
+  const remote: ChildPluginRemoteCaller = {
+    async call(method, args) {
+      calls.push({ method, args });
+      const answer = answers[method];
+      return typeof answer === "function" ? (answer as () => unknown)() : answer;
+    },
+  };
+  return { calls, remote };
+}
+
+const plainFailure = (message: string) => new Error(message);
+
+test("shared child plugin install primitive passes approvedBuilds, settles once and reports pending builds", async () => {
+  const requestIds: string[] = [];
+  const fixture = pluginOpsFixture({
+    "pluginManager/installBundle": { changed: true, application: "applied" },
+    "pluginManager/waitForInstall": null,
+  });
+  const steps: Array<{ step: string; status: "done" | "failed" | "not-run"; packageName?: string; detail?: string }> = [];
+  let dispatched = false;
+  await installChildPluginBundle({
+    remote: fixture.remote,
+    spec: "dsh-plugin-a@1.2.3",
+    packageName: "dsh-plugin-a",
+    approvedBuilds: ["dep@1.0.0"],
+    signal: new AbortController().signal,
+    steps,
+    requestIdPrefix: "test",
+    fail: plainFailure,
+    onWriteDispatched: () => { dispatched = true; },
+  });
+  const install = fixture.calls.find(call => call.method === "pluginManager/installBundle")!;
+  const options = install.args.options as Record<string, unknown>;
+  assert.equal(install.args.spec, "dsh-plugin-a@1.2.3");
+  assert.equal(options.saveExact, true);
+  assert.deepEqual(options.approvedBuilds, ["dep@1.0.0"]);
+  assert.equal(dispatched, true);
+  requestIds.push(String(options.requestId));
+  const wait = fixture.calls.find(call => call.method === "pluginManager/waitForInstall")!;
+  assert.equal(wait.args.requestId, requestIds[0]);
+  assert.deepEqual(steps.map(row => row.status), ["done"]);
+
+  const pendingFixture = pluginOpsFixture({
+    "pluginManager/installBundle": { changed: true, application: "failed", pendingBuilds: ["dep@1.0.0"] },
+    "pluginManager/waitForInstall": null,
+  });
+  await assert.rejects(
+    installChildPluginBundle({
+      remote: pendingFixture.remote,
+      spec: "dsh-plugin-a@1.2.3",
+      packageName: "dsh-plugin-a",
+      approvedBuilds: [],
+      signal: new AbortController().signal,
+      steps: [],
+      requestIdPrefix: "test",
+      fail: plainFailure,
+    }),
+    /dep@1\.0\.0/,
+  );
+  assert.equal(pendingFixture.calls.filter(call => call.method === "pluginManager/installBundle").length, 1);
+});
+
+test("shared child plugin readback verifies npm versions and github commit/path exactly", async () => {
+  const commit = "a".repeat(40);
+  const githubPlugin = {
+    kind: "github" as const,
+    owner: "org",
+    repo: "repo",
+    commit,
+    path: "plugins/dsh-git-b",
+    packageName: "dsh-git-b",
+    approvedBuilds: [],
+  };
+  for (const [label, source] of [
+    ["commit mismatch", `github:org/repo#${"b".repeat(40)}&path:/plugins/dsh-git-b`],
+    ["path mismatch", `github:org/repo#${commit}&path:/other/dsh-git-b`],
+  ] as const) {
+    const fixture = pluginOpsFixture({
+      "pluginManager/listBundles": [{ name: "dsh-git-b", installed: true, enabled: true, version: "0.1.0", source }],
+    });
+    await assert.rejects(
+      verifyExactChildPluginInstall({ remote: fixture.remote, plugin: githubPlugin, fail: plainFailure }),
+      new RegExp(label.split(" ")[0] === "commit" ? "pinned source" : "pinned source"),
+      label,
+    );
+  }
+  const good = pluginOpsFixture({
+    "pluginManager/listBundles": [{ name: "dsh-git-b", installed: true, enabled: true, version: "0.1.0", source: `github:org/repo#${commit}&path:/plugins/dsh-git-b` }],
+  });
+  await verifyExactChildPluginInstall({ remote: good.remote, plugin: githubPlugin, fail: plainFailure });
+
+  const npm = pluginOpsFixture({
+    "pluginManager/listBundles": [{ name: "dsh-plugin-a", installed: true, enabled: true, version: "9.9.9" }],
+  });
+  await assert.rejects(
+    verifyChildPluginVersion({ remote: npm.remote, packageName: "dsh-plugin-a", version: "1.2.3", fail: plainFailure }),
+    /read back version 9\.9\.9 instead of 1\.2\.3/,
+  );
+});
+
+test("shared child plugin update and remove primitives reject malformed, restore and still-installed outcomes", async () => {
+  const malformed = pluginOpsFixture({ "pluginManager/updateBundle": null });
+  await assert.rejects(
+    updateChildPluginBundle({
+      remote: malformed.remote,
+      packageName: "dsh-plugin-a",
+      version: "1.2.0",
+      signal: new AbortController().signal,
+      steps: [],
+      requestIdPrefix: "test",
+      fail: plainFailure,
+    }),
+    /updateBundle returned a malformed result/,
+  );
+
+  const missingApplication = pluginOpsFixture({
+    "pluginManager/updateBundle": {
+      from: "1.0.0",
+      to: "1.2.0",
+      step: "install",
+      result: { changed: true },
+    },
+  });
+  await assert.rejects(
+    updateChildPluginBundle({
+      remote: missingApplication.remote,
+      packageName: "dsh-plugin-a",
+      version: "1.2.0",
+      signal: new AbortController().signal,
+      steps: [],
+      requestIdPrefix: "test",
+      fail: plainFailure,
+    }),
+    /updateBundle returned a malformed result/,
+  );
+
+  const restored = pluginOpsFixture({
+    "pluginManager/updateBundle": {
+      from: "1.0.0",
+      to: "1.2.0",
+      step: "install",
+      result: { changed: false, application: "failed" },
+      restore: { changed: true, application: "applied" },
+    },
+  });
+  await assert.rejects(
+    updateChildPluginBundle({
+      remote: restored.remote,
+      packageName: "dsh-plugin-a",
+      version: "1.2.0",
+      signal: new AbortController().signal,
+      steps: [],
+      requestIdPrefix: "test",
+      fail: plainFailure,
+    }),
+    /child reinstalled the previous version/,
+  );
+
+  const stillInstalled = pluginOpsFixture({
+    "pluginManager/removeBundle": { changed: true, application: "applied" },
+    "pluginManager/listBundles": [{ name: "dsh-plugin-a", installed: true, enabled: true, version: "1.2.0" }],
+  });
+  await removeChildPluginBundle({
+    remote: stillInstalled.remote,
+    packageName: "dsh-plugin-a",
+    signal: new AbortController().signal,
+    steps: [],
+    fail: plainFailure,
+  });
+  await assert.rejects(
+    verifyChildPluginRemoved({ remote: stillInstalled.remote, packageName: "dsh-plugin-a", fail: plainFailure }),
+    /still installed/,
+  );
 });
