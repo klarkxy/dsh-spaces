@@ -15,6 +15,7 @@
 - [x] C：#27 spaces_ui_* / Playwright 已移除（`efe13cb`）；spaces-hub 进程裁撤、工作台由 Supervisor 同源托管、遗留 bootstrap 标记归档与旧 profile 保留已完成。最终 `check:all` 15/15 通过（含 28 项浏览器用例、包预检和发布检查）；真实 Desktop/Web 仍待实机验收。
 - [ ] D：#28 控制面合并、#29 侧边栏/SSE/i18n、#30 Node 版本区间与源码门禁。
   - [x] D2a：支持区间降为 Node 24.9+（24.x）或 26.x，对齐官方宿主下限；CI 改为 24.9.0/26.10.0。
+  - [x] D2b-1：源码字符串门禁改为运行时行为断言或删除（已有行为覆盖）；保留 core 依赖边界、web 写路径与 `--dsw-*` token 三处静态 lint，包预检仍检查制品默认日志级别。
 
 ## 2026-11-27 正常停机恢复与 Creator 死宿主回收
 

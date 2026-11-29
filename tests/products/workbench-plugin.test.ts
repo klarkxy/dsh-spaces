@@ -67,9 +67,9 @@ import { isHomeView } from "../../packages/plugin/src/client/home-view.ts";
 import { GUIDE_COPY } from "../../packages/plugin/src/client/i18n.ts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { apply as applyViewHost, handleViewEntryRequest, parseViewEnv, VIEW_ENTRY_PATH as VIEW_BRIDGE_ENTRY_PATH } from "../../packages/view-bridge/src/index.ts";
+import viewBridgeHostPlugin, { apply as applyViewHost, handleViewEntryRequest, parseViewEnv, VIEW_ENTRY_PATH as VIEW_BRIDGE_ENTRY_PATH } from "../../packages/view-bridge/src/index.ts";
 import { VIEW_ENTRY_PATH as SHARED_VIEW_ENTRY_PATH } from "../../src/shared/space-host.ts";
-import { startViewBridge, type BootWatch } from "../../packages/view-bridge/src/client.ts";
+import viewBridgeClientPlugin, { startViewBridge, type BootWatch } from "../../packages/view-bridge/src/client.ts";
 import { PARENT_PING_SOURCE, acceptParentMessage, postViewState } from "../../packages/view-bridge/src/handshake.ts";
 
 const temps: string[] = [];
@@ -1179,12 +1179,10 @@ test("guide error cards are details-only; initialize is only first healthy start
 });
 
 test("view-bridge ignores invalid env, has no management API, and can ready again after disconnect", () => {
-  const hostSrc = readFileSync(new URL("../../packages/view-bridge/src/index.ts", import.meta.url), "utf8");
-  const clientSrc = readFileSync(new URL("../../packages/view-bridge/src/client.ts", import.meta.url), "utf8");
-  assert.equal(hostSrc.includes("WorkbenchApi"), false);
-  assert.equal(hostSrc.includes("workbench-manager"), false);
-  assert.equal(clientSrc.includes("createWorkbenchRemote"), false);
-  assert.equal(clientSrc.includes('name: "root"'), false);
+  assert.equal(viewBridgeHostPlugin.name, "dsh-spaces-view-bridge");
+  assert.deepEqual(viewBridgeHostPlugin.inject, ["webServer"]);
+  assert.equal(viewBridgeClientPlugin.name, "dsh-spaces-view-bridge-client");
+  assert.deepEqual(viewBridgeClientPlugin.inject, ["slots", "connection"]);
   assert.equal(parseViewEnv({}), null);
   assert.equal(parseViewEnv({ DSH_SPACES_VIEW_PARENT_ORIGIN: "http://example.com", DSH_SPACES_VIEW_ID: "notes", DSH_SPACES_VIEW_GENERATION: "1", DSH_SPACES_VIEW_CHANNEL: "c1" }), null);
   const ctx = new Context();

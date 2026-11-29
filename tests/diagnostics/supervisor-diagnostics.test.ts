@@ -33,7 +33,6 @@ const diagnosticsModule = fileURLToPath(
   new URL("../../src/adapters/node/diagnostics/supervisor-diagnostics.ts", import.meta.url),
 );
 const supervisorCli = fileURLToPath(new URL("../../packages/supervisor/src/index.ts", import.meta.url));
-const supervisorLifetime = fileURLToPath(new URL("../../packages/supervisor/src/lifetime.ts", import.meta.url));
 
 const temps: string[] = [];
 const children: ChildProcess[] = [];
@@ -477,39 +476,4 @@ process.exit(1);
   assert.equal(failures.length, 1);
   assert.match(failures[0]?.message ?? "", /kept /);
   assert.equal(parsed.events.some((event) => /without a recorded stop/i.test(event.message ?? "")), false);
-});
-
-test("supervisor CLI binds diagnostics before main and does not restart on failure", () => {
-  const source = readFileSync(supervisorCli, "utf8");
-  const diagnosticsSource = readFileSync(diagnosticsModule, "utf8");
-  const bindAt = source.indexOf("bindSupervisorDiagnostics");
-  const startingAt = source.indexOf("recordStarting");
-  const mainCallAt = source.indexOf("main(process.argv.slice(2), diagnostics, logger)");
-  assert.ok(bindAt >= 0);
-  assert.ok(startingAt >= 0);
-  assert.ok(mainCallAt >= 0);
-  assert.ok(bindAt < mainCallAt);
-  assert.ok(startingAt < mainCallAt);
-  const lifetimeSource = readFileSync(supervisorLifetime, "utf8");
-  const lifetimeBody = lifetimeSource.slice(lifetimeSource.indexOf("export function bindSupervisorLifetime"));
-  const hostExitStart = lifetimeBody.indexOf(`signal === "host-exit"`);
-  const hostExitEnd = lifetimeBody.indexOf("return;", hostExitStart);
-  const hostExitBranch = lifetimeBody.slice(hostExitStart, hostExitEnd);
-  const hostCloseAt = hostExitBranch.indexOf("await target.close(\"host-exit\")");
-  assert.ok(hostCloseAt >= 0);
-  assert.ok(hostExitBranch.indexOf("recordNormalStop") > hostCloseAt);
-  const signalBranch = lifetimeBody.slice(hostExitEnd + "return;".length);
-  const signalCloseAt = signalBranch.indexOf("await target.close(\"signal\")");
-  assert.ok(signalCloseAt >= 0);
-  assert.ok(signalBranch.indexOf("recordNormalStop") > signalCloseAt);
-  assert.equal(/setInterval|setTimeout|restart\(/.test(lifetimeSource), false);
-  assert.match(source, /recordReady/);
-  assert.match(diagnosticsSource, /uncaughtExceptionMonitor/);
-  assert.match(diagnosticsSource, /process\.on\(\s*"exit"/);
-  assert.match(diagnosticsSource, /export function reportSupervisorExit/);
-  assert.equal(/binary search|while \(lo <= hi\)/.test(diagnosticsSource), false);
-  assert.equal(source.includes("void stop()"), false);
-  assert.equal(/main\(\s*process\.argv[\s\S]*main\(\s*process\.argv/.test(source), false);
-  assert.equal(/setTimeout\(\s*\(\)\s*=>\s*main\(/.test(source), false);
-  assert.equal(/setInterval|restart\(/.test(diagnosticsSource), false);
 });

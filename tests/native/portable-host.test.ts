@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setImmediate as tick } from "node:timers/promises";
@@ -353,9 +352,6 @@ test("manager surface validates existing parent generation and cannot navigate t
 });
 
 test("the native surface opens the create dialog only for a valid create intent", async () => {
-  const appSource = readFileSync(new URL("../../packages/plugin/src/workbench/app.tsx", import.meta.url), "utf8");
-  assert.ok(!appSource.includes("parent.location"), "the guest must not read the cross-origin parent location");
-  assert.ok(!appSource.includes("isNativeCreateIntent"), "the guest must not read the create intent from the parent");
   const replies: unknown[] = [];
   const parent = { postMessage: (data: unknown) => replies.push(data) };
   const view = { parentOrigin, spaceId: "spaces-hub", generation: 1, serviceEpoch: epoch, channel: "manager-channel" };
@@ -412,7 +408,9 @@ test("the native surface opens the create dialog only for a valid create intent"
 
 test("host surfaces take background and text color from DSH 0.2 theme tokens", async () => {
   const { HOST_SHELL_CSS } = await import("../../packages/plugin/src/client/host-shell.tsx");
-  const clientIndex = await readFile(new URL("../../packages/plugin/src/client/index.tsx", import.meta.url), "utf8");
+  const { GuidePanelView } = await import("../../packages/plugin/src/client/index.tsx");
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
   const rule = (name: string) => HOST_SHELL_CSS.split(`${name} {`)[1]?.split("}")[0] ?? "";
   for (const name of [".dsh-host-surface", ".dsh-host-loading"]) {
     assert.ok(rule(name).includes("--dsw-alias-bg-base"), name);
@@ -420,9 +418,16 @@ test("host surfaces take background and text color from DSH 0.2 theme tokens", a
   }
   assert.ok(rule(".dsh-host-guide").includes("color:var(--dsw-alias-label-primary"));
   assert.ok(rule(".dsh-host-rail").includes("--dsw-alias-bg-base"));
-  assert.ok(clientIndex.includes('background: "var(--dsw-alias-bg-base'));
-  assert.ok(clientIndex.includes('color: "var(--dsw-alias-label-primary'));
-  for (const text of [HOST_SHELL_CSS, clientIndex]) assert.ok(!text.includes("--dsw-alias-app-bg"));
+  const guideHtml = renderToStaticMarkup(createElement(GuidePanelView, {
+    locale: "en",
+    mode: "loading",
+    error: null,
+    status: null,
+    busy: null,
+  }));
+  assert.ok(guideHtml.includes("background:var(--dsw-alias-bg-base"));
+  assert.ok(guideHtml.includes("color:var(--dsw-alias-label-primary"));
+  for (const text of [HOST_SHELL_CSS, guideHtml]) assert.ok(!text.includes("--dsw-alias-app-bg"));
 });
 
 test("every --dsw-* token used in source exists in the installed DSH client UI", () => {

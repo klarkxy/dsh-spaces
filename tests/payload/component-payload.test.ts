@@ -11,7 +11,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   COMPONENT_PAYLOAD_MANIFEST_REL,
   COMPONENT_PAYLOAD_NAMES,
@@ -325,16 +324,6 @@ test("pack-spaces-plugin required list includes the v2 manifest and bridge asset
   ]) {
     assert.ok(PLUGIN_REQUIRED.includes(rel), `PLUGIN_REQUIRED missing ${rel}`);
   }
-});
-
-test("build-spaces generates the v2 manifest after view-bridge copy via the Node module", () => {
-  const build = readFileSync(fileURLToPath(new URL("../../scripts/build-spaces.mjs", import.meta.url)), "utf8");
-  assert.match(build, /writeComponentPayloadManifest/);
-  assert.match(build, /component-payload/);
-  const viewCopy = build.lastIndexOf("packages/view-bridge");
-  const writeCall = build.indexOf("writeSpacesComponentPayload");
-  assert.ok(viewCopy >= 0 && writeCall > viewCopy);
-  assert.equal(build.includes("JSON.stringify({ version: supervisorPackage.version, entry: 'index.js' }"), false);
 });
 
 test("optional LICENSE files are included when present as regular files", () => {

@@ -993,40 +993,6 @@ function assertNoHardcodedMachinePaths() {
   }
 }
 
-function assertVerifierV2Contract() {
-  const staleKind = ["controller", "shutdown"].join(".");
-  const liveKind = ["service", "shutdown"].join(".");
-  const text = readFileSync(THIS_FILE, "utf8").replace(/function assertVerifierV2Contract[\s\S]*?\n\}\n/, "");
-  if (text.includes(`kind: "${staleKind}"`) || text.includes(`kind: '${staleKind}'`)) {
-    throw new Error("verifier still previews controller.shutdown");
-  }
-  if (!text.includes(`kind: "${liveKind}"`)) {
-    throw new Error("verifier does not preview service.shutdown");
-  }
-  if (!text.includes("serviceEpoch") || !text.includes("expectedRevision")) {
-    throw new Error("verifier does not send v2 mutation context");
-  }
-  if (!text.includes("data-dsh-spaces-action") || !text.includes("data-dsh-spaces-guide")) {
-    throw new Error("verifier does not use v2 guide selectors");
-  }
-  if (!text.includes("iframe[data-spaces-host-surface]") || !text.includes(".dsh-workbench")) {
-    throw new Error("verifier does not use v2 workbench iframe selectors");
-  }
-  if (!text.includes("protocolVersion")) {
-    throw new Error("verifier does not assert protocolVersion");
-  }
-  const staleFlag = ["recoveryRequired", "false"].join(", ");
-  if (text.includes(staleFlag)) {
-    throw new Error("verifier still requires stale recoveryRequired");
-  }
-  if (!text.includes("beforeOrdinaryBoot") || !text.includes("beforeInitialize")) {
-    throw new Error("verifier does not report boolean web-protection presence before ordinary boot vs before initialize");
-  }
-  if (!text.includes('protectionBaseline: "beforeInitialize"')) {
-    throw new Error("verifier does not pin initialization-protection baseline after ordinary web auth");
-  }
-}
-
 async function preflight({ syntaxOnly = false } = {}) {
   const syntax = spawnSync(process.execPath, ["--check", THIS_FILE], { encoding: "utf8", windowsHide: true });
   if (syntax.status !== 0) {
@@ -1036,8 +1002,6 @@ async function preflight({ syntaxOnly = false } = {}) {
 
   assertNoHardcodedMachinePaths();
   pass("pack and verify scripts do not embed operator machine paths");
-  assertVerifierV2Contract();
-  pass("verifier source uses service.shutdown, v2 mutation context, and current guide/workbench selectors");
 
   const epoch = "aa".repeat(32);
   const revision = "bb".repeat(32);

@@ -98,7 +98,7 @@ function assertDistributionLogLevel() {
     join(PLUGIN_DIR, "lib", "index.js"),
     join(PLUGIN_DIR, "lib", "supervisor", "index.js"),
   ]) {
-    if (!readFileSync(file, "utf8").includes('DEFAULT_DIAGNOSTIC_LOG_LEVEL = true ? "info" : "debug"')) {
+    if (!/DEFAULT_DIAGNOSTIC_LOG_LEVEL\s*=\s*(?:true\s*\?\s*)?"info"/.test(readFileSync(file, "utf8"))) {
       throw new Error(`Package logging must default to info; rebuild with pnpm run pack:plugin: ${file}`);
     }
   }
