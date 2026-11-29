@@ -154,6 +154,8 @@ export type WorkbenchJobResult = {
   pluginApplication?: 'applied' | 'restart-required';
   restartRequiredSpaceIds?: string[];
   steps?: WorkbenchJobStep[];
+  /** Non-secret final model-sync cleanup and retention; absent on old jobs. */
+  modelsSync?: ModelSyncSummary;
 };
 
 export interface WorkbenchJob {
@@ -205,6 +207,24 @@ export type WorkbenchCommand =
     }
   | WorkbenchProductCommand;
 
+export type ModelSyncRetentionReason = 'changed' | 'referenced' | 'live-value-unverifiable' | 'unsupported';
+
+export interface ModelSyncRetainedItem {
+  name: string;
+  reason: ModelSyncRetentionReason;
+}
+
+/** Planned, ledger-proven cleanup. Old fixtures omit it; that never means cleanup already ran. */
+export interface ModelSyncCleanupSummary {
+  removedRoutes: string[];
+  removedCredentials: string[];
+  removedDefaults: string[];
+  retainedRoutes: ModelSyncRetainedItem[];
+  retainedCredentials: ModelSyncRetainedItem[];
+  retainedDefaults: ModelSyncRetainedItem[];
+  unsupportedRecords: string[];
+}
+
 /** Names and counts only. A plan can carry this summary, never credential values. */
 export interface ModelSyncSummary {
   mainProfile: string;
@@ -215,6 +235,7 @@ export interface ModelSyncSummary {
   credentials: string[];
   skipped: Array<{ route: string; reason: 'login-grant' | 'expression' | 'unsupported' }>;
   missingCredentials: string[];
+  cleanup?: ModelSyncCleanupSummary;
 }
 
 export type WorkbenchPlanRequest =

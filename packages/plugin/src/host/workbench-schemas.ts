@@ -9,6 +9,12 @@ import {
   workbenchProductRequestSchema,
   workbenchProductResultSchema,
 } from "../../../../src/shared/workbench-product-schemas";
+import {
+  modelSyncCleanupSchema,
+  modelSyncRetentionReasonSchema,
+  modelSyncRetainedItemSchema,
+  modelSyncSummarySchema,
+} from "../../../../src/shared/model-sync-schemas";
 import { parseLoopbackOrigin, parseRelativeEntryPath } from "../../../../src/shared/loopback";
 import { validClientFailureReport } from "../types";
 
@@ -18,6 +24,10 @@ export {
   workbenchProductOutcomeSchema,
   workbenchProductRequestSchema,
   workbenchProductResultSchema,
+  modelSyncCleanupSchema,
+  modelSyncRetentionReasonSchema,
+  modelSyncRetainedItemSchema,
+  modelSyncSummarySchema,
 };
 
 const hex64Schema = z.string().regex(/^[a-f0-9]{64}$/);
@@ -122,6 +132,7 @@ export const workbenchJobResultSchema = z
     product: workbenchProductOutcomeSchema.optional(),
     pluginApplication: z.enum(["applied", "restart-required"]).optional(),
     restartRequiredSpaceIds: z.array(spaceIdSchema).max(256).optional(),
+    modelsSync: modelSyncSummarySchema.optional(),
     steps: z
       .array(
         z
@@ -369,20 +380,6 @@ export const workbenchPlanRequestSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("runtime.remove"), version: exactVersionSchema }).strict(),
   z.object({ kind: z.literal("service.shutdown") }).strict(),
 ]);
-
-export const modelSyncSummarySchema = z.object({
-  mainProfile: spaceIdSchema,
-  routes: z.array(z.string().max(200)).max(256),
-  deepseek: z.boolean(),
-  defaultModel: z.string().max(500).optional(),
-  defaultModelSkipped: z.string().max(200).optional(),
-  credentials: z.array(z.string().max(200)).max(256),
-  skipped: z.array(z.object({
-    route: z.string().max(200),
-    reason: z.enum(["login-grant", "expression", "unsupported"]),
-  }).strict()).max(256),
-  missingCredentials: z.array(z.string().max(200)).max(256),
-}).strict();
 
 export const workbenchPlanSchema = z
   .object({

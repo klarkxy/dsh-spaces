@@ -85,9 +85,28 @@ test("the host plugin accepts the models sync plan the Supervisor previews", () 
   assert.equal(workbenchPlanSchema.safeParse(plan).success, true);
   assert.equal(workbenchPlanSchema.safeParse({ ...plan, modelsSync: { ...plan.modelsSync, secret: "credential-value" } }).success, false);
   assert.equal(workbenchPlanSchema.safeParse({ ...plan, modelsSync: { ...plan.modelsSync, skipped: [{ route: "x", reason: "unknown" }] } }).success, false);
+  const cleanup = {
+    removedRoutes: ["old"], removedCredentials: ["OLD_KEY"], removedDefaults: ["agent-default-model"],
+    retainedRoutes: [{ name: "changed", reason: "changed" }],
+    retainedCredentials: [{ name: "IN_USE", reason: "referenced" }],
+    retainedDefaults: [], unsupportedRecords: ["llm-pi-ai/record"],
+  };
+  assert.equal(workbenchPlanSchema.safeParse({ ...plan, modelsSync: { ...plan.modelsSync, cleanup } }).success, true);
+  assert.equal(workbenchPlanSchema.safeParse({ ...plan, modelsSync: { ...plan.modelsSync, cleanup: { ...cleanup, retainedRoutes: [{ name: "x", reason: "unknown" }] } } }).success, false);
+  assert.equal(workbenchPlanSchema.safeParse({ ...plan, modelsSync: { ...plan.modelsSync, cleanup: { ...cleanup, removedCredentials: [{ value: "secret" }] } } }).success, false);
   const result = {
     spaceId: "space-demo",
     steps: [{ step: "models-sync", status: "done", detail: "main: web; routes: gw; default: gw/m1; credentials: 1" }],
+    modelsSync: { ...plan.modelsSync, cleanup },
+  };
+  assert.equal(workbenchJobResultSchema.safeParse(result).success, true);
+  assert.equal(workbenchJobResultSchema.safeParse({ ...result, modelsSync: { ...result.modelsSync, secret: "credential-value" } }).success, false);
+});
+
+test("old model sync results without cleanup remain readable", () => {
+  const result = {
+    spaceId: "space-demo",
+    steps: [{ step: "models-sync", status: "done", detail: "main: web; routes: none" }],
   };
   assert.equal(workbenchJobResultSchema.safeParse(result).success, true);
   assert.equal(workbenchJobResultSchema.safeParse({ steps: [{ step: "x", status: "done", detail: "d".repeat(301) }] }).success, false);

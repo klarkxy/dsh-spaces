@@ -16,6 +16,7 @@ import type {
   WorkbenchRuntime,
   WorkbenchSpace,
   WorkbenchState,
+  ModelSyncCleanupSummary,
   WorkbenchView as WorkbenchViewInfo,
 } from "../../src/shared/workbench.ts";
 import type { WorkbenchProductRequest, WorkbenchProductResult } from "../../src/shared/workbench-product.ts";
@@ -2741,6 +2742,52 @@ test("a running model sync confirmation keeps the space running", async () => {
   const button = html.match(/<button[^>]*data-plan-id="plan-1"[^>]*>([\s\S]*?)<\/button>/)?.[0] ?? "";
   assert.ok(button.includes(t("zh", "plan.confirm.syncModels")));
   assert.equal(button.includes("停止并同步"), false);
+});
+
+test("a running model sync confirmation shows planned cleanup and keeps old summaries explicitly unknown", async () => {
+  const cleanup: ModelSyncCleanupSummary = {
+    removedRoutes: ["old"], removedCredentials: ["OLD_KEY"], removedDefaults: ["agent-default-model"],
+    retainedRoutes: [{ name: "user-route", reason: "changed" }],
+    retainedCredentials: [{ name: "IN_USE", reason: "referenced" }, { name: "LIVE_KEY", reason: "live-value-unverifiable" }],
+    retainedDefaults: [], unsupportedRecords: [],
+  };
+  const api = fakeApi({
+    preview: async (request) => planOf(request, {
+      runningSpaceIds: ["alpha"],
+      modelsSync: {
+        mainProfile: "web", routes: ["gw"], deepseek: false, defaultModel: "gw/gw-large",
+        credentials: ["GW_KEY"], skipped: [], missingCredentials: [], cleanup,
+      },
+    }),
+  });
+  const ctrl = controller(api);
+  await ctrl.poll();
+  ctrl.preview({ kind: "space.models.sync", spaceId: "alpha" });
+  await flush();
+  const html = ready(ctrl);
+  assert.ok(html.includes(t("zh", "plan.models.cleanup")));
+  assert.ok(html.includes("old"));
+  assert.ok(html.includes("OLD_KEY"));
+  assert.ok(html.includes("user-route"));
+  assert.ok(html.includes(t("zh", "plan.models.retain.changed")));
+  assert.ok(html.includes(t("zh", "plan.models.retain.referenced")));
+  assert.ok(html.includes(t("zh", "plan.models.retain.live-value-unverifiable")));
+
+  const legacyApi = fakeApi({
+    preview: async (request) => planOf(request, {
+      modelsSync: {
+        mainProfile: "web", routes: ["gw"], deepseek: false,
+        credentials: ["GW_KEY"], skipped: [], missingCredentials: [],
+      },
+    }),
+  });
+  const legacy = controller(legacyApi);
+  await legacy.poll();
+  legacy.preview({ kind: "space.models.sync", spaceId: "alpha" });
+  await flush();
+  const legacyHtml = ready(legacy);
+  assert.ok(legacyHtml.includes(t("zh", "plan.models.cleanupUnknown")));
+  assert.equal(legacyHtml.includes(t("zh", "plan.models.cleanupEmpty")), false);
 });
 
 test("model sync waits for starting and stopping spaces", async () => {

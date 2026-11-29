@@ -247,6 +247,17 @@ function PlanDialog({
             <dd>{plan.modelsSync.skipped.map((skip) => `${skip.route} (${t(locale, `plan.models.skip.${skip.reason}`)})`).join(", ") || t(locale, "plan.none")}</dd>
             <dt>{t(locale, "plan.models.missing")}</dt>
             <dd>{plan.modelsSync.missingCredentials.join(", ") || t(locale, "plan.none")}</dd>
+            <dt>{t(locale, "plan.models.cleanup")}</dt>
+            <dd data-plan-models-cleanup="true">{plan.modelsSync.cleanup ? (
+              <>
+                <div>{t(locale, "plan.models.cleanupRoutes")}: {plan.modelsSync.cleanup.removedRoutes.join(", ") || t(locale, "plan.none")}</div>
+                <div>{t(locale, "plan.models.cleanupCredentials")}: {plan.modelsSync.cleanup.removedCredentials.join(", ") || t(locale, "plan.none")}</div>
+                <div>{t(locale, "plan.models.cleanupDefaults")}: {plan.modelsSync.cleanup.removedDefaults.join(", ") || t(locale, "plan.none")}</div>
+                <div>{t(locale, "plan.models.retained")}: {[...plan.modelsSync.cleanup.retainedRoutes, ...plan.modelsSync.cleanup.retainedCredentials, ...plan.modelsSync.cleanup.retainedDefaults].map(row => `${row.name} (${t(locale, `plan.models.retain.${row.reason}`)})`).join(", ") || t(locale, "plan.none")}</div>
+                {plan.modelsSync.cleanup.unsupportedRecords.length ? <div>{t(locale, "plan.models.unsupportedRecords")}: {plan.modelsSync.cleanup.unsupportedRecords.join(", ")}</div> : null}
+                {![...plan.modelsSync.cleanup.removedRoutes, ...plan.modelsSync.cleanup.removedCredentials, ...plan.modelsSync.cleanup.removedDefaults].length ? <p>{t(locale, "plan.models.cleanupEmpty")}</p> : null}
+              </>
+            ) : t(locale, "plan.models.cleanupUnknown")}</dd>
           </dl>
         ) : null}
         {kind === "space.models.sync" && plan.runningSpaceIds.includes(request.spaceId) ? <p data-plan-models-live="true">{t(locale, "plan.models.liveBody")}</p> : null}

@@ -22,7 +22,7 @@ import { pluginAdd, pluginLinkDirectory, pluginRemove } from "./products/plugin-
 import { ProcessManager, type KillKind, type ProcessRuntime } from "./runtime/process-manager";
 import { setPackageSource } from "./runtime/toolchain";
 import { describeModelSync, prepareMainModelSync, readSpaceModelConfig, syncMainModels, type ModelSyncSummary, type PreparedMainModelSync, type ModelSyncInput } from "./llm/main-model-sync";
-import { runLiveModelSync } from "./llm/live-model-sync";
+import { previewLiveModelSync, runLiveModelSync } from "./llm/live-model-sync";
 import { ProfileRegistry } from "./profile/profile-registry";
 import type { RuntimeStore } from "./runtime/runtime-store";
 import { validateComponentPayload, type ValidatedComponentPayload } from "./payload/component-payload";
@@ -408,10 +408,15 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       startSpace: (spaceId, ctx) => this.spaceLifecycle.startSpace(spaceId, ctx),
       mainProfile: () => this.mainProfile(),
       prepareModelSync: (spaceId) => this.prepareModelSync(spaceId),
-      modelLive: (prepared, spaceId, ctx) => {
+      modelLivePreview: (prepared, spaceId) => {
         const client = this.childRemoteClient(spaceId);
         if (!client) throw new WorkbenchPublicError("workbench/unavailable", "The child settings surface is unavailable.");
-        return runLiveModelSync(client, prepared, spaceId, ctx);
+        return previewLiveModelSync(client, prepared, spaceId).then(preview => preview.summary);
+      },
+      modelLive: (prepared, spaceId, ctx, expected) => {
+        const client = this.childRemoteClient(spaceId);
+        if (!client) throw new WorkbenchPublicError("workbench/unavailable", "The child settings surface is unavailable.");
+        return runLiveModelSync(client, prepared, spaceId, ctx, expected);
       },
       pluginLive: (request, ctx) => {
         const client = this.childRemoteClient(request.spaceId);

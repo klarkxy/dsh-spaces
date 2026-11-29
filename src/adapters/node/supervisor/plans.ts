@@ -21,7 +21,13 @@ import type { SupervisorLifecycle } from "./lifecycle";
 import type { SpaceRunRegistry } from "./space-runs";
 import type { StoredPlan, WorkbenchMaintenance, WorkbenchSupervisorOptions } from "./types";
 import type { DiagnosticLogger } from "../diagnostics/rotating-log";
-import { assertModelSyncPreview, describeModelSync, type ModelSyncSummary, type PreparedMainModelSync } from "../llm/main-model-sync";
+import {
+  assertModelSyncLiveCapable,
+  assertModelSyncPreview,
+  describeModelSync,
+  type ModelSyncSummary,
+  type PreparedMainModelSync,
+} from "../llm/main-model-sync";
 
 const PLAN_TTL_MS = 5 * 60_000;
 
@@ -55,11 +61,14 @@ export interface SupervisorPlansHost {
   mainProfile: () => string;
   /** Read the main space afresh; its snapshot stays in Supervisor memory. */
   prepareModelSync: (spaceId: string) => Promise<PreparedMainModelSync>;
+  /** Read-only live settings/ledger preflight, shared by preview and execution. */
+  modelLivePreview?: (prepared: PreparedMainModelSync, spaceId: string) => Promise<ModelSyncSummary>;
   /** Write through the running child, or undefined when no live surface exists. */
   modelLive?: (
     prepared: PreparedMainModelSync,
     spaceId: string,
     ctx: WorkbenchJobContext,
+    expected: ModelSyncSummary | undefined,
   ) => Promise<WorkbenchJob["result"]>;
   /**
    * Run one `plugin.live.*` request through the child's own pluginManager
@@ -103,11 +112,17 @@ export class SupervisorPlans {
         throw new WorkbenchPublicError("workbench/conflict", `The space ${id} is ${status}; model sync accepts running, stopped, or crashed spaces. Wait for the current transition to finish and preview again.`);
       }
       // Main-space reads and their failures happen before any write.
-      modelsSync = (await this.host.prepareModelSync(id)).summary;
+      const prepared = await this.host.prepareModelSync(id);
+      modelsSync = status === "running"
+        ? await this.prepareLivePreview(prepared, id)
+        : prepared.summary;
       policyChanges = [
         `Copy the model settings of the main space (${modelsSync.mainProfile}) into ${id}: model routes, DeepSeek settings, the default model and the credentials they use.`,
-        "Routes this space added itself stay. Sign-in based routes (OAuth) are not copied.",
-        "This copies once. Later changes in the main space reach this space only when you sync again.",
+        modelsSync.cleanup?.removedRoutes.length || modelsSync.cleanup?.removedCredentials.length || modelsSync.cleanup?.removedDefaults.length
+          ? `Only unchanged items from the previous sync ledger that disappeared from the main space are removed: ${modelsSync.cleanup.removedRoutes.length} routes, ${modelsSync.cleanup.removedCredentials.length} credentials, ${modelsSync.cleanup.removedDefaults.length} defaults/DeepSeek fields.`
+          : modelsSync.cleanup ? "No ledger-proven old sync items will be removed. First syncs never delete by name." : "No prior cleanup record is available; no old items are treated as removed.",
+        "Routes and keys added or changed by this space stay. Referenced keys and settings without an official running deletion surface are retained and reported.",
+        "Sign-in based routes (OAuth) are not copied. This copies once; later main-space changes require another explicit sync.",
       ];
     }
     if (request.kind === "plugin.live.install" || request.kind === "plugin.live.update" ||
@@ -267,7 +282,6 @@ export class SupervisorPlans {
         ctx.phase("prepare");
         ctx.message("Reading the main space model settings before writing.");
         const prepared = await this.host.prepareModelSync(id);
-        assertModelSyncPreview(prepared, stored.plan.modelsSync);
         const status = this.host.statusOf(id);
         if (status !== "running" && status !== "stopped" && status !== "crashed") {
           throw new WorkbenchPublicError("workbench/conflict", `The space ${id} is ${status}; model sync was not written. Wait for the current transition to finish and preview again.`);
@@ -278,15 +292,16 @@ export class SupervisorPlans {
           if (!this.host.modelLive) throw new WorkbenchPublicError("workbench/unavailable", "The running space settings surface is unavailable; no model settings were written.");
           // The child applies volatile settings itself; its process stays running.
           this.host.diagnosticLog.info("models.live.started", "Live model sync started.", { space: id, routes: prepared.summary.routes.length, credentials: prepared.summary.credentials.length });
-          const result = await this.host.modelLive(prepared, id, ctx);
+          const result = await this.host.modelLive(prepared, id, ctx, stored.plan.modelsSync);
           this.host.diagnosticLog.info("models.live.completed", "Live model sync completed.", { space: id });
           return result;
         }
         // Stopped/crashed is the only supervisor-side file-write path.
+        assertModelSyncPreview(prepared, stored.plan.modelsSync);
         const summary = await this.host.lock.run("space.models.sync", () => prepared.apply(id));
         this.host.diagnosticLog.info("models.files.completed", "Stopped-space model files were written and verified.", { space: id });
         ctx.message(describeModelSync(summary));
-        return { spaceId: id, steps: [{ step: "models-sync", status: "done", detail: describeModelSync(summary) }] };
+        return { spaceId: id, modelsSync: summary, steps: [{ step: "models-sync", status: "done", detail: describeModelSync(summary) }] };
       }
       case "plugin.live.install":
       case "plugin.live.update":
@@ -330,6 +345,16 @@ export class SupervisorPlans {
       default:
         throw new WorkbenchPublicError("workbench/invalid-input");
     }
+  }
+
+  private async prepareLivePreview(prepared: PreparedMainModelSync, spaceId: string): Promise<ModelSyncSummary> {
+    // Known snapshot limits refuse before even a Remote read. Any required
+    // cleanup namespaces are checked by the shared read-only preview below.
+    assertModelSyncLiveCapable(prepared.snapshot);
+    if (!this.host.modelLivePreview) {
+      throw new WorkbenchPublicError("workbench/unavailable", "The running space model settings preview is unavailable; no model settings were written.");
+    }
+    return this.host.modelLivePreview(prepared, spaceId);
   }
 
   private fingerprint(request: WorkbenchPlanRequest): string {

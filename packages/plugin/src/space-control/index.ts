@@ -221,7 +221,7 @@ async function approveExecute(
   const irreversible = plan.op === "delete" ? " Deleting a space cannot be undone." : "";
   const changes = plan.changes.length ? ` Plan: ${plan.changes.join(" ")}` : "";
   const models = plan.modelsSync;
-  const modelPreview = models ? ` Model preview: default ${models.defaultModel ?? "none"}; routes ${models.routes.length} (${models.routes.join(", ") || "none"}); key names ${models.credentials.length} (${models.credentials.join(", ") || "none"}); skipped ${models.skipped.map((skip) => `${skip.route} (${skip.reason})`).join(", ") || "none"}; missing keys ${models.missingCredentials.join(", ") || "none"}.` : "";
+  const modelPreview = models ? ` Model preview: default ${models.defaultModel ?? "none"}; routes ${models.routes.length} (${models.routes.join(", ") || "none"}); key names ${models.credentials.length} (${models.credentials.join(", ") || "none"}); skipped ${models.skipped.map((skip) => `${skip.route} (${skip.reason})`).join(", ") || "none"}; missing keys ${models.missingCredentials.join(", ") || "none"}.${models.cleanup ? ` Planned ledger-proven removal: routes ${models.cleanup.removedRoutes.join(", ") || "none"}; credentials ${models.cleanup.removedCredentials.join(", ") || "none"}; defaults/DeepSeek fields ${models.cleanup.removedDefaults.join(", ") || "none"}; retained ${[...models.cleanup.retainedRoutes, ...models.cleanup.retainedCredentials, ...models.cleanup.retainedDefaults].map(row => `${row.name} (${row.reason})`).join(", ") || "none"}; unsupported provider records ${models.cleanup.unsupportedRecords.join(", ") || "none"}.` : " No prior sync cleanup record; absence does not mean cleanup already ran."}` : "";
   const reason = [
     describePlanOp(plan),
     `affecting ${affected}`,
