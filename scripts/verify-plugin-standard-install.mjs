@@ -775,14 +775,12 @@ async function managerFrameOf(page, api) {
   await workbench.locator("#dsh-wb-settings-title").waitFor({ state: "visible", timeout: 60000 });
   assert.equal(await workbench.locator(".dsh-wb-contained-tools").count(), 0, "system surface has no contained tools");
   assert.equal(await workbench.locator(".dsh-wb-rail").count(), 0, "no nested rail");
-  const view = await api("view", { spaceId: state.managerId });
-  assertV2View(view, state.managerId, state.serviceEpoch, "manager view");
+  // The Supervisor serves the workbench itself; the portal embeds it from the same origin as a system surface.
   const src = await portal.locator("iframe").getAttribute("src");
-  const epochQuery = `epoch=${encodeURIComponent(view.serviceEpoch)}`;
-  if (!src || !src.includes(epochQuery)) {
-    throw new Error(`manager-frame src missing v2 epoch query: ${redact(src || "")}`);
+  if (!src || !/^\/workbench\/[a-f0-9]{32}\?system=1$/.test(src)) {
+    throw new Error(`manager-frame src is not the same-origin system workbench: ${redact(src || "")}`);
   }
-  return { state, view, frame: workbench };
+  return { state, frame: workbench };
 }
 
 async function waitHandoff(page, webPort) {
