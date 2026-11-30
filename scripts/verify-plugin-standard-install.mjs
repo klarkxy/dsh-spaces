@@ -402,23 +402,18 @@ async function enterOrInitialize(page) {
   return kind;
 }
 
+/** The Supervisor hosts the manager workbench: one manager identity, no manager DSH profile. */
 function assertSingleManager(home, label) {
   const hubs = hubProfiles(home);
+  if (hubs.length !== 0) {
+    throw new Error(`${label}: the Supervisor-hosted manager must not create a profile, found ${JSON.stringify(hubs)}`);
+  }
   const record = managerRecord(home);
-  if (hubs.length !== 1) {
-    throw new Error(`${label}: expected one manager profile, found ${JSON.stringify(hubs)}`);
-  }
-  if (hubs[0] === WEB_PROFILE) {
-    throw new Error(`${label}: manager profile must not be ordinary web`);
-  }
   if (!record || record.broken) throw new Error(`${label}: manager.json missing or damaged`);
   if (record.profileId === WEB_PROFILE) {
     throw new Error(`${label}: manager.json bound ordinary web`);
   }
-  if (record.profileId !== hubs[0]) {
-    assert.fail(`${label}: manager.json profileId=${record.profileId} hub=${hubs[0]}`);
-  }
-  return { hubs, record };
+  return { managerId: record.profileId, createdAt: record.createdAt };
 }
 
 function loopbackOrigin(raw) {
@@ -1348,7 +1343,7 @@ async function main() {
 
     const first = assertSingleManager(home, "after initialize");
     assertWebPathsProtected(home, webBefore, "after initialize");
-    pass(`one manager ${first.hubs[0]} after initialize; ordinary web paths unchanged`);
+    pass(`one manager ${first.managerId} after initialize; ordinary web paths unchanged`);
 
     const state = await api("state");
     assertV2State(state, "after initialize");
@@ -1410,7 +1405,7 @@ async function main() {
     supervisorOrigin = await waitHandoff(page, web.port);
     await managerFrameOf(page, workbenchApi(context, supervisorOrigin));
     const second = assertSingleManager(home, "repeat initialize");
-    assert.deepEqual(second.hubs, first.hubs);
+    assert.deepEqual(second, first);
     assertWebPathsProtected(home, webBefore, "repeat enter");
     pass("repeat enter did not add a second manager");
 
@@ -1428,7 +1423,7 @@ async function main() {
     api = workbenchApi(context, supervisorOrigin);
     await managerFrameOf(page, api);
     const third = assertSingleManager(home, "after web restart");
-    assert.deepEqual(third.hubs, first.hubs);
+    assert.deepEqual(third, first);
     assertWebPathsProtected(home, webBefore, "after web restart");
     pass("close and restart ordinary web re-enters the same manager");
     assert.deepEqual(report.pageErrors, [], "Unexpected browser runtime errors");
