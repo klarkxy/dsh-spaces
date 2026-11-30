@@ -42,6 +42,7 @@ import type { RuntimeLayout } from "../../src/shared/runtime.ts";
 import type { WorkbenchPlanRequest } from "../../src/shared/workbench.ts";
 import type { ProfileStatus } from "../../src/shared/types.ts";
 import { writeTestCatalog } from "../fixtures/plugin-catalog.ts";
+import { archivePluginMutationEvidence } from "../../src/adapters/node/home/control-residue.ts";
 
 const BASE = "@deepseek-ai/dsh-base";
 const WEB = "@deepseek-ai/dsh-web-app";
@@ -787,6 +788,21 @@ test("cancel is honored before mutation and ignored after the irreversible point
   await second.execute(plan.id, jobCtx(late.signal));
   assert.equal(listProfilePlugins(home2, "space-coding").some((item) => item.name === "dsh-outline"), true);
   assert.deepEqual(state2.started, []);
+});
+
+test("plugin mutation archive directories stay unique when two failures share a millisecond", () => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-archive-collision-"));
+  temps.push(home);
+  mkdirSync(join(home, WORKBENCH_CONTROL_DIR_NAME), { recursive: true });
+  const now = () => new Date("2026-01-01T00:00:00.000Z");
+  const record = { schemaVersion: 1 as const, spaceIds: ["space-coding"], planId: "plan-same" };
+  const first = archivePluginMutationEvidence(home, record, "first", now);
+  writeFileSync(join(home, WORKBENCH_CONTROL_DIR_NAME, WORKBENCH_PLUGIN_MUTATION_FILE), "{}\n");
+  const second = archivePluginMutationEvidence(home, record, "second", now);
+  assert.notEqual(first.directory, second.directory);
+  const failures = join(home, WORKBENCH_CONTROL_DIR_NAME, "failures");
+  assert.equal(existsSync(join(failures, first.directory, WORKBENCH_PLUGIN_MUTATION_FILE)), true);
+  assert.equal(existsSync(join(failures, second.directory, WORKBENCH_PLUGIN_MUTATION_FILE)), true);
 });
 
 test("plugin mutation failure archives diagnostic files, stops the target, and does not fake a manifest rollback", async () => {

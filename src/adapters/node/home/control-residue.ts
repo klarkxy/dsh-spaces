@@ -1,4 +1,5 @@
 import { lstatSync } from "../../../shared/node/filesystem";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { HOME_CONTROL_DIR_NAME } from "./home-lease";
@@ -110,7 +111,7 @@ export function archivePluginMutationEvidence(
   atomicWrite(journalPath, `${JSON.stringify({ ...record, phase: "failed", failure }, null, 2)}\n`);
   const rawPlanId = typeof record.planId === "string" && record.planId.trim() ? record.planId.trim() : "unknown";
   const planId = rawPlanId.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 128) || "unknown";
-  const directory = `plugin-mutation-${failureTimestamp(now())}-${planId}`;
+  const directory = `plugin-mutation-${failureTimestamp(now())}-${planId}-${randomBytes(4).toString("hex")}`;
   const failuresRoot = join(controlDir, "failures");
   const destination = join(failuresRoot, directory);
   mkdirSync(failuresRoot, { recursive: true });
