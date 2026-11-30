@@ -1059,6 +1059,10 @@ test("known public workbench codes round-trip a redacted reason; unknown errors 
 
 test("client apply keeps root ownership for non-manager hosts and no-ops for a legacy manager", () => {
   assert.deepEqual(clientInject, ["slots", "connection"]);
+  const manifest = JSON.parse(readFileSync(new URL("../../packages/plugin/package.json", import.meta.url), "utf8")) as {
+    dsh?: { client?: { inject?: string[] } };
+  };
+  assert.equal(manifest.dsh?.client?.inject?.includes("@deepseek-ai/dsh-api-remotes"), false);
   const registrations: Array<{ name: string; id?: string; key?: string }> = [];
   const ctx = {
     get: () => ({ rpc: { call: async () => ({ ok: true, value: {} }) } }),

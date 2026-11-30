@@ -1540,6 +1540,7 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
     },
   };
   const disposeApply = await applyClient(ctx as never);
+  assert.equal(disposeApply, undefined);
   assert.ok(renderSlot);
   assert.deepEqual(injected, [["remote"], ["remote.workbenchGuide"]]);
 
@@ -1584,10 +1585,9 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
   assert.equal(beginCalls, 3);
   assert.ok(directoryCalls >= 3);
 
-  for (const cleanup of cleanups) cleanup();
+  for (const cleanup of cleanups) await cleanup();
   assert.equal(c4.disposedBeforeTerminal, true, "ctx.effect disposal stops the latest active controller");
   assert.equal(mounts, 1);
-  await disposeApply?.();
   assert.equal(unmounts, 1);
 });
 

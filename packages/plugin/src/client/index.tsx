@@ -69,6 +69,10 @@ export async function apply(ctx: Context): Promise<(() => Promise<void>) | void>
         await unmountRemote();
         throw error;
       }
+      remoteCtx.effect(() => async () => {
+        await mountedGuide?.dispose();
+        await unmountRemote?.();
+      });
     });
     try {
       await native;
@@ -76,11 +80,10 @@ export async function apply(ctx: Context): Promise<(() => Promise<void>) | void>
       await native.dispose();
       throw error;
     }
-    return async () => {
-      await mountedGuide?.dispose();
-      await unmountRemote?.();
+    ctx.effect(() => async () => {
       await native.dispose();
-    };
+    });
+    return;
   }
   const host = new WebHostController(guide);
   if (typeof document !== "undefined") ctx.effect(() => mountStaticClientStyle(document, "dsh-spaces", "host-shell.css", HOST_SHELL_CSS + NATIVE_HOST_CSS));
