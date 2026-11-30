@@ -1,45 +1,18 @@
-import { isNativeSpaceTarget, parseNativeSpaceHash, parseNativePortalFailureHash, portalFailureDetail,
-  parsePortalSnapshot, nativeCreateIntentHash, parseNativeCreateIntent, nativeDetailIntentHash, parseNativeDetailIntent, PORTAL_SPACE_RE,
+import { isNativeSpaceTarget, portalFailureDetail, parsePortalSnapshot, PORTAL_SPACE_RE,
   type NativeSpaceTarget, type PortalSnapshot, type PortalFailure, type PortalCreation } from "../../../../../src/shared/space-host";
 import type { ResumeSpacesMode } from "../../../../../src/shared/types";
-import type { ClientFailureReport, ClientFailureStage, DesktopSpaceAction, WorkbenchGuideApi, WorkbenchReturnTarget } from "../../types";
+import type { ClientFailureReport, ClientFailureStage, DesktopSpaceAction, WorkbenchGuideApi } from "../../types";
 import { publicGuideDetail } from "../guide-detail";
 import type { DesktopLaunchState } from "../../types";
 import { WorkbenchRemoteError } from "../workbench-remote";
 import { hostTexts } from "./host-texts";
-import { createNavDiag, parseNavDiag, type NavDiagRecord } from "../../../../../src/shared/nav-diag";
+import { hostErrorDetail } from "./host-error-detail";
+import { NativeGuestTransport, type DesktopBrowserBridge } from "./native-guest-transport";
 import { HostActivityPoller, type HostGlow } from "../host-activity";
 
 const LAUNCH_POLL_MS = 1500;
 export const NATIVE_SELECTION_DEADLINE_MS = 90_000;
 const LAUNCH_BUSY = new Set<DesktopLaunchState["phase"]>(["discovering", "preparing", "launching", "starting", "connecting"]);
-
-/**
- * The desktop (Electron) host controller.
- *
- * It owns the native guest lifetime. It never touches
- * the DOM of the guest itself: the guest is appended to the container it is
- * given, and the container is positioned by the shell. Nothing here may
- * remount, resize or re-place a native view.
- */
-
-/** The desktop browser bridge offered by the official Desktop host. */
-export interface DesktopBrowserBridge {
-  acquire(workspace: string): Promise<{ lease: string; partition: string }>;
-  release(lease: string): Promise<void>;
-}
-
-interface Guest extends HTMLElement { loadURL(url: string): Promise<void>; getURL(): string }
-
-/**
- * The desktop browser bridge of the running host, or `null` when the host
- * does not offer one.
- */
-export function desktopBrowserBridge(root: typeof globalThis = globalThis): DesktopBrowserBridge | null {
-  const carrier = (root as unknown as { dshDesktop?: { protocolVersion?: number; browser?: DesktopBrowserBridge } }).dshDesktop;
-  return root.location?.protocol === "dsh-app:" && root.location.hostname === "app" && root.parent === root.window &&
-    carrier?.protocolVersion === 1 && typeof carrier.browser?.acquire === "function" && typeof carrier.browser.release === "function" ? carrier.browser : null;
-}
 
 type NativeLaunchPhase = DesktopLaunchState["phase"];
 type NativeNavigationIntent = "settings" | "create" | "detail";
@@ -55,7 +28,14 @@ type NativeState = { phase: "loading" | NativeLaunchPhase | "ready" | "stopping"
   /** Per-space button glow for the current native host space: green while working, yellow while needing attention. */
   hostGlow: HostGlow };
 
-/** One native guest, one lifetime. It has no Node API or product script execution channel. */
+/**
+ * The desktop (Electron) host controller.
+ *
+ * It owns the native guest lifetime. It never touches
+ * the DOM of the guest itself: the guest is appended to the container it is
+ * given, and the container is positioned by the shell. Nothing here may
+ * remount, resize or re-place a native view.
+ */
 export class NativeHostController {
   private state: NativeState = { phase: "loading", inventory: null, selected: "current", pending: null, error: null, detail: null, failedAt: null, cleanupDetail: null, instanceRetained: null, portalFailure: null, guide: false, navigationIntent: null, createHandoff: false, operation: null, operationError: null, notice: null, serviceStopRequest: 0, spaceConfirmation: null, creationFailed: null, hostGlow: null };
   /** Creation job ids seen queued/running this session; failed entries need it to stay visible. */
@@ -64,7 +44,6 @@ export class NativeHostController {
   private listeners = new Set<() => void>();
   private stopped = false;
   private started = false;
-  private lifetime = new AbortController();
   private directoryController?: AbortController;
   private directoryWatchdog?: ReturnType<typeof setTimeout>;
   private firstDirectory?: Promise<void>;
@@ -85,28 +64,16 @@ export class NativeHostController {
   private launchManagerId: string | null = null;
   /** Set only for the settings selection that openCreate is performing. */
   private selectingCreate = false;
-  private guest?: Guest;
-  private lease?: string;
-  private opening?: Promise<void>;
-  private container?: HTMLElement;
-  private nativeUrl?: string;
   private readySpaces = new Map<string, number>();
   private failedSpaces = new Map<string, number>();
   private navigationGeneration?: number;
-  private channel = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+  private transport: NativeGuestTransport;
   /** Set while the next settings selection must also open the create dialog. */
   private createIntent = false;
   /** Set while the next settings selection must open one space's detail page. */
   private detailIntentSpaceId: string | null = null;
   /** Latest settings or create choice. Main, failure and stop clear it. */
   private intent: NativeNavigationIntent | null = null;
-  /** Monotonic id of the last create intent handed to the portal page. */
-  private intentSequence = 0;
-  private navTrail: NavDiagRecord[] = [];
-  /** First-navigation diagnosis. Calls must not change navigation. */
-  private navDiag = createNavDiag("controller", row => this.recordNavDiag(row));
-  private navNavigateNoted = false;
-  private navOutcomeNoted = false;
   private readonly readOnlyLaunch: boolean;
   /** Current-space sidebar button glow; absent when the host offers no `hostActivity`. */
   private activityPoller?: HostActivityPoller;
@@ -115,6 +82,14 @@ export class NativeHostController {
   private visibilityListener?: () => void;
   constructor(private guideApi: WorkbenchGuideApi, private bridge: DesktopBrowserBridge, options?: { readOnlyLaunch?: boolean }) {
     this.readOnlyLaunch = options?.readOnlyLaunch === true;
+    this.transport = new NativeGuestTransport(guideApi, bridge, {
+      selected: (requestId, target) => this.transportSelected(requestId, target),
+      rejected: (requestId, target) => this.transportRejected(requestId, target),
+      serviceStopPreview: () => this.transportServiceStopPreview(),
+      portalFailed: failure => this.transportPortalFailed(failure),
+      intentHandoffFailed: kind => this.transportIntentHandoffFailed(kind),
+      fail: (detail, stage, cause) => this.transportFail(detail, stage, cause),
+    }, () => !this.stopped && this.desiredGuest !== 0);
     const read = guideApi.hostActivity?.bind(guideApi);
     if (read) this.activityPoller = new HostActivityPoller(read, hostGlow => this.patch({ hostGlow }));
     const visibilityDocument = typeof document === "undefined" ? undefined : document;
@@ -162,7 +137,7 @@ export class NativeHostController {
       if (!result.ok || result.connected) throw Error(this.reasonText(result.reasons) ?? hostTexts().serviceStopUnconfirmed);
       this.patch({ phase: "service-stopped", inventory: null });
     } catch (error) {
-      this.patch({ phase: "failed", inventory: null, error: hostTexts().serviceStopFailed, detail: this.detailOf(error) });
+      this.patch({ phase: "failed", inventory: null, error: hostTexts().serviceStopFailed, detail: hostErrorDetail(error) });
       throw error;
     }
   };
@@ -196,7 +171,7 @@ export class NativeHostController {
         throw Error(hostTexts().surfaceReloadServiceNotReady);
       }
     } catch (error) {
-      const detail = this.detailOf(error) ?? hostTexts().surfaceReloadFailed;
+      const detail = hostErrorDetail(error) ?? hostTexts().surfaceReloadFailed;
       this.reportFailure("reload-surface", detail, new Date().toISOString(), null, error);
       throw error instanceof WorkbenchRemoteError ? new Error(detail) : error;
     }
@@ -250,16 +225,6 @@ export class NativeHostController {
     this.select("@settings");
   };
   closeCreationFailed = (): void => { this.patch({ creationFailed: null }); };
-  private detailOf(error: unknown): string | null {
-    if (error instanceof WorkbenchRemoteError && error.code === null && error.failureKind === "rpc-transport" && error.endpoint) {
-      const stateSuffix = error.connectionState
-        ? hostTexts().hostRpcConnectionSuffix.replace("{state}", error.connectionState)
-        : "";
-      return hostTexts().hostRpcFailed.replace("{endpoint}", error.endpoint).replace("{state}", stateSuffix);
-    }
-    const detail = publicGuideDetail(error instanceof Error ? error.message : String(error ?? ""));
-    return detail || null;
-  }
   private reasonText(reasons: string[] | undefined): string | null {
     return this.reasonLines(reasons);
   }
@@ -275,7 +240,7 @@ export class NativeHostController {
   async start(container: HTMLElement) {
     if (this.started) return;
     this.started = true;
-    this.container = container;
+    this.transport.attach(container);
     this.activityPoller?.start();
     const generation = ++this.launchGeneration;
     try {
@@ -295,7 +260,7 @@ export class NativeHostController {
       if (this.stopped || generation !== this.launchGeneration) return;
       await this.applyLaunch(snapshot, generation);
     } catch (error) {
-      if (!this.stopped && generation === this.launchGeneration) this.fail(this.detailOf(error), null, undefined, this.readOnlyLaunch ? "reload-surface" : "launch", error);
+      if (!this.stopped && generation === this.launchGeneration) this.fail(hostErrorDetail(error), null, undefined, this.readOnlyLaunch ? "reload-surface" : "launch", error);
     }
   }
   private resolveFirstDirectory(): void {
@@ -363,11 +328,11 @@ export class NativeHostController {
       }
       if (this.directoryController === controller && !controller.signal.aborted && !this.stopped) {
         const error = Error("The Spaces service state stream ended.");
-        this.fail(this.detailOf(error), null, undefined, "directory-stream", error);
+        this.fail(hostErrorDetail(error), null, undefined, "directory-stream", error);
       }
     } catch (error) {
       if (this.directoryController !== controller || controller.signal.aborted || this.stopped) return;
-      this.fail(this.detailOf(error), null, undefined, "directory-stream", error);
+      this.fail(hostErrorDetail(error), null, undefined, "directory-stream", error);
     }
   }
 
@@ -432,7 +397,7 @@ export class NativeHostController {
       if (this.stopped || this.launchSettled || generation !== this.launchGeneration) return;
       await this.applyLaunch(snapshot, generation);
     } catch (error) {
-      if (!this.stopped && !this.launchSettled && generation === this.launchGeneration) this.fail(this.detailOf(error), null, undefined, "launch-poll", error);
+      if (!this.stopped && !this.launchSettled && generation === this.launchGeneration) this.fail(hostErrorDetail(error), null, undefined, "launch-poll", error);
     }
   }
   private launchDiagnostics(snapshot: DesktopLaunchState): { detail: string | null; cleanupDetail: string | null; instanceRetained: boolean | null } {
@@ -526,10 +491,10 @@ export class NativeHostController {
       return;
     }
     if (this.state.phase === "ready" && this.state.selected === "@settings" && !this.state.pending &&
-        !this.state.guide && !this.state.operation && this.guest && this.nativeUrl) {
+        !this.state.guide && !this.state.operation && this.transport.ready) {
       this.clearNavigationIntent();
-        this.guest.focus();
-      this.handOverDetailIntent(spaceId);
+        this.transport.focus();
+      this.transport.handOverDetailIntent(spaceId);
       return;
     }
     this.createIntent = false;
@@ -605,7 +570,7 @@ export class NativeHostController {
             this.patch({ operation: null, spaceConfirmation: { request: { ...request, interruptAccepted: true }, activity: activity.activity } }); return;
           }
         } catch (error) {
-          if (!this.stopped) this.patch({ operation: null, operationError: this.detailOf(error) }); return;
+          if (!this.stopped) this.patch({ operation: null, operationError: hostErrorDetail(error) }); return;
         }
       }
     }
@@ -618,7 +583,7 @@ export class NativeHostController {
     this.patch({ ...(enter ? { pending: null } : {}), operation: { spaceId, action }, operationError: null });
     // This explicit open owns both operations. Preparing the authenticated
     // presentation can run alongside the child launch; it never starts a child.
-    const preparation = enter ? this.open().then(() => null, error => ({ error })) : null;
+    const preparation = enter ? this.transport.open().then(() => null, error => ({ error })) : null;
     try {
       const snapshot = parsePortalSnapshot(await this.guideApi.spaceAction(request));
       if (this.stopped) return;
@@ -631,271 +596,78 @@ export class NativeHostController {
       if (enter && intent === this.sequence) {
         const prepared = await preparation;
         if (this.stopped || intent !== this.sequence) return;
-        if (prepared) { this.fail(this.detailOf(prepared.error), null, undefined, "guest-bootstrap", prepared.error); return; }
+        if (prepared) { this.fail(hostErrorDetail(prepared.error), null, undefined, "guest-bootstrap", prepared.error); return; }
         this.navigate(spaceId);
       }
     } catch (error) {
-      if (!this.stopped) this.patch({ operation: null, operationError: this.detailOf(error) ?? hostTexts().spaceActionFailed });
+      if (!this.stopped) this.patch({ operation: null, operationError: hostErrorDetail(error) ?? hostTexts().spaceActionFailed });
     }
   };
 
-  private navNote(ev: string, extra?: object) {
-    try { this.navDiag(ev, extra); } catch { /* diagnosis never changes navigation */ }
-  }
-  private navEnd() {
-    try { this.navDiag.end(); } catch { /* diagnosis never changes navigation */ }
-  }
-  /** First selected, rejected, or portal failure closes the diagnosis. */
-  private navOutcome(ev: "ready" | "fail", endNow: boolean) {
-    if (this.navOutcomeNoted) return;
-    this.navOutcomeNoted = true;
-    this.navNote(ev);
-    if (endNow) this.navEnd();
-  }
   private navigate(target: NativeSpaceTarget) {
-    if (!this.navNavigateNoted) {
-      this.navNavigateNoted = true;
-      this.navNote("user-select", { targetKind: target === "@settings" ? "settings" : "space" });
-    }
     const requestId = ++this.sequence;
     this.desiredGuest = requestId;
     const generation = target.startsWith("@") ? undefined : this.state.inventory?.spaces.find(row => row.id === target)?.generation;
     this.navigationGeneration = generation;
-    const fragment = "#select/" + requestId + "/" + target + (generation === undefined ? "" : "/" + generation);
     this.patch({ pending: target, error: null, detail: null, guide: false });
     clearTimeout(this.selectionTimer);
     this.selectionTimer = setTimeout(() => {
       if (this.sequence === requestId) {
-        this.navNote("deadline", { stage: "selection" });
-        this.fail(this.selectionDeadlineDetail(), null, undefined, "selection-timeout");
+        this.transport.note("deadline", { stage: "selection" });
+        this.fail(this.transport.selectionDeadlineDetail(), null, undefined, "selection-timeout");
       }
     }, NATIVE_SELECTION_DEADLINE_MS);
-    let selectRejected = false;
-    void this.open().then(async () => {
-      if (this.stopped || requestId !== this.sequence) return;
-      this.navNote("select-load-start");
-      try {
-        await this.guest!.loadURL(this.nativeUrl! + fragment);
-      } catch (error) {
-        selectRejected = true;
-        throw error;
-      }
-      this.navNote("select-load-complete");
-    }).catch((error) => {
-      this.navNote("select-load-reject");
-      if (this.stopped || requestId !== this.sequence || this.state.pending !== target) return;
-      // Electron can reject the request URL after the page has already acknowledged
-      // the same-document navigation. Read that exact acknowledgement before failing.
-      try {
-        const actual = this.guest?.getURL();
-        this.observed(actual);
-        // The fragment is already committed even when Electron rejects loadURL.
-        // Keep waiting for its bounded acknowledgement; do not send it again.
-        if (!this.stopped && this.state.pending === target &&
-          actual !== this.nativeUrl + fragment) {
-          this.fail(
-            selectRejected ? hostTexts().selectionLoadMismatch : this.detailOf(error) ?? hostTexts().guestOpenFailed,
-            null,
-            undefined,
-            selectRejected ? "navigation" : "guest-bootstrap",
-            error,
-          );
-        }
-      } catch (innerError) { this.fail(this.detailOf(innerError), null, undefined, "navigation", innerError); }
+    this.transport.select({ requestId, target, generation }, {
+      current: () => !this.stopped && requestId === this.sequence,
+      awaiting: () => !this.stopped && requestId === this.sequence && this.state.pending === target,
     });
   }
-  private open(): Promise<void> {
-    if (this.opening) return this.opening;
-    this.opening = this.createGuest(); return this.opening;
-  }
-  private async createGuest() {
-    const target: WorkbenchReturnTarget = await this.guideApi.returnTarget();
-    this.navNote("return-target");
-    if (this.stopped || this.desiredGuest === 0) { this.opening = undefined; return; }
-    const origin = new URL(target.origin ?? "about:blank");
-    if (!target.available || origin.origin !== target.origin || origin.protocol !== "http:" || origin.hostname !== "127.0.0.1" ||
-      origin.username || origin.password || !/^\/bootstrap\/[A-Za-z0-9_-]{16,128}$/.test(target.path ?? "")) throw Error("return target rejected");
-    const reservation = await this.bridge.acquire("dsh-spaces:" + target.origin + ":" + this.channel);
-    this.navNote("bridge-acquired");
-    if (this.stopped || this.desiredGuest === 0) {
-      this.opening = undefined;
-      await this.bridge.release(reservation.lease).catch(() => console.error("Spaces native guest release failed."));
-      return;
-    }
-    this.lease = reservation.lease;
-    const element = document.createElement("webview") as Guest; this.guest = element;
-    this.navNote("guest-created");
-    element.className = "dsh-native-guest";
-    element.setAttribute("partition", reservation.partition);
-    element.setAttribute("name", reservation.lease);
-    element.setAttribute("src", "about:blank#" + reservation.lease);
-    element.setAttribute("aria-label", hostTexts().guestContent);
-    const ready = new Promise<void>((resolve, reject) => {
-      let settled = false;
-      let initialFinished = false;
-      const finish = (error: Error | null = null) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        this.lifetime.signal.removeEventListener("abort", aborted);
-        element.removeEventListener("did-stop-loading", onStop);
-        error ? reject(error) : resolve();
-      };
-      const aborted = () => finish(new Error("native guest load aborted"));
-      const timeout = setTimeout(() => finish(new Error(hostTexts().guestInitialLoadTimeout)), 15000);
-      this.lifetime.signal.addEventListener("abort", aborted, { once: true });
-      // dom-ready is only an observation. Electron can settle the next loadURL
-      // on this blank page's did-finish-load or did-stop-loading, so bootstrap
-      // waits until that finish has been seen and its stop has arrived.
-      element.addEventListener("dom-ready", () => { this.navNote("guest-dom-ready"); }, { once: true });
-      element.addEventListener("did-finish-load", () => { initialFinished = true; }, { once: true });
-      const onStop = () => {
-        if (settled || !initialFinished) return;
-        this.navNote("guest-load-stopped");
-        finish();
-      };
-      element.addEventListener("did-stop-loading", onStop);
-    });
-    element.addEventListener("did-fail-load", event => {
-      const failure = event as Event & { errorCode?: number; errorDescription?: string; isMainFrame?: boolean; validatedURL?: string };
-      try {
-        this.navDiag("did-fail-load", {
-          url: failure.validatedURL, isMainFrame: failure.isMainFrame, errorCode: failure.errorCode,
-          ignored: failure.isMainFrame === false || failure.errorCode === -3,
-        });
-      } catch { /* diagnosis never changes the failure decision */ }
-      if (failure.isMainFrame !== false && failure.errorCode !== -3) {
-        // The validated URL can carry credentials; only the numeric code and its description are reported.
-        const bits = [
-          typeof failure.errorCode === "number" ? String(failure.errorCode) : null,
-          typeof failure.errorDescription === "string" && failure.errorDescription ? failure.errorDescription : null,
-        ].filter((part): part is string => part !== null);
-        this.fail(hostTexts().guestLoadFailed.replace("{detail}", bits.join(" ") || "unknown"), null, undefined, "guest-load");
-      }
-    });
-    element.addEventListener("did-start-navigation", event => { this.navNote("did-start-navigation", event); });
-    element.addEventListener("did-frame-navigate", event => { this.navNote("did-frame-navigate", event); });
-    element.addEventListener("render-process-gone", event => {
-      const details = (event as Event & { details?: { reason?: unknown; exitCode?: unknown } }).details;
-      const bits = [
-        typeof details?.reason === "string" && details.reason ? details.reason : null,
-        typeof details?.exitCode === "number" ? String(details.exitCode) : null,
-      ].filter((part): part is string => part !== null);
-      this.fail(hostTexts().guestProcessGone.replace("{detail}", bits.join(", ") || "unknown"), null, undefined, "guest-crashed");
-    });
-    element.addEventListener("did-navigate-in-page", event => { this.navNote("did-navigate-in-page", event); this.observed(); });
-    this.container!.append(element); await ready;
-    if (this.stopped || this.desiredGuest === 0) {
-      element.remove(); this.guest = undefined; this.opening = undefined;
-      const lease = this.lease; this.lease = undefined;
-      if (lease) await this.bridge.release(lease).catch(() => console.error("Spaces native guest release failed."));
-      return;
-    }
-    this.nativeUrl = target.origin + "/native/" + this.channel;
-    // Exchange the single-use token directly into the native portal. Visiting
-    // the ordinary root first also mounts a manager UI that is then discarded.
-    this.navNote("bootstrap-load-start");
-    try {
-      await element.loadURL(target.origin + target.path + "?native=" + this.channel);
-    } catch (error) {
-      this.navNote("bootstrap-load-reject");
-      throw new Error(hostTexts().guestBootstrapFailed, { cause: error });
-    }
-    this.navNote("bootstrap-load-complete");
-    if (!this.stopped && element.getURL() !== this.nativeUrl) throw Error("native channel rejected");
-    element.addEventListener("did-navigate", () => { if (!this.stopped && !element.getURL().startsWith(this.nativeUrl! + "#") && element.getURL() !== this.nativeUrl) this.fail(hostTexts().guestNavigatedAway, null, undefined, "guest-navigated"); });
-  }
-  private observed(observedUrl?: string) {
-    if (this.stopped || !this.guest || !this.nativeUrl) return;
-    let url: URL;
-    try { url = new URL(observedUrl ?? this.guest.getURL()); }
-    catch { this.fail(hostTexts().invalidPortalAddress, null, undefined, "guest-navigated"); return; }
-    if (url.origin + url.pathname !== this.nativeUrl || url.search || url.username || url["password"]) { this.fail(hostTexts().invalidPortalAddress, null, undefined, "guest-navigated"); return; }
-    if (/^#service-stop-preview\/[1-9][0-9]{0,9}$/.test(url.hash)) {
-      if (this.state.phase === "ready" && this.state.selected === "@settings" && !this.state.pending && !this.state.operation)
-        this.patch({ serviceStopRequest: this.state.serviceStopRequest + 1 });
-      return;
-    }
-    if (url.hash === "#failed") { this.fail(hostTexts().portalFailureNoDetail, null, undefined, "portal"); return; }
-    if (url.hash.startsWith("#failed")) {
-      const failure = parseNativePortalFailureHash(url.hash);
-      this.fail(failure ? portalFailureDetail(failure) : hostTexts().portalFailureNoDetail, failure, undefined, "portal");
-      return;
-    }
-    // Create and detail intents are requests, never answers and never failures.
-    if (parseNativeCreateIntent(url.hash) !== null || parseNativeDetailIntent(url.hash) !== null) return;
-    const answer = parseNativeSpaceHash(url.hash);
-    if (!answer || answer.kind === "select" || answer.requestId !== this.sequence || answer.target !== this.state.pending) return;
+  private transportSelected(requestId: number, target: NativeSpaceTarget): void {
+    if (this.stopped) return;
+    if (requestId !== this.sequence || target !== this.state.pending) return;
     clearTimeout(this.selectionTimer);
-    const row = this.state.inventory?.spaces.find(space => space.id === answer.target);
-    if (answer.kind === "rejected") {
-      this.readySpaces.delete(answer.target);
-      if (row) this.failedSpaces.set(row.id, row.generation);
-      this.patch({ pending: null, guide: true, error: hostTexts().spaceViewFailed, detail: null });
-      this.navOutcome("fail", true);
-      this.reportFailure("selection-rejected", hostTexts().spaceViewFailed, new Date().toISOString());
-      return;
-    }
+    const row = this.state.inventory?.spaces.find(space => space.id === target);
     if (row?.status === "running" && row.generation === this.navigationGeneration) { this.readySpaces.set(row.id, row.generation); this.failedSpaces.delete(row.id); }
-    this.patch({ selected: answer.target, pending: null, guide: false }); this.guest.focus();
-    if (this.createIntent && answer.target === "@settings") {
+    this.patch({ selected: target, pending: null, guide: false });
+    this.transport.focus();
+    if (this.createIntent && target === "@settings") {
       this.createIntent = false;
       this.detailIntentSpaceId = null;
-      this.handOverCreateIntent();
-    } else if (this.detailIntentSpaceId && answer.target === "@settings") {
+      this.transport.handOverCreateIntent();
+    } else if (this.detailIntentSpaceId && target === "@settings") {
       const spaceId = this.detailIntentSpaceId;
       this.detailIntentSpaceId = null;
-      this.handOverDetailIntent(spaceId);
+      this.transport.handOverDetailIntent(spaceId);
     }
-    this.navOutcome("ready", true);
+    this.transport.outcome("ready", true);
   }
-  /**
-   * The manager guest lives in another origin than this shell. The portal
-   * page in between carries the closed create intent to it.
-   */
-  private handOverCreateIntent() {
-    const intent = this.nativeUrl + nativeCreateIntentHash(++this.intentSequence);
-    // Electron can reject the same-document hash load after the fragment is
-    // already committed. The committed URL decides; a rejected hash load
-    // never fails this shell.
-    void this.guest!.loadURL(intent).catch(() => {
-      try {
-        if (this.guest?.getURL() !== intent) this.patch({ guide: true, error: hostTexts().createDialogFailed, detail: null });
-      } catch { this.patch({ guide: true, error: hostTexts().createDialogFailed, detail: null }); }
-    });
+  private transportRejected(requestId: number, target: NativeSpaceTarget): void {
+    if (this.stopped) return;
+    if (requestId !== this.sequence || target !== this.state.pending) return;
+    clearTimeout(this.selectionTimer);
+    const row = this.state.inventory?.spaces.find(space => space.id === target);
+    this.readySpaces.delete(target);
+    if (row) this.failedSpaces.set(row.id, row.generation);
+    this.patch({ pending: null, guide: true, error: hostTexts().spaceViewFailed, detail: null });
+    this.transport.outcome("fail", true);
+    this.reportFailure("selection-rejected", hostTexts().spaceViewFailed, new Date().toISOString());
   }
-  private handOverDetailIntent(spaceId: string) {
-    const intent = this.nativeUrl + nativeDetailIntentHash(++this.intentSequence, spaceId);
-    void this.guest!.loadURL(intent).catch(() => {
-      try {
-        if (this.guest?.getURL() !== intent) this.patch({ guide: true, error: hostTexts().spaceSettingsFailed, detail: null });
-      } catch { this.patch({ guide: true, error: hostTexts().spaceSettingsFailed, detail: null }); }
-    });
+  private transportServiceStopPreview(): void {
+    if (this.state.phase === "ready" && this.state.selected === "@settings" && !this.state.pending && !this.state.operation)
+      this.patch({ serviceStopRequest: this.state.serviceStopRequest + 1 });
+  }
+  private transportPortalFailed(failure: PortalFailure | null): void {
+    this.fail(failure ? portalFailureDetail(failure) : hostTexts().portalFailureNoDetail, failure, undefined, "portal");
+  }
+  private transportIntentHandoffFailed(kind: "create" | "detail"): void {
+    this.patch({ guide: true, error: kind === "create" ? hostTexts().createDialogFailed : hostTexts().spaceSettingsFailed, detail: null });
+  }
+  private transportFail(detail: string | null, stage: ClientFailureStage, cause?: unknown): void {
+    this.fail(detail, null, undefined, stage, cause);
   }
   private clearNavigationIntent() {
     this.intent = null; this.createIntent = false; this.detailIntentSpaceId = null;
     if (this.state.navigationIntent || this.state.createHandoff) this.patch({ navigationIntent: null, createHandoff: false });
-  }
-  private selectionDeadlineDetail(): string {
-    const ignoredEvents = new Set([
-      "did-start-navigation",
-      "did-frame-navigate",
-      "did-navigate-in-page",
-      "deadline",
-      "fail",
-      "terminal",
-      "destroyed",
-    ]);
-    const tail = this.navTrail.filter(row => !ignoredEvents.has(row.ev)).slice(-5);
-    if (tail.length === 0) return hostTexts().selectionDeadline;
-    const stages = tail.map(row => `${row.src}:${row.ev}${row.stage ? `(${row.stage})` : ""}`).join(" -> ");
-    return hostTexts().selectionDeadline + hostTexts().selectionStageSuffix.replace("{stages}", stages);
-  }
-  private recordNavDiag(row: NavDiagRecord) {
-    const clean = parseNavDiag(JSON.stringify(row));
-    if (!clean) return;
-    if (this.navTrail.length >= 64) this.navTrail.shift();
-    this.navTrail.push(clean);
   }
   private reportFailure(
     stage: ClientFailureStage,
@@ -908,7 +680,7 @@ export class NativeHostController {
     const boundedDetail = detail ? publicGuideDetail(detail).slice(0, 500) || null : null;
     const report: ClientFailureReport = {
       surface: "desktop-native",
-      channel: this.channel,
+      channel: this.transport.channel,
       stage,
       detail: boundedDetail,
       failedAt,
@@ -917,7 +689,7 @@ export class NativeHostController {
         state: this.visibilityDocument?.visibilityState === "hidden" ? "hidden" : "visible",
         changedAt: this.visibilityChangedAt,
       },
-      ...(this.navTrail.length > 0 ? { navTrail: [...this.navTrail] } : {}),
+      ...(this.transport.trail.length > 0 ? { navTrail: this.transport.trail } : {}),
       ...(cause instanceof WorkbenchRemoteError ? {
         ...(cause.endpoint ? { rpcEndpoint: cause.endpoint } : {}),
         rpcFailureKind: cause.failureKind,
@@ -934,7 +706,7 @@ export class NativeHostController {
     cause?: unknown,
   ) {
     if (this.stopped) return;
-    this.navOutcome("fail", false);
+    this.transport.outcome("fail", false);
     // Background discovery must not cover the main application. Keep the
     // failure terminal and inspectable; show it immediately only when the user
     // is already using or opening a Spaces surface.
@@ -951,7 +723,7 @@ export class NativeHostController {
   }
   stop = () => {
     if (this.stopped) return;
-    this.stopped = true; this.lifetime.abort(); this.launchGeneration++; this.launchSettled = true; this.desiredGuest = 0;
+    this.stopped = true; this.launchGeneration++; this.launchSettled = true; this.desiredGuest = 0;
     this.activityPoller?.stop();
     if (this.visibilityDocument && this.visibilityListener && typeof this.visibilityDocument.removeEventListener === "function") {
       this.visibilityDocument.removeEventListener("visibilitychange", this.visibilityListener);
@@ -959,10 +731,6 @@ export class NativeHostController {
     this.visibilityDocument = undefined; this.visibilityListener = undefined; this.visibilityChangedAt = null;
     this.sequence++; this.rejectFirstDirectory(new Error("Directory observation stopped.")); this.abortDirectoryStream(); clearTimeout(this.launchTimer); clearTimeout(this.selectionTimer);
     clearTimeout(this.noticeTimer);
-    this.guest?.remove(); this.guest = undefined;
-    const lease = this.lease; this.lease = undefined;
-    if (lease) void this.bridge.release(lease).catch(() => console.error("Spaces native guest release failed."));
-    this.navNote("destroyed");
-    this.navEnd();
+    this.transport.dispose();
   };
 }

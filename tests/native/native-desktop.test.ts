@@ -12,12 +12,19 @@ import { parseNativeSpaceHash, nativePortalFailureHash, parseNativePortalFailure
 import { renderPortalPage } from "../../src/adapters/node/server/workbench-portal.ts";
 import { bindDshCli, invocationProfile } from "../../src/adapters/node/products/spaces-service.ts";
 import { NATIVE_SELECTION_DEADLINE_MS, NativeHostController } from "../../packages/plugin/src/client/ui/native-controller.ts";
+import { NativeGuestTransport } from "../../packages/plugin/src/client/ui/native-guest-transport.ts";
 import { apply as applyClient } from "../../packages/plugin/src/client/index.tsx";
 import { WorkbenchRemoteError } from "../../packages/plugin/src/client/workbench-remote.ts";
 import { hostTexts } from "../../packages/plugin/src/client/ui/host-texts.ts";
 import type { ClientFailureReport, DesktopLaunchState } from "../../packages/plugin/src/types.ts";
 import { parseNavDiag, type NavDiagRecord } from "../../src/shared/nav-diag.ts";
 import { controlledPresentationStream, presentationStreamFromRead } from "../helpers/presentation-stream.ts";
+
+function guestTransport(controller: NativeHostController) {
+  return (controller as unknown as { transport: object }).transport as unknown as {
+    opening?: Promise<void>; nativeUrl?: string; guest?: unknown; lease?: string; channel: string; observe(url?: string): void;
+  };
+}
 
 /** Ready host record for one fixture. Epoch and manager come from that fixture, not a hidden fallback. */
 function readyLaunchRecord(serviceEpoch: string, managerId: string | null): DesktopLaunchState {
@@ -228,7 +235,7 @@ test("superseded native navigation rejection does not close the latest selection
     presentationSnapshot: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [{ id: "alpha", displayName: "Alpha", status: "running", generation: 1 }] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: "http://127.0.0.1:3333/native/" + "a".repeat(32),
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: "http://127.0.0.1:3333/native/" + "a".repeat(32),
     guest: { loadURL: () => ++calls === 1 ? new Promise<void>((_resolve, reject) => { rejectFirst = reject; }) : Promise.resolve(), remove() {} } });
   // The dashboard target is gone: it is not a native space target any more, so the rail cannot select it.
   controller.select("@dashboard"); await tick();
@@ -248,7 +255,7 @@ test("current native navigation failure terminates its connection", async () => 
     presentationSnapshot: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: "http://127.0.0.1:3333/native/" + "a".repeat(32),
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: "http://127.0.0.1:3333/native/" + "a".repeat(32),
     guest: { loadURL: async () => { throw Error("navigation failed"); }, remove() {} } });
   controller.select("@settings"); await tick();
   assert.equal(controller.getSnapshot().phase, "failed");
@@ -272,7 +279,7 @@ test("Desktop clicking a stopped child starts once, ignores stale status and res
   } as import("../../packages/plugin/src/types.ts").WorkbenchGuideApi, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   t.after(() => controller.stop());
   await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: url,
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: url,
     guest: { loadURL: async (value: string) => { loaded.push(value); }, focus() {}, remove() {} } });
   controller.select("coding"); controller.select("coding");
   assert.equal(requests, 1); assert.equal(controller.getSnapshot().operation?.spaceId, "coding");
@@ -299,7 +306,7 @@ test("running Desktop selections skip lifecycle reads and carry the observed gen
     spaceAction: async () => { actions++; throw Error("must not run lifecycle action"); },
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   t.after(() => controller.stop()); await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: "http://127.0.0.1:3333/native/" + "a".repeat(32),
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: "http://127.0.0.1:3333/native/" + "a".repeat(32),
     guest: { loadURL: async (url: string) => { loaded.push(url); }, focus() {}, remove() {} } });
   controller.select("coding"); await tick();
   controller.select("other"); await tick();
@@ -347,7 +354,7 @@ test("Electron loadURL rejection after exact page acknowledgement remains succes
     presentationSnapshot: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: url,
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: url,
     guest: { loadURL: async () => { throw Error("ERR_FAILED (-2)"); }, getURL: () => url + "#selected/1/@settings", focus() {}, remove() {} } });
   controller.select("@settings"); await tick();
   assert.equal(controller.getSnapshot().phase, "ready");
@@ -365,13 +372,13 @@ test("committed native request still awaits its acknowledgement when Electron re
     presentationSnapshot: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: url,
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: url,
     guest: { loadURL: async () => { throw Error("ERR_FAILED (-2)"); }, getURL: () => actual, focus() {}, remove() {} } });
   controller.select("@settings"); await tick();
   assert.equal(controller.getSnapshot().phase, "ready");
   assert.equal(controller.getSnapshot().pending, "@settings");
   actual = url + "#selected/1/@settings";
-  (controller as unknown as { observed(): void }).observed();
+  guestTransport(controller).observe();
   assert.equal(controller.getSnapshot().selected, "@settings");
   assert.equal(controller.getSnapshot().pending, null);
   controller.stop();
@@ -387,13 +394,13 @@ test("the desktop rail opens the settings page and hands over a create intent fo
     presentationSnapshot: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: url,
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: url,
     guest: { loadURL: async (value: string) => { loaded.push(value); actual = value; }, getURL: () => actual, focus() {}, remove() {} } });
   // A plain settings selection carries no create intent.
   controller.select("@settings"); await tick();
   assert.deepEqual(loaded, [url + "#select/1/@settings"]);
   actual = url + "#selected/1/@settings";
-  (controller as unknown as { observed(): void }).observed();
+  guestTransport(controller).observe();
   assert.deepEqual(loaded, [url + "#select/1/@settings"], "the plain selection does not write an intent");
   // The create button opens the settings page of the guest and then asks it
   // for the create dialog.
@@ -401,7 +408,7 @@ test("the desktop rail opens the settings page and hands over a create intent fo
   assert.equal(controller.getSnapshot().pending, "@settings", "the create opens the settings page of the guest");
   assert.deepEqual(loaded, [url + "#select/1/@settings", url + "#select/2/@settings"]);
   actual = url + "#selected/2/@settings";
-  (controller as unknown as { observed(): void }).observed();
+  guestTransport(controller).observe();
   assert.equal(controller.getSnapshot().selected, "@settings");
   assert.deepEqual(loaded, [url + "#select/1/@settings", url + "#select/2/@settings", url + "#intent/create/1"]);
   assert.equal(parseNativeCreateIntent(loaded[2]!.slice(url.length)), 1, "the shell writes the fragment the portal parses");
@@ -566,12 +573,12 @@ async function nativeFailureFixture() {
   await controller.start({} as HTMLElement);
   const nativeUrl = "http://127.0.0.1:3333/native/" + "a".repeat(32);
   let actual = nativeUrl;
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl, lease: "synthetic-native-lease",
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl, lease: "synthetic-native-lease",
     guest: { loadURL: async (url: string) => { calls.push("loadURL"); actual = url; },
       getURL: () => actual, remove: () => calls.push("remove"), focus() {} } });
   return { controller, calls, nativeUrl, observe: (url: string) => {
     actual = url;
-    (controller as unknown as { observed(): void }).observed();
+    guestTransport(controller).observe();
   } };
 }
 
@@ -703,7 +710,7 @@ test("native first open prepares the portal alongside launch and only shows gree
 const navToken = "b".repeat(32);
 function captureNavLines(throwAfterRecord = false) {
   const lines: string[] = [];
-  const prototype = NativeHostController.prototype as unknown as { recordNavDiag(row: NavDiagRecord): void };
+  const prototype = NativeGuestTransport.prototype as unknown as { recordNavDiag(row: NavDiagRecord): void };
   const prior = prototype.recordNavDiag;
   prototype.recordNavDiag = function(row: NavDiagRecord) {
     lines.push(JSON.stringify(row));
@@ -1112,7 +1119,7 @@ test("the desktop rail space menu opens settings and hands over a detail intent 
     presentationSnapshot: async () => ({ serviceEpoch: epoch, managerId: "hub", spaces: [{ id: "alpha", displayName: "Alpha", status: "running", generation: 1 }] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await hostCtrl.start({} as HTMLElement);
-  Object.assign(hostCtrl, {
+  Object.assign(guestTransport(hostCtrl), {
     opening: Promise.resolve(),
     nativeUrl: url,
     guest: { loadURL: async (value: string) => { loaded.push(value); actual = value; }, getURL: () => actual, focus() {}, remove() {} },
@@ -1122,7 +1129,7 @@ test("the desktop rail space menu opens settings and hands over a detail intent 
   assert.equal(hostCtrl.getSnapshot().pending, "@settings");
   assert.deepEqual(loaded, [url + "#select/1/@settings"]);
   actual = url + "#selected/1/@settings";
-  (hostCtrl as unknown as { observed(): void }).observed();
+  guestTransport(hostCtrl).observe();
   assert.deepEqual(loaded, [url + "#select/1/@settings", url + "#intent/detail/1/alpha"]);
   assert.equal(hostCtrl.getSnapshot().selected, "@settings");
   hostCtrl.openSpaceSettings("alpha");
@@ -1346,7 +1353,7 @@ test("NativeHostController reports RPC context, channel, and a controller-only n
   assert.ok(trail.some(row => row.src === "controller" && row.ev === "user-select"));
   assert.ok(trail.every(row => row.src === "controller"));
   assert.match(portalReports[0]!.channel ?? "", /^[a-f0-9]{32}$/);
-  assert.equal(portalReports[0]!.channel, (portalController as unknown as { channel: string }).channel);
+  assert.equal(portalReports[0]!.channel, guestTransport(portalController).channel);
 });
 
 test("NativeHostController disposedBeforeTerminal distinguishes live remount from terminal failure or stop", async t => {
