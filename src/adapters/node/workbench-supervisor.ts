@@ -1324,6 +1324,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         deleteCleanStopSpaces(this.controlDir);
       } catch (error) {
         this.cleanStopResumeRecord = null;
+        ledger = null;
         const raw = error instanceof Error ? error.message : String(error);
         errors.push(redactPublicReason(sanitizeLogText(raw), 240) || "The clean-stop ledger could not be deleted.");
         this.diagnosticLog.error("auto-resume.ledger-delete-failed", "The clean-stop ledger could not be deleted; it was not used for automatic resume.", error);

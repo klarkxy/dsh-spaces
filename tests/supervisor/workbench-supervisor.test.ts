@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -2908,6 +2909,34 @@ test("CLI parses, serializes and validates --resume-mode", () => {
   assert.equal(parsed.resumeMode, "policy-only");
   assert.deepEqual(supervisorCliArgs(parsed).slice(-2), ["--resume-mode", "policy-only"]);
   assert.throws(() => parseSupervisorArgs(["--home", home, "--bin", bin, "--resume-mode", "sometimes"]), /Resume mode/);
+});
+
+test("a failed clean-stop ledger delete does not inject those space ids into the untried set", () => {
+  const home = tempHome();
+  const controlDir = join(home, ".dsh-spaces-control");
+  mkdirSync(controlDir, { recursive: true });
+  seedCleanStopLedger(home, ["space-old"]);
+  chmodSync(controlDir, 0o555);
+  const untried = new Set<string>(["stale"]);
+  const fake = {
+    controlDir,
+    home,
+    options: { resumeMode: "running-and-policy" as const },
+    resumeMode: undefined as string | undefined,
+    cleanStopResumeRecord: { runningSpaceIds: ["space-old"] } as { runningSpaceIds: string[] } | null,
+    cleanStopUntriedSpaceIds: untried,
+    autoResumeProjection: undefined as { error?: string } | undefined,
+    diagnosticLog: { error: () => undefined },
+  };
+  try {
+    (WorkbenchSupervisorRuntime.prototype as unknown as { prepareCleanStopResume: () => void }).prepareCleanStopResume.call(fake);
+    assert.equal(fake.cleanStopResumeRecord, null);
+    assert.deepEqual([...untried], []);
+    assert.equal(existsSync(join(controlDir, CLEAN_STOP_SPACES_FILE)), true);
+    assert.equal(typeof fake.autoResumeProjection?.error, "string");
+  } finally {
+    chmodSync(controlDir, 0o755);
+  }
 });
 
 test("clean-stop capture preserves ledger spaces whose one-shot resume never started", () => {
