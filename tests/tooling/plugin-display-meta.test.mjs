@@ -38,7 +38,7 @@ test('committed locale files match the shared meta catalog output', () => {
   const documents = pluginLocaleDocuments();
   for (const language of ['en', 'zh']) {
     const file = join(root, 'packages/plugin', 'locale', `${language}.json`);
-    assert.equal(readFileSync(file, 'utf8'), renderPluginLocale(documents[language]), `${language}.json is stale; run pnpm run i18n:locale`);
+    assert.equal(readFileSync(file, 'utf8').replace(/\r\n/g, '\n'), renderPluginLocale(documents[language]), `${language}.json is stale; run pnpm run i18n:locale`);
   }
 });
 

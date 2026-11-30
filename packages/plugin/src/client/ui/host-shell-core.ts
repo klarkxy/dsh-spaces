@@ -138,7 +138,7 @@ export class HostShellCore {
       get phase() { return host.state.phase; },
       get inventory() { return host.state.inventory; },
       get hidden() { return host.visibilityDocument?.visibilityState === "hidden"; },
-      setPhase: phase => host.patch({ phase, ...(phase === "initialize" || phase === "start" ? { guide: true } : {}) }),
+      setPhase: phase => host.patch({ phase }),
       directory: snapshot => host.patch({ phase: "ready", inventory: snapshot }),
       ready: () => { if (!host.stopped && host.state.phase === "ready") host.consumeIntent(); },
       serviceStopped: diagnostics => host.finishStopped(diagnostics),

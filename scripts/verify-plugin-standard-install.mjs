@@ -772,7 +772,8 @@ async function managerFrameOf(page, api) {
   const portal = page.frameLocator(MANAGER_FRAME);
   const workbench = portal.frameLocator("iframe");
   await workbench.locator(WORKBENCH_ROOT).waitFor({ state: "visible", timeout: 60000 });
-  await workbench.locator(".dsh-wb-contained-tools").waitFor({ state: "visible", timeout: 60000 });
+  await workbench.locator("#dsh-wb-settings-title").waitFor({ state: "visible", timeout: 60000 });
+  assert.equal(await workbench.locator(".dsh-wb-contained-tools").count(), 0, "system surface has no contained tools");
   assert.equal(await workbench.locator(".dsh-wb-rail").count(), 0, "no nested rail");
   const view = await api("view", { spaceId: state.managerId });
   assertV2View(view, state.managerId, state.serviceEpoch, "manager view");
@@ -799,10 +800,10 @@ async function waitHandoff(page, webPort) {
     assert.equal(Number(current.port), webPort, "Spaces must not navigate away from the installed host");
     const frame = page.locator(MANAGER_FRAME);
     // Native bundle reload can leave the original application selected after init.
-    // Exercise its normal Home navigation once; a failed lifetime above is terminal.
+    // Exercise its normal settings navigation once; a failed lifetime above is terminal.
     if (phase === "ready" && !requestedHome && !(await frame.isVisible())) {
       requestedHome = true;
-      await page.locator("[data-spaces-host-dock]").getByRole("button", { name: /^(Spaces Home|Spaces 首页)$/ }).click();
+      await page.locator("[data-spaces-host-dock]").getByRole("button", { name: /^(Settings|设置)$/ }).click();
     }
     if (!(await frame.count()) || !(await frame.isVisible())) return false;
     const src = await frame.getAttribute("src");
@@ -1368,8 +1369,8 @@ async function main() {
     await assertProductionIsolation(nodeExe, bin, home, tooling);
     pass("registered space-coding, production isolation accepted, view-bridge only");
     const managerView = await managerFrameOf(page, api);
-    const codingButton = page.getByRole("button", { name: SPACE_LABEL, exact: true });
-    await until(() => codingButton.getAttribute("data-space-status").then(status => status === "running"), "running space in host inventory", 15000);
+    const codingButton = page.locator(`[data-spaces-host-dock] button[data-space-id="${SPACE_ID}"]`);
+    await until(() => codingButton.getAttribute("data-space-status").then(status => status === "running" || status === "unopened"), "running space in host inventory", 15000);
     await codingButton.click();
     const live = await api("state");
     assertV2State(live, "registered space view");

@@ -366,6 +366,11 @@ test("DOM: initialize action creates the Web portal inside the shared shell", { 
   const page = await browser.newPage({ locale: "en-US" });
   await page.goto(parentOrigin);
   assert.equal(calls.filter(name => name === "guide:portal").length, 0);
+  await page.getByRole("button", { name: "Settings", exact: true }).waitFor();
+  // A host without a manager keeps showing its own application until the user opens Spaces.
+  assert.equal(await page.getByRole("button", { name: "Initialize Spaces", exact: true }).count(), 0);
+  assert.equal(await page.locator("#native").isVisible(), true);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Initialize Spaces", exact: true }).click();
   await page.waitForFunction(() => (window as any).__portableController.getSnapshot().selected === "@settings");
   assert.equal(await page.locator(".dsh-native-container iframe[data-spaces-host-surface]").count(), 1);
