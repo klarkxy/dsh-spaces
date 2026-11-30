@@ -46,6 +46,7 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 
 ### Fixed
 
+- Reloading Desktop with a collapsed Windows spaces rail now keeps the rail hidden on first paint from `localStorage["dsh-spaces.native.rail"]`.
 - Main-space model sync now applies the same running-target capability bound at preview and execution: provider credential records and plans over 64 report steps are refused before a plan or any write. Creation-time sync keeps using the stopped-file path.
 - Repeated model sync uses a strict, atomically written per-space provenance ledger at `hub/<spaceId>/model-sync-provenance.json` to remove only old synchronized routes, default/DeepSeek fields and unreferenced credentials whose current state still matches. First sync never deletes by name; user-changed or still-referenced settings are retained. The ledger contains names and per-entry random-salt comparison hashes for every item, never plain digests of configuration, secret values, or raw config. Running targets retain old refs when Remote cannot prove the old value unchanged, and report provider records as unsupported instead of claiming deletion.
 - Model sync plans, control approvals, final job results and the Workbench confirmation now show planned removals, retained items and their reasons. The optional `cleanup` summary remains backward-compatible with old fixtures and jobs; absence never means cleanup already happened.

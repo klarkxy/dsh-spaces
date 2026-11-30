@@ -9,7 +9,7 @@ import { hostTexts } from "./host-texts";
 import { nativeStartupLabel } from "./native-labels";
 import { NativeDialog } from "./native-dialog";
 import { CreationFailureDialog } from "./creation-rail";
-import { SpacesRail } from "./spaces-rail";
+import { SpacesRail, nativeRailCollapsedFromStorage, persistNativeRailCollapsed } from "./spaces-rail";
 
 /** Shared host shell surface: rail, portal container, guide, confirmations and notices. */
 export function HostShellView({ controller, mainLabel, mainTitle, mainGlyph, guideActions, dialogs }: {
@@ -23,7 +23,9 @@ export function HostShellView({ controller, mainLabel, mainTitle, mainGlyph, gui
   const ui = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const texts = hostTexts();
   const anchor = useRef<HTMLDivElement>(null), container = useRef<HTMLDivElement>(null), layout = useRef<ReturnType<typeof attachHostLayout> | null>(null);
-  const [railCollapsed, setRailCollapsed] = useState(false);
+  // CSS hide and caption offset live on this dock attribute, so first paint must match storage.
+  const [railCollapsed, setRailCollapsed] = useState(() => nativeRailCollapsedFromStorage());
+  useEffect(() => { persistNativeRailCollapsed(railCollapsed); }, [railCollapsed]);
   useEffect(() => {
     try { layout.current = attachHostLayout(anchor.current!); }
     catch { controller.stop(); return; }
@@ -33,7 +35,7 @@ export function HostShellView({ controller, mainLabel, mainTitle, mainGlyph, gui
   const guideVisible = ui.guide;
   useEffect(() => { layout.current?.cover(ui.selected !== "current" || guideVisible); }, [ui.selected, guideVisible]);
   return <div ref={anchor} className="dsh-host-dock dsh-ui" data-spaces-native="true" data-spaces-host-dock="true" data-spaces-host-phase={ui.phase} data-rail-collapsed={railCollapsed || undefined}>
-    <SpacesRail controller={controller} mainLabel={mainLabel} mainTitle={mainTitle} mainGlyph={mainGlyph} onCollapsedChange={setRailCollapsed} />
+    <SpacesRail controller={controller} mainLabel={mainLabel} mainTitle={mainTitle} mainGlyph={mainGlyph} collapsed={railCollapsed} onCollapsedChange={setRailCollapsed} />
     {ui.operationError && <div className="dsh-native-operation-error" role="alert">{ui.operationError}
       <button type="button" aria-label={texts.dismissOperationError} onClick={controller.dismissOperationError}>×</button></div>}
     <div ref={container} className="dsh-host-surface dsh-native-container" hidden={ui.selected === "current" || guideVisible} />

@@ -1058,6 +1058,44 @@ test("native rail shows active creations and keeps seen failed ones until dismis
   controller.stop();
 });
 
+test("the native dock restores a collapsed spaces rail on first paint from storage", async () => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const map = new Map<string, string>([["dsh-spaces.native.rail", "collapsed"]]);
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => { map.set(key, value); },
+    },
+  });
+  try {
+    const React = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { NativeHostShell } = await import("../../packages/plugin/src/client/ui/native-shell.tsx");
+    const { nativeRailCollapsedFromStorage } = await import("../../packages/plugin/src/client/ui/spaces-rail.tsx");
+    assert.equal(nativeRailCollapsedFromStorage(), true);
+    const controller = nativeController({} as never, {} as never);
+    Object.assign(controller, { state: { phase: "ready", selected: "current", pending: null, error: null, guide: false,
+      navigationIntent: null, createHandoff: false, operation: null, operationError: null, notice: null,
+      serviceStopRequest: 0, spaceConfirmation: null, creationFailed: null, detail: null, failedAt: null, cleanupDetail: null,
+      instanceRetained: null, portalFailure: null, hostGlow: null,
+      inventory: { serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [] } } });
+    const collapsed = renderToStaticMarkup(React.createElement(NativeHostShell, { controller }));
+    assert.match(collapsed, /data-rail-collapsed="true"/);
+    assert.match(collapsed, /aria-expanded="false"/);
+    assert.match(collapsed, /展开空间栏|Show spaces bar/);
+    map.clear();
+    assert.equal(nativeRailCollapsedFromStorage(), false);
+    const expanded = renderToStaticMarkup(React.createElement(NativeHostShell, { controller }));
+    assert.doesNotMatch(expanded, /data-rail-collapsed/);
+    assert.match(expanded, /aria-expanded="true"/);
+    assert.match(expanded, /收起空间栏|Hide spaces bar/);
+  } finally {
+    if (prior) Object.defineProperty(globalThis, "localStorage", prior);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
+
 test("the native rail shows per-space working green and attention yellow glow without full-screen glow or replacing status dots", async () => {
   const React = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");

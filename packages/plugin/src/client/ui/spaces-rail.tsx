@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
+import React, { useCallback, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
 import { SpaceGlyph } from "../../workbench/space-glyph";
 import { defaultStorage } from "../../workbench/persistence";
 import { composeSpaceGlow } from "../../../../../src/shared/space-attention";
@@ -11,33 +11,38 @@ import { MAIN_HOST_IDS, type HostShellCore } from "./host-shell-core";
 
 /** Shared layout id of the host selection pill. */
 export const SPACES_RAIL_LAYOUT_ID = "dsh-native-rail-pill";
-const RAIL_STORAGE_KEY = "dsh-spaces.native.rail";
+/** Windows caption rail collapse; the dock attribute must match this on first paint. */
+export const NATIVE_RAIL_STORAGE_KEY = "dsh-spaces.native.rail";
+
+export function nativeRailCollapsedFromStorage(storage = defaultStorage()): boolean {
+  return storage.getItem(NATIVE_RAIL_STORAGE_KEY) === "collapsed";
+}
+
+export function persistNativeRailCollapsed(collapsed: boolean, storage = defaultStorage()): void {
+  storage.setItem(NATIVE_RAIL_STORAGE_KEY, collapsed ? "collapsed" : "expanded");
+}
 
 /** The shared main-host rail: pinned host entry, spaces, creation entries, new-space and settings. */
-export function SpacesRail({ controller, mainLabel, mainTitle, mainGlyph, onCollapsedChange }: {
+export function SpacesRail({ controller, mainLabel, mainTitle, mainGlyph, collapsed, onCollapsedChange }: {
   controller: HostShellCore;
   mainLabel: string;
   mainTitle: string;
   mainGlyph: ReactNode;
-  onCollapsedChange?: (collapsed: boolean) => void;
+  collapsed: boolean;
+  onCollapsedChange: (collapsed: boolean) => void;
 }): ReactElement {
   const ui = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const texts = hostTexts();
   const [menu, setMenu] = useState<{ spaceId: string; x: number; y: number } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const menuSpace = ui.inventory?.spaces.find(space => space.id === menu?.spaceId);
-  const [railCollapsed, setRailCollapsed] = useState(() => defaultStorage().getItem(RAIL_STORAGE_KEY) === "collapsed");
-  useEffect(() => {
-    defaultStorage().setItem(RAIL_STORAGE_KEY, railCollapsed ? "collapsed" : "expanded");
-    onCollapsedChange?.(railCollapsed);
-  }, [railCollapsed, onCollapsedChange]);
-  const railToggleLabel = railCollapsed ? texts.railExpand : texts.railCollapse;
+  const railToggleLabel = collapsed ? texts.railExpand : texts.railCollapse;
   const railLocked = ui.phase === "stopping" || !!ui.operation;
   const startupLabel = nativeStartupLabel(ui.phase, texts);
   const creations = controller.visibleCreations();
   const creatingIds = new Set(creations.map(creation => creation.spaceId));
   return <>
-    <button type="button" className="dsh-native-rail-toggle" aria-label={railToggleLabel} title={railToggleLabel} aria-expanded={!railCollapsed} onClick={() => setRailCollapsed(current => !current)}>
+    <button type="button" className="dsh-native-rail-toggle" aria-label={railToggleLabel} title={railToggleLabel} aria-expanded={!collapsed} onClick={() => onCollapsedChange(!collapsed)}>
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
         <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
         <path d="M6 2.5v11" />
