@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import {
-  chmodSync,
+import fs, {
   cpSync,
   existsSync,
   mkdirSync,
@@ -14,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { Script } from "node:vm";
 import { basename, dirname, join } from "node:path";
@@ -2916,7 +2915,14 @@ test("a failed clean-stop ledger delete does not inject those space ids into the
   const controlDir = join(home, ".dsh-spaces-control");
   mkdirSync(controlDir, { recursive: true });
   seedCleanStopLedger(home, ["space-old"]);
-  chmodSync(controlDir, 0o555);
+  const ledgerPath = join(controlDir, CLEAN_STOP_SPACES_FILE);
+  const failure = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+  const originalUnlink = fs.unlinkSync;
+  fs.unlinkSync = ((path: fs.PathLike) => {
+    if (String(path) === ledgerPath) throw failure;
+    return originalUnlink(path);
+  }) as typeof fs.unlinkSync;
+  syncBuiltinESMExports();
   const untried = new Set<string>(["stale"]);
   const fake = {
     controlDir,
@@ -2931,11 +2937,13 @@ test("a failed clean-stop ledger delete does not inject those space ids into the
   try {
     (WorkbenchSupervisorRuntime.prototype as unknown as { prepareCleanStopResume: () => void }).prepareCleanStopResume.call(fake);
     assert.equal(fake.cleanStopResumeRecord, null);
+    assert.equal(untried.has("space-old"), false);
     assert.deepEqual([...untried], []);
-    assert.equal(existsSync(join(controlDir, CLEAN_STOP_SPACES_FILE)), true);
+    assert.equal(existsSync(ledgerPath), true);
     assert.equal(typeof fake.autoResumeProjection?.error, "string");
   } finally {
-    chmodSync(controlDir, 0o755);
+    fs.unlinkSync = originalUnlink;
+    syncBuiltinESMExports();
   }
 });
 
