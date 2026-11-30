@@ -33,7 +33,7 @@ export const SPACES_PANEL_ID = "dsh-spaces";
 /** English fallback; live sidebar text comes from the label thunk. */
 export const SPACES_PANEL_LABEL = "Workbench";
 
-export const inject = ["slots", "connection", "remote"];
+export const inject = ["slots", "connection"];
 
 /**
  * The actual manager owns the management application. Other compatible top-level
@@ -51,24 +51,35 @@ export async function apply(ctx: Context): Promise<(() => Promise<void>) | void>
   const guide = createWorkbenchGuideRemote(connection);
   const nativeBridge = desktopBrowserBridge();
   if (nativeBridge) {
-    const unmount = await ctx.remote.$mount(TYPERT_REMOTE);
-    const mounted = ctx.inject(["remote.workbenchGuide"], inner => {
-      const streamed: WorkbenchGuideApi = {
-        ...guide,
-        observePresentation: signal => observePresentationStream(inner.remote.workbenchGuide, signal),
-      };
-      mountNativeHostOverlay(inner, streamed, nativeBridge);
+    let unmountRemote: (() => Promise<void>) | undefined;
+    let mountedGuide: { dispose(): Promise<void> } | undefined;
+    const native = ctx.inject(["remote"], async (remoteCtx) => {
+      unmountRemote = await remoteCtx.remote.$mount(TYPERT_REMOTE);
+      mountedGuide = remoteCtx.inject(["remote.workbenchGuide"], inner => {
+        const streamed: WorkbenchGuideApi = {
+          ...guide,
+          observePresentation: signal => observePresentationStream(inner.remote.workbenchGuide, signal),
+        };
+        mountNativeHostOverlay(inner, streamed, nativeBridge);
+      });
+      try {
+        await mountedGuide;
+      } catch (error) {
+        await mountedGuide.dispose();
+        await unmountRemote();
+        throw error;
+      }
     });
     try {
-      await mounted;
+      await native;
     } catch (error) {
-      await mounted.dispose();
-      await unmount();
+      await native.dispose();
       throw error;
     }
     return async () => {
-      await mounted.dispose();
-      await unmount();
+      await mountedGuide?.dispose();
+      await unmountRemote?.();
+      await native.dispose();
     };
   }
   const host = new WebHostController(guide);

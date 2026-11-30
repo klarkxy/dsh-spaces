@@ -1458,6 +1458,7 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
   };
   let mounts = 0;
   let unmounts = 0;
+  const injected: string[][] = [];
   const slots = {
     inject: (_name: string, cb: () => void) => cb(),
     register: (options: { name: string; id?: string }, render: () => unknown) => {
@@ -1471,26 +1472,38 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
   };
   const ctx = {
     get: () => ({ rpc: { call: async (_ch: string, endpoint: string) => rpcAnswer(endpoint) } }),
-    remote: {
-      $mount: async (contribution: unknown) => {
-        mounts += 1;
-        assert.equal((contribution as { package?: string }).package, "dsh-spaces");
-        return async () => { unmounts += 1; };
-      },
-    },
     effect,
     slots,
-    inject: (_keys: string[], cb: (inner: unknown) => void) => {
-      cb({
+    inject: (keys: string[], cb: (inner: unknown) => unknown) => {
+      injected.push([...keys]);
+      const inner = {
         effect,
         slots,
-        remote: { workbenchGuide: { observePresentation } },
-      });
-      return { dispose: async () => undefined };
+        remote: {
+          $mount: async (contribution: unknown) => {
+            mounts += 1;
+            assert.equal((contribution as { package?: string }).package, "dsh-spaces");
+            return async () => { unmounts += 1; };
+          },
+          workbenchGuide: { observePresentation },
+        },
+        inject: (innerKeys: string[], innerCb: (ctx: unknown) => unknown) => {
+          injected.push([...innerKeys]);
+          const result = innerCb({
+            effect,
+            slots,
+            remote: { workbenchGuide: { observePresentation } },
+          });
+          return Object.assign(Promise.resolve(result), { dispose: async () => undefined });
+        },
+      };
+      const result = cb(inner);
+      return Object.assign(Promise.resolve(result), { dispose: async () => undefined });
     },
   };
   const disposeApply = await applyClient(ctx as never);
   assert.ok(renderSlot);
+  assert.deepEqual(injected, [["remote"], ["remote.workbenchGuide"]]);
 
   const shellEl1 = renderSlot!() as { props: { children: { props: { controller: NativeHostController; onControllerChange: (n: NativeHostController) => void } } } };
   const c1 = shellEl1.props.children.props.controller;

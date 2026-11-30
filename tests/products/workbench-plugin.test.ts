@@ -62,7 +62,7 @@ import {
   WORKBENCH_REMOTE_CODES,
 } from "../../src/shared/workbench-errors.ts";
 import { createHttpWorkbenchApi } from "../../packages/plugin/src/workbench/http-api.ts";
-import { apply as applyClient, GuidePanelView, ReturnToWorkbenchPanel } from "../../packages/plugin/src/client/index.tsx";
+import { apply as applyClient, inject as clientInject, GuidePanelView, ReturnToWorkbenchPanel } from "../../packages/plugin/src/client/index.tsx";
 import { isHomeView } from "../../packages/plugin/src/client/home-view.ts";
 import { en as HOST_EN } from "../../src/shared/i18n/catalog/host.ts";
 import { createElement } from "react";
@@ -1058,6 +1058,7 @@ test("known public workbench codes round-trip a redacted reason; unknown errors 
 });
 
 test("client apply keeps root ownership for non-manager hosts and no-ops for a legacy manager", () => {
+  assert.deepEqual(clientInject, ["slots", "connection"]);
   const registrations: Array<{ name: string; id?: string; key?: string }> = [];
   const ctx = {
     get: () => ({ rpc: { call: async () => ({ ok: true, value: {} }) } }),
@@ -1070,6 +1071,7 @@ test("client apply keeps root ownership for non-manager hosts and no-ops for a l
         return () => undefined;
       },
     },
+    inject() { throw new Error("web apply must not wait for remote"); },
   };
   applyClient(ctx as never);
   assert.equal(registrations.some((row) => row.name === "root"), false);
