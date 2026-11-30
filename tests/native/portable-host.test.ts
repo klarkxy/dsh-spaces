@@ -992,6 +992,25 @@ test("WebHostController starts a stopped child only when spaceActions capability
   assert.equal(denied.controller.getSnapshot().error !== null, true);
 });
 
+test("WebHostController initialize keeps a pending create intent until the host is ready", async () => {
+  const f = webFixture({ managerId: null });
+  await f.start();
+  assert.equal(f.controller.getSnapshot().phase, "initialize");
+  f.controller.openCreate();
+  assert.equal(f.controller.getSnapshot().navigationIntent, "create");
+  void f.controller.initialize(); await f.flush();
+  assert.equal(f.controller.getSnapshot().navigationIntent, "create");
+  assert.equal(f.controller.getSnapshot().phase, "connecting");
+  f.message({ type: "state", snapshot: inventory });
+  assert.equal(f.controller.getSnapshot().phase, "ready");
+  const select = f.posted.find(row => row.type === "select" && row.target === "@settings") as { type?: string; requestId?: number; target?: string } | undefined;
+  assert.equal(select?.type, "select");
+  f.message({ type: "selected", requestId: select!.requestId, target: "@settings" });
+  const create = f.posted.at(-1) as { type?: string; intent?: string };
+  assert.equal(create.type, "intent");
+  assert.equal(create.intent, "create");
+});
+
 test("WebHostController hands over create and detail intents after settings selection", async () => {
   const f = webFixture();
   await f.start();

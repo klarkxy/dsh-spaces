@@ -16,9 +16,9 @@ export class WebHostController extends HostShellCore {
     this.portal = portal;
   }
   get phaseNeedsAction(): boolean { return this.getSnapshot().phase === "initialize" || this.getSnapshot().phase === "start"; }
-  /** User-confirmed initialize/start; opens settings once the portal is ready. */
+  /** User-confirmed initialize/start; opens settings once the portal is ready unless a rail intent is already pending. */
   initialize = async (): Promise<void> => {
-    this.select("@settings");
+    if (!this.getSnapshot().navigationIntent) this.select("@settings");
     await this.portal.initialize();
   };
 }
