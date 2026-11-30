@@ -1,8 +1,9 @@
 /** Browser integration fixture. Real production shell, WorkbenchApp and view handshake; synthetic Host API. */
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { HostShellController } from "../../../packages/plugin/src/client/host-shell-state";
-import { PortableHostShell, HOST_SHELL_CSS } from "../../../packages/plugin/src/client/host-shell";
+import { WebHostShell, HOST_SHELL_CSS } from "../../../packages/plugin/src/client/host-shell";
+import { WebHostController } from "../../../packages/plugin/src/client/ui/web-host-controller";
+import { NATIVE_HOST_CSS } from "../../../packages/plugin/src/client/ui/native-styles";
 import { WorkbenchApp } from "../../../packages/plugin/src/workbench/app";
 import { startViewBridge } from "../../../packages/view-bridge/src/client";
 import { readViewHint } from "../../../packages/view-bridge/src/env";
@@ -19,16 +20,17 @@ const json = async (path: string, body: unknown) => {
 if (config.role === "parent") {
   const guide = {
     role: () => json("/guide/role", {}), portalTarget: (audience: unknown) => json("/guide/portal", audience),
-    initialize: () => { throw new Error("Initialization is not expected in this fixture"); },
+    spaceAction: (request: unknown) => json("/guide/space-action", request),
+    initialize: () => json("/guide/initialize", {}),
     bootstrap: () => { throw new Error("No renderer bootstrap"); }, returnTarget: () => { throw new Error("No navigation"); },
   };
-  const controller = new HostShellController(guide);
+  const controller = new WebHostController(guide);
   (window as any).__portableController = controller;
   const native = root.querySelector<HTMLElement>("#native")!;
   const overlay = root.querySelector<HTMLElement>("[data-shell-overlay]")!;
-  const style = document.createElement("style"); style.textContent = HOST_SHELL_CSS; document.head.append(style);
+  const style = document.createElement("style"); style.textContent = HOST_SHELL_CSS + NATIVE_HOST_CSS; document.head.append(style);
   const reactRoot = createRoot(overlay);
-  reactRoot.render(<PortableHostShell controller={controller} />);
+  reactRoot.render(<WebHostShell controller={controller} />);
   (window as any).__nativeIdentity = native;
   (window as any).__disposePortable = () => reactRoot.unmount();
 } else {

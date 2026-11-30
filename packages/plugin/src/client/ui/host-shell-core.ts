@@ -1,7 +1,7 @@
 import { isNativeSpaceTarget, portalFailureDetail, parsePortalSnapshot, PORTAL_SPACE_RE,
   type NativeSpaceTarget, type PortalSnapshot, type PortalFailure, type PortalCreation } from "../../../../../src/shared/space-host";
 import type { NavDiagRecord } from "../../../../../src/shared/nav-diag";
-import type { ClientFailureReport, ClientFailureStage, DesktopLaunchState, DesktopSpaceAction, WorkbenchGuideApi } from "../../types";
+import type { ClientFailureReport, ClientFailureStage, DesktopLaunchState, DesktopSpaceAction, WorkbenchGuideApi, WorkbenchGuideRole } from "../../types";
 import { publicGuideDetail } from "../guide-detail";
 import { WorkbenchRemoteError } from "../workbench-remote";
 import { hostTexts } from "./host-texts";
@@ -10,7 +10,8 @@ import { HostActivityPoller, type HostGlow } from "../host-activity";
 
 type HostLaunchPhase = DesktopLaunchState["phase"];
 type HostNavigationIntent = "settings" | "create" | "detail";
-export type HostShellState = { phase: "loading" | HostLaunchPhase | "ready" | "stopping" | "service-stopped" | "failed"; inventory: PortalSnapshot | null;
+export const MAIN_HOST_IDS = new Set(["desktop", "web"]);
+export type HostShellState = { phase: "loading" | "initialize" | "start" | HostLaunchPhase | "ready" | "stopping" | "service-stopped" | "failed"; inventory: PortalSnapshot | null;
   selected: "current" | NativeSpaceTarget; pending: NativeSpaceTarget | null; error: string | null; detail: string | null;
   failedAt: string | null; cleanupDetail: string | null; instanceRetained: boolean | null;
   portalFailure: PortalFailure | null; guide: boolean;
@@ -64,7 +65,7 @@ export interface LaunchSink {
   /** The document is hidden (the controller's visibilityDocument state). */
   readonly hidden: boolean;
   /** Busy launch phases and "idle": `patch({ phase })`. */
-  setPhase(phase: DesktopLaunchState["phase"]): void;
+  setPhase(phase: Exclude<HostShellState["phase"], "ready" | "failed" | "service-stopped" | "stopping">): void;
   /** One accepted directory snapshot: `patch({ phase: "ready", inventory: snapshot })`. */
   directory(snapshot: PortalSnapshot): void;
   /** The first directory after a ready launch was accepted: controller runs `consumeIntent()` if `!stopped && phase === "ready"`. */
@@ -77,7 +78,7 @@ export interface LaunchSink {
 
 /** How the core reaches "ready" and receives its directory; DesktopLaunchPolicy implements it today. */
 export interface HostLaunch {
-  start(): Promise<void>;
+  start(role: WorkbenchGuideRole): Promise<void>;
   visibility(hidden: boolean): void;
   settle(error: unknown): void;
   stop(): void;
@@ -116,6 +117,7 @@ export class HostShellCore {
   private readySpaces = new Map<string, number>();
   private failedSpaces = new Map<string, number>();
   private navigationGeneration?: number;
+  protected role: WorkbenchGuideRole | null = null;
   private launch: HostLaunch;
   private transport: HostSurfaceTransport;
   /** Set while the next settings selection must also open the create dialog. */
@@ -136,7 +138,7 @@ export class HostShellCore {
       get phase() { return host.state.phase; },
       get inventory() { return host.state.inventory; },
       get hidden() { return host.visibilityDocument?.visibilityState === "hidden"; },
-      setPhase: phase => host.patch({ phase }),
+      setPhase: phase => host.patch({ phase, ...(phase === "initialize" || phase === "start" ? { guide: true } : {}) }),
       directory: snapshot => host.patch({ phase: "ready", inventory: snapshot }),
       ready: () => { if (!host.stopped && host.state.phase === "ready") host.consumeIntent(); },
       serviceStopped: diagnostics => host.finishStopped(diagnostics),
@@ -167,7 +169,8 @@ export class HostShellCore {
   }
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   getSnapshot = () => this.state;
-  get supportsSpaceActions() { return !!this.guideApi.spaceAction; }
+  get supportsSpaceActions() { return !!this.guideApi.spaceAction && this.role?.capabilities.spaceActions === true; }
+  get hostProfileId(): string | null { return this.role?.profileId ?? null; }
   spaceStatus = (spaceId: string): string => {
     const row = this.state.inventory?.spaces.find(space => space.id === spaceId);
     if (!row) return "unknown";
@@ -230,7 +233,8 @@ export class HostShellCore {
       const role = await this.guideApi.role();
       if (this.stopped) return;
       if (role.unavailable || !role.profileId) return this.fail(this.reasonText(role.reasons), null, undefined, "role");
-      await this.launch.start();
+      this.role = role;
+      await this.launch.start(role);
     } catch (error) {
       if (!this.stopped) this.fail(hostErrorDetail(error), null, undefined, this.options.launchStage, error);
     }
@@ -304,7 +308,7 @@ export class HostShellCore {
    * `#intent/detail/<requestId>/<spaceId>` fragment through the portal.
    */
   openSpaceSettings = (spaceId: string) => {
-    if (!PORTAL_SPACE_RE.test(spaceId) || spaceId === "desktop" || spaceId === this.state.inventory?.managerId) return;
+    if (!PORTAL_SPACE_RE.test(spaceId) || MAIN_HOST_IDS.has(spaceId) || spaceId === this.state.inventory?.managerId) return;
     if (this.stopped) { this.clearNavigationIntent(); this.select("@settings"); return; }
     if (this.state.phase === "failed" || this.state.phase === "service-stopped" || this.state.phase === "stopping") {
       this.clearNavigationIntent();
@@ -353,7 +357,7 @@ export class HostShellCore {
     const running = inventory?.spaces.some(s => s.id === target && s.id !== inventory.managerId && s.status === "running");
     // Navigation to a live child is presentation only. The manager owns the
     // ready-frame cache and validates its identity before acknowledging it.
-    if (!target.startsWith("@") && !running && this.guideApi.spaceAction) {
+    if (!target.startsWith("@") && !running && this.supportsSpaceActions) {
       void this.spaceAction(target, "open"); return;
     }
     if (!target.startsWith("@") && !running) {
@@ -371,8 +375,8 @@ export class HostShellCore {
   };
   spaceAction = async (spaceId: string, action: DesktopSpaceAction["action"], confirmed?: DesktopSpaceAction) => {
     const inventory = this.state.inventory;
-    if (this.stopped || this.state.phase !== "ready" || this.state.operation || !this.guideApi.spaceAction ||
-        !inventory || !inventory.spaces.some(row => row.id === spaceId && row.id !== inventory.managerId && row.id !== "desktop")) return;
+    if (this.stopped || this.state.phase !== "ready" || this.state.operation || !this.supportsSpaceActions ||
+        !inventory || !inventory.spaces.some(row => row.id === spaceId && row.id !== inventory.managerId && !MAIN_HOST_IDS.has(row.id))) return;
     let request: DesktopSpaceAction = { spaceId, action, serviceEpoch: inventory.serviceEpoch };
     if (action === "stop" || action === "restart") {
       if (confirmed) {
@@ -406,7 +410,7 @@ export class HostShellCore {
     // presentation can run alongside the child launch; it never starts a child.
     const preparation = enter ? this.transport.open().then(() => null, error => ({ error })) : null;
     try {
-      const snapshot = parsePortalSnapshot(await this.guideApi.spaceAction(request));
+      const snapshot = parsePortalSnapshot(await this.guideApi.spaceAction!(request));
       if (this.stopped) return;
       if (!snapshot || snapshot.serviceEpoch !== inventory.serviceEpoch) throw Error("The space service changed during the operation.");
       this.patch({ inventory: snapshot, operation: null, ...(enter && intent === this.sequence ? { pending: spaceId } : {}) });

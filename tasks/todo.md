@@ -20,7 +20,7 @@
   - [x] D3c：#29 宿主活动灯轮询在页面隐藏时暂停，可见时立即读取一次后恢复。
   - [x] D3d：#29 navDiag 不再经控制台抓取；门户与引导页阶段记录写入 Supervisor 日志（`portal.nav-diag`，按通道号对应），Desktop 超时详情与失败报告只含宿主侧阶段并附通道号。
   - [x] D3e：#29 六套词表收敛为 `src/shared/i18n/catalog` 按域分表（server/workbench/host/meta），统一 `resolveUiLocale`：已保存偏好优先，否则跟随系统语言；插件 locale JSON 由 meta 生成并校验。
-  - [ ] D3f：#29 侧栏与宿主控制器完整合并（用户已定：单一状态内核；Web 主宿主也可点击启动、右键启停）。分步：(a) 先在 `NativeHostController` 引入 `SurfaceTransportEvents`（selected/rejected/serviceStopPreview/navigationLoadFailed/intent 交接失败/fail），状态决策留在控制器；(b) guest 生命周期、hash 导航与 URL 解析、navDiag trail 迁入 `NativeGuestTransport`；(c) Desktop 启动与服务启停迁入 `DesktopLaunchPolicy`，余下即 `HostShellCore`；(d) `spaceAction`/`spaceActivity` 门禁改为已确认主宿主（web/desktop），服务停止/重启仍只限 Desktop，role 增加能力标志；(e) Web 改用核心 + 门户 iframe 传输 + 门户消息清单源，门户 Web 分支补 create/detail intent 消息；(f) 抽出共用 `<SpacesRail>`，同步 `architecture.md` 的展示/管理边界。每步纯重构先过 native/browser 测试再提交。进度：(a)(b)(c) 已完成，guest 传输在 `native-guest-transport.ts`，启动与清单流在 `desktop-launch-policy.ts`。
+  - [x] D3f：#29 侧栏与宿主控制器合并为 `HostShellCore` + 传输/启动策略（Desktop：`NativeGuestTransport`/`DesktopLaunchPolicy`；Web：`WebPortalSurface`）与共用 `SpacesRail`/`HostShellView`；Web 门户改用系统界面与 `@settings`/意图消息；Web 主宿主可点击启动、右键启停（`capabilities.spaceActions`），整服务启停仍只限 Desktop。真实 Desktop/Web 待验。
   - [x] D2a：支持区间降为 Node 24.9+（24.x）或 26.x，对齐官方宿主下限；CI 改为 24.9.0/26.10.0。
   - [x] D2b-1：源码字符串门禁改为运行时行为断言或删除（已有行为覆盖）；保留 core 依赖边界、web 写路径与 `--dsw-*` token 三处静态 lint，包预检仍检查制品默认日志级别。
   - [x] D2b-2：维护服务六层继承改为组合，`WorkbenchMaintenance` 公有 API 与执行语义不变；维护用例与 recovery 通过，满载目标命令中三例网络夹具/端口分配计时敏感失败单独运行通过。客户端 `WorkbenchController` 九层链随 #29 状态内核一并重构。

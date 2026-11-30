@@ -305,6 +305,76 @@ test("DOM: host rail preserves sidebar resize geometry and dragging", { timeout:
   assert.equal(restored.inlineWidth, "");
 });
 
+test("DOM: initialize action creates the Web portal inside the shared shell", { timeout: 60000 }, async t => {
+  const bundle = await build({ entryPoints: [resolve("tests/fixtures/portable-host/client.tsx")], bundle: true,
+    write: false, format: "iife", platform: "browser", jsx: "automatic" });
+  const js = bundle.outputFiles[0].text;
+  let channel = "", parentOrigin = "", initialized = false;
+  const calls: string[] = [];
+  const snapshot = { protocolVersion: 2, serviceEpoch: EPOCH, managerId: "spaces-hub", availability: "ready", jobs: [], spaces: [
+    { id: "spaces-hub", displayName: "Manager", generation: 1, status: "running", hasWebApp: true },
+  ] };
+  const workbenchHtml = (workbenchChannel: string) => {
+    const identity = { serviceEpoch: EPOCH, spaceId: "spaces-hub", generation: 1, channel: workbenchChannel };
+    return `<script>
+      const identity = ${JSON.stringify(identity)};
+      parent.postMessage({ ...identity, source: "dsh-spaces-view", state: "ready" }, location.origin);
+      parent.postMessage({ ...identity, source: "dsh-spaces-surface", type: "ready" }, location.origin);
+      addEventListener("message", event => {
+        const message = event.data;
+        if (event.source !== parent || event.origin !== location.origin || message.source !== "dsh-spaces-surface-parent") return;
+        parent.postMessage({ ...identity, source: "dsh-spaces-surface", type: "selected",
+          requestId: message.requestId, target: message.target }, location.origin);
+      });
+    </script>`;
+  };
+  const portal = await serve(async (req, res) => {
+    if (req.url === "/api/workbench/events") {
+      res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" });
+      res.write(["event: state", "data: " + JSON.stringify(snapshot), "", ""].join("\n"));
+      return;
+    }
+    const workbenchMatch = /^\/workbench\/([a-f0-9]{32})$/.exec(req.url?.split("?")[0] ?? "");
+    if (workbenchMatch) { res.writeHead(200, { "content-type": "text/html" }); res.end(workbenchHtml(workbenchMatch[1]!)); return; }
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(renderPortalPage({ parentOrigin, channel }));
+  });
+  t.after(() => portal.close());
+  const parent = await serve(async (req, res) => {
+    if (req.url === "/client.js") { res.writeHead(200, { "content-type": "text/javascript" }); res.end(js); return; }
+    if (req.url === "/guide/role") {
+      calls.push("guide:role");
+      json(res, { role: "workspace", profileId: "web", capabilities: { spaceActions: true, serviceControl: false },
+        managerId: initialized ? "spaces-hub" : null, unavailable: false, reasons: [] }); return;
+    }
+    if (req.url === "/guide/initialize") {
+      calls.push("guide:initialize"); initialized = true;
+      json(res, { ok: true, connected: true, unavailable: false, origin: null, path: null, managerId: "spaces-hub", reasons: [] }); return;
+    }
+    if (req.url === "/guide/portal") {
+      calls.push("guide:portal"); const audience = await body(req); channel = audience.channel;
+      json(res, { available: true, unavailable: false, origin: portal.origin, path: "/portal-bootstrap/" + "a".repeat(32), reasons: [] }); return;
+    }
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(`<div id="root"><main id="native">Original application</main><div data-shell-overlay></div></div>
+      <script>window.__PORTABLE_FIXTURE__={role:"parent"};</script><script src="/client.js"></script>`);
+  });
+  parentOrigin = parent.origin; t.after(() => parent.close());
+  const browser = await chromium.launch({ headless: true,
+    ...process.env.DSH_TEST_CHROMIUM ? { executablePath: process.env.DSH_TEST_CHROMIUM } : {} });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ locale: "en-US" });
+  await page.goto(parentOrigin);
+  assert.equal(calls.filter(name => name === "guide:portal").length, 0);
+  await page.getByRole("button", { name: "Initialize Spaces", exact: true }).click();
+  await page.waitForFunction(() => (window as any).__portableController.getSnapshot().selected === "@settings");
+  assert.equal(await page.locator(".dsh-native-container iframe[data-spaces-host-surface]").count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Spaces Home", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Open space management", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Settings", exact: true }).count(), 1);
+  assert.deepEqual(calls, ["guide:role", "guide:initialize", "guide:portal"]);
+});
+
 test("DOM: stale rail and adjacent clicks enter once while preserving native DOM/drafts and authentication", { timeout: 90000 }, async t => {
   const bundle = await build({ entryPoints:[resolve("tests/fixtures/portable-host/client.tsx")], bundle:true, write:false, format:"iife",platform:"browser",jsx:"automatic" });
   const js=bundle.outputFiles[0].text;
@@ -340,7 +410,8 @@ test("DOM: stale rail and adjacent clicks enter once while preserving native DOM
   const supervisor=await startWorkbenchHttp(runtime);supervisorOrigin=supervisor.origin;t.after(()=>supervisor.close());
   const parent=await serve(async(req,res)=>{
     if(req.url==="/client.js"){res.writeHead(200,{"content-type":"text/javascript"});res.end(js);return;}
-    if(req.url==="/guide/role"){calls.push("guide:role");json(res,{role:"workspace",profileId:"entry",capabilities:{spaceActions:false,serviceControl:false},managerId:"spaces-hub",unavailable:false,reasons:[]});return;}
+    if(req.url==="/guide/role"){calls.push("guide:role");json(res,{role:"workspace",profileId:"web",capabilities:{spaceActions:true,serviceControl:false},managerId:"spaces-hub",unavailable:false,reasons:[]});return;}
+    if(req.url==="/guide/space-action"){calls.push("guide:space-action");const request=await body(req);state.spaces=state.spaces.map(row=>row.id===request.spaceId?{...row,status:"running"}:row);json(res,{serviceEpoch:EPOCH,managerId:state.managerId,spaces:state.spaces.map(({id,displayName,status,generation,icon})=>({id,displayName,status,generation,icon}))});return;}
     if(req.url==="/guide/portal"){
       calls.push("guide:portal");const audience=await body(req);
       const path=await mintSupervisorPortal(fetch,{origin:supervisorOrigin,bearer:"fixture-bearer"} as never,audience);
@@ -354,17 +425,17 @@ test("DOM: stale rail and adjacent clicks enter once while preserving native DOM
   page.on("console", message => { if (message.type() === "error" && browserConsole.length < 20) browserConsole.push(message.text().slice(0, 1000).replace(/portal-bootstrap\/[A-Za-z0-9_-]+/g, "portal-bootstrap/[redacted]")); });
   try {
   await page.goto(parent.origin);
-  await page.getByRole("button",{name:"Alpha",exact:true}).waitFor();
+  await page.locator('button[data-space-id="alpha"]').waitFor();
   await page.getByRole("textbox",{name:"Original draft"}).fill("original draft is retained");
-  assert.equal(await page.getByRole("button",{name:"Alpha",exact:true}).getAttribute("data-space-status"), "stopped");
+  assert.equal(await page.locator('button[data-space-id="alpha"]').getAttribute("data-space-status"), "stopped");
   state.spaces[1].status = "running";
-  await page.getByRole("button",{name:"Alpha",exact:true}).dblclick();
+  await page.locator('button[data-space-id="alpha"]').dblclick();
   const surface=page.frameLocator("iframe[data-spaces-host-surface]");
   const management=surface.frameLocator("iframe");
   const workspace=management.frameLocator('iframe[data-space-id="alpha"]');
   await workspace.getByRole("textbox",{name:"Space draft"}).fill("space draft is retained");
   assert.equal(viewTargets.filter(id => id === "alpha").length, 1);
-  await page.waitForFunction(()=>document.querySelector('button[aria-label="Alpha"]')?.getAttribute("aria-current")==="true");
+  await page.waitForFunction(()=>document.querySelector('button[data-space-id="alpha"]')?.getAttribute("aria-current")==="page");
   assert.equal(page.url(),parent.origin+"/");
   assert.equal(await page.locator("[data-spaces-host-dock]").count(),1);
   assert.equal(await management.locator(".dsh-wb-rail").count(),0);
@@ -373,10 +444,10 @@ test("DOM: stale rail and adjacent clicks enter once while preserving native DOM
   await page.getByRole("button",{name:"Current application",exact:true}).click();
   assert.equal(await page.getByRole("textbox",{name:"Original draft"}).inputValue(),"original draft is retained");
   assert.equal(await page.evaluate(()=>document.getElementById("native")===(window as any).__nativeIdentity),true);
-  await page.getByRole("button",{name:"Alpha",exact:true}).click();
+  await page.locator('button[data-space-id="alpha"]').click();
   assert.equal(await workspace.getByRole("textbox",{name:"Space draft"}).inputValue(),"space draft is retained");
-  await page.getByRole("button",{name:"Spaces Home",exact:true}).click();
-  // The manager Home is the native Home view: the space frame is released and no space stays visible.
+  await page.getByRole("button",{name:"Settings",exact:true}).click();
+  // The settings system surface replaces the visible child frame without rebuilding the portal.
   await management.locator('iframe[data-space-id="alpha"]').waitFor({state:"hidden"});
   await page.setViewportSize({width:450,height:800});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -495,7 +566,7 @@ test("DOM: terminal portal causes retain exact iframe authentication and never r
   for (const reason of ["state-request", "state-invalid", "service-changed", "manager-generation-changed", "manager-stopped", "manager-disconnected"]) {
     cause = ""; stateReads = viewReads = portalMints = 0;
     await page.goto(parentOrigin);
-    await page.getByRole("button", { name: "Alpha", exact: true }).waitFor();
+    await page.locator('button[data-space-id="alpha"]').waitFor();
     const entry = page.frames().find(frame => frame.url().startsWith(portalOrigin))!;
     // The actual controller channel is generated by the production host.
     await entry.evaluate(origin => {
@@ -503,22 +574,22 @@ test("DOM: terminal portal causes retain exact iframe authentication and never r
         failure: { reason: "manager-disconnected" } }, origin);
     }, parentOrigin);
     assert.equal(await page.evaluate(() => (window as any).__portableController.getSnapshot().phase), "ready");
-    await page.getByRole("button", { name: "Alpha", exact: true }).click();
-    await page.waitForFunction(() => (window as any).__portableController.getSnapshot().visible === "portal");
+    await page.locator('button[data-space-id="alpha"]').click();
+    await page.waitForFunction(() => (window as any).__portableController.getSnapshot().selected === "alpha" && !(window as any).__portableController.getSnapshot().guide);
     const managerFrame = page.frames().find(frame => frame.url().startsWith(portalOrigin + "/workbench/"))!;
     await managerFrame.evaluate(() => (window as any).report("disconnected", { token: "private unknown field" }));
     assert.equal(await page.evaluate(() => (window as any).__portableController.getSnapshot().phase), "ready");
     if (reason === "manager-disconnected") await managerFrame.evaluate(() => (window as any).report("disconnected"));
     else cause = reason;
     await page.waitForFunction(expected => (window as any).__portableController.getSnapshot().portalFailure?.reason === expected, reason);
-    await page.getByRole("button", { name: "Open space management", exact: true }).click();
-    const detail = await page.locator("[data-dsh-spaces-detail]").innerText();
+    await page.getByRole("button", { name: /Settings/ }).click();
+    const detail = await page.locator(".dsh-host-detail[data-reason=primary]").innerText();
     assert.doesNotMatch(detail, /private|token|http:/);
     assert.equal(await page.locator("[data-spaces-host-surface]").count(), 0);
-    assert.equal(await page.getByRole("button", { name: "Alpha", exact: true }).count(), 0);
+    assert.equal(await page.locator('button[data-space-id="alpha"]').count(), 0);
     assert.equal(portalMints, 1); assert.equal(viewReads, 0);
     const reads = stateReads;
-    await page.getByRole("button", { name: "Spaces Home", exact: true }).click();
+    await page.getByRole("button", { name: "Current application", exact: true }).click();
     assert.equal(stateReads, reads); assert.equal(portalMints, 1); assert.equal(viewReads, 0);
   }
 });

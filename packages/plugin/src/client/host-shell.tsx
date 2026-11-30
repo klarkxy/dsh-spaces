@@ -1,27 +1,14 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
-import { motion } from "motion/react";
+import React, { useSyncExternalStore, type ReactElement } from "react";
 import { UI_TOKENS_CSS } from "../../../../src/shared/ui/tokens";
-import { FadeIn, Presence, fade } from "../../../../src/shared/ui/motion";
-import { HostShellController } from "./host-shell-state";
-import { attachHostLayout } from "./host-layout";
+import { PressButton } from "../../../../src/shared/ui/motion";
 import { SpaceGlyph } from "../workbench/space-glyph";
 import { HOST_LIGHT_MATERIAL_CSS, HOST_UI_TOKEN_CSS } from "./ui/material";
-import { HostLoadingPill, HostShellPanel } from "./ui/host-guide";
-import { HostRail, HostRailButton, HostRailDivider, HostRailList } from "./ui/host-rail";
 import { hostTexts } from "./ui/host-texts";
-import { CreationRailEntry, CreationFailureDialog } from "./ui/creation-rail";
 import { CREATION_RING_CSS } from "../../../../src/shared/ui/creation-ring";
 import { ATTENTION_RING_CSS } from "../../../../src/shared/ui/attention-ring";
-import { composeSpaceGlow } from "../../../../src/shared/space-attention";
+import { HostShellView } from "./ui/host-shell-view";
+import type { WebHostController } from "./ui/web-host-controller";
 
-/**
- * The additive space dock of a compatible host.
- *
- * The host keeps its own root, branding, native chrome and live conversation:
- * this shell only adds a rail and a surface. The portal frame keeps its
- * element, its parent and its mount order — it is never remounted, resized
- * or re-placed, because the space inside it would reload.
- */
 export const HOST_SHELL_CSS = `${UI_TOKENS_CSS}${HOST_UI_TOKEN_CSS}${HOST_LIGHT_MATERIAL_CSS}
 [data-spaces-host-rail] > [data-spaces-host-covered] { visibility: hidden !important; pointer-events: none !important; }
 .dsh-host-dock { position:fixed; inset:0; pointer-events:none; font:14px/1.5 system-ui; color:var(--host-text,var(--dsw-alias-label-primary,#202127)); }
@@ -39,6 +26,7 @@ export const HOST_SHELL_CSS = `${UI_TOKENS_CSS}${HOST_UI_TOKEN_CSS}${HOST_LIGHT_
 .dsh-host-surface { position:absolute; top:var(--dsh-frame-top-clearance,0px); bottom:0; left:var(--dsh-spaces-rail-width,72px); right:0; pointer-events:auto; background:var(--dsw-alias-bg-base,var(--host-bg,#fff)); color:var(--dsw-alias-label-primary,var(--host-text,#202127)); }
 iframe.dsh-host-surface { width:calc(100% - var(--dsh-spaces-rail-width,72px)); height:calc(100% - var(--dsh-frame-top-clearance,0px)); border:0; }
 .dsh-host-surface[hidden] { display:none !important; }
+.dsh-host-portal-frame { width:100%; height:100%; border:0; display:block; }
 .dsh-host-guide { padding:24px; box-sizing:border-box; overflow:auto; color:var(--dsw-alias-label-primary,var(--host-text,#202127)); }
 .dsh-host-guide button { padding:8px 14px; margin:8px 8px 8px 0; border:1px solid currentColor; border-radius:8px; background:transparent; color:inherit; cursor:pointer; transition:background-color var(--host-dur-fast) linear, border-color var(--host-dur-fast) linear, box-shadow var(--host-dur-base) var(--host-ease-standard); }
 .dsh-host-guide button:hover:not(:disabled) { background:color-mix(in srgb,currentColor 10%,transparent); }
@@ -78,78 +66,24 @@ ${CREATION_RING_CSS}
 ${ATTENTION_RING_CSS}
 `;
 
-/** Shared layout id of the portable selection pill. */
-const RAIL_LAYOUT_ID = "dsh-host-rail-pill";
 
-/** Additive shell-overlay occupant. The host's root and document are never replaced. */
-export function PortableHostShell({ controller }: { controller: HostShellController }): ReactElement {
+/** Web main-host shell: the shared rail and guide around the portal surface. */
+export function WebHostShell({ controller }: { controller: WebHostController }): ReactElement {
   const ui = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
-  const anchor = useRef<HTMLDivElement>(null), layout = useRef<ReturnType<typeof attachHostLayout> | null>(null);
-  const [layoutError, setLayoutError] = useState(false);
   const t = hostTexts();
-  useLayoutEffect(() => {
-    if (!anchor.current) return;
-    try { layout.current = attachHostLayout(anchor.current); }
-    catch { setLayoutError(true); return; }
-    return () => { layout.current?.dispose(); layout.current = null; };
-  }, []);
-  useLayoutEffect(() => { layout.current?.cover(ui.visible !== "current"); }, [ui.visible]);
-  useEffect(() => {
-    if (layoutError || !layout.current) return;
-    controller.start();
-    const listen = (event: MessageEvent) => controller.handleMessage(event);
-    window.addEventListener("message", listen);
-    return () => { window.removeEventListener("message", listen); controller.stop(); };
-  }, [controller, layoutError]);
-  const creations = controller.visibleCreations();
-  const creatingIds = new Set(creations.map(c => c.spaceId));
-  const spaces = ui.inventory?.spaces.filter(s => s.id !== ui.inventory?.managerId && s.id !== ui.role?.profileId && !creatingIds.has(s.id)) ?? [];
-  // A guide that reports a failure is never faded: an animation must not delay
-  // or soften a real error.
-  const failed = ui.error !== null || layoutError;
-  return <div ref={anchor} className="dsh-host-dock dsh-ui" data-spaces-host-dock="true" data-spaces-host-phase={ui.phase} data-spaces-host-error={ui.error ?? undefined}>
-    <HostRail label={t.title} layoutId={RAIL_LAYOUT_ID} busy={ui.pending !== null}>
-      <HostRailButton layoutId={RAIL_LAYOUT_ID} label={ui.hostGlow === "attention" ? `${t.current} · ${t.attention}` : ui.hostGlow === "working" ? `${t.current} · ${t.working}` : t.current} current={ui.visible === "current"} pinned glow={ui.hostGlow} onSelect={controller.showCurrent}>
-        <SpaceGlyph spaceId={ui.role?.profileId ?? ""} icon={ui.inventory?.spaces.find(space => space.id === ui.role?.profileId)?.icon} />
-      </HostRailButton>
-      <HostRailDivider />
-      <HostRailButton layoutId={RAIL_LAYOUT_ID} label={t.home} current={ui.visible === "portal" && ui.selected === null} onSelect={() => controller.select(null)}>⌂</HostRailButton>
-      <HostRailList>
-        {spaces.map(space => {
-          const glow = composeSpaceGlow(space.attention, space.working);
-          const suffix = glow === "attention" ? ` · ${t.attention}` : glow === "working" ? ` · ${t.working}` : "";
-          return <HostRailButton key={space.id} layoutId={RAIL_LAYOUT_ID}
-            label={`${space.displayName}${suffix}`}
-            current={ui.visible === "portal" && ui.selected === space.id} status={space.status} attention={space.attention} glow={glow}
-            spaceId={space.id} onSelect={() => controller.select(space.id)}>
-            <SpaceGlyph spaceId={space.id} icon={space.icon} />
-          </HostRailButton>;
-        })}
-        {creations.map(creation => (
-          <CreationRailEntry key={creation.jobId} creation={creation} layoutId={RAIL_LAYOUT_ID} onSelect={() => controller.openCreation(creation)} />
-        ))}
-      </HostRailList>
-      <HostRailButton layoutId={RAIL_LAYOUT_ID} label={t.manage} onSelect={controller.showGuide}>⋯</HostRailButton>
-    </HostRail>
-    {ui.portal && <iframe className="dsh-host-surface" title="Spaces surface" data-spaces-host-surface="true" src={ui.portal.src}
-      ref={element => controller.registerFrame(element?.contentWindow ?? null)} referrerPolicy="no-referrer" allow="clipboard-write"
-      hidden={ui.visible !== "portal"} />}
-    {(ui.visible === "guide" || layoutError) && <Presence initial={false}>
-      <motion.div
-        key="dsh-host-guide"
-        className="dsh-host-surface"
-        initial={failed ? false : { opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={failed ? { opacity: 1 } : { opacity: 0 }}
-        transition={fade}
-      >{layoutError ? <FadeIn as="section" appear={false} className="dsh-host-guide" role="alert">{t.unsupported}</FadeIn> : <HostShellPanel controller={controller} />}</motion.div>
-    </Presence>}
-    {ui.creationFailed && <CreationFailureDialog creation={ui.creationFailed}
-      onView={() => { controller.closeCreationFailed(); controller.select(null); }}
-      onDismiss={() => controller.dismissCreation(ui.creationFailed!.jobId)}
-      onClose={controller.closeCreationFailed} />}
-    {ui.pending !== null && <HostLoadingPill label={t.openingSpace} />}
-  </div>;
+  const glowSuffix = ui.hostGlow === "attention" ? ` · ${t.attention}` : ui.hostGlow === "working" ? ` · ${t.working}` : "";
+  const profileId = controller.hostProfileId ?? "";
+  const icon = ui.inventory?.spaces.find(space => space.id === profileId)?.icon;
+  return <HostShellView
+    controller={controller}
+    mainLabel={`${t.current}${glowSuffix}`}
+    mainTitle={`${t.current}${glowSuffix}`}
+    mainGlyph={<SpaceGlyph spaceId={profileId} icon={icon} />}
+    guideActions={controller.phaseNeedsAction ? <PressButton
+      type="button"
+      className="dsh-host-action"
+      data-dsh-spaces-action="initialize"
+      onClick={() => void controller.initialize()}
+    >{ui.phase === "start" ? t.startWorkbench : t.initialize}</PressButton> : null}
+  />;
 }
-
-export { HostShellPanel };

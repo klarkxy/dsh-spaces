@@ -1,4 +1,4 @@
-import { createElement, type CSSProperties, type ReactElement } from "react";
+import { createElement, useSyncExternalStore, type CSSProperties, type ReactElement } from "react";
 import type { Context } from "@deepseek-ai/cordis";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
@@ -8,12 +8,12 @@ import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import { MotionRoot } from "../../../../src/shared/ui/motion";
 import { mountStaticClientStyle } from "./client-style";
 import { readViewHint } from "../../../view-bridge/src/env";
-import { HostShellController } from "./host-shell-state";
 import { NativeHostController } from "./ui/native-controller";
 import { desktopBrowserBridge, type DesktopBrowserBridge } from "./ui/native-guest-transport";
 import { NativeHostShell } from "./ui/native-shell";
 import { NATIVE_HOST_CSS } from "./ui/native-styles";
-import { PortableHostShell, HostShellPanel, HOST_SHELL_CSS } from "./host-shell";
+import { WebHostShell, HOST_SHELL_CSS } from "./host-shell";
+import { WebHostController } from "./ui/web-host-controller";
 import { isHomeView } from "./home-view";
 import { hostTexts } from "./ui/host-texts";
 import type { UiLocale } from "../../../../src/shared/i18n/locale";
@@ -71,12 +71,12 @@ export async function apply(ctx: Context): Promise<(() => Promise<void>) | void>
       await unmount();
     };
   }
-  const host = new HostShellController(guide);
-  if (typeof document !== "undefined") ctx.effect(() => mountStaticClientStyle(document, "dsh-spaces", "host-shell.css", HOST_SHELL_CSS));
+  const host = new WebHostController(guide);
+  if (typeof document !== "undefined") ctx.effect(() => mountStaticClientStyle(document, "dsh-spaces", "host-shell.css", HOST_SHELL_CSS + NATIVE_HOST_CSS));
   // The host keeps its own root, branding, native chrome and live conversation.
   ctx.slots.inject("shell.overlay", () => ctx.slots.register(
     { name: "shell.overlay", id: "dsh-spaces-host-shell" }, () =>
-      createElement(MotionRoot, null, createElement(PortableHostShell, { controller: host })),
+      createElement(MotionRoot, null, createElement(WebHostShell, { controller: host })),
   ));
   ctx.slots.inject("sidebar.panellist", () =>
     ctx.slots.register(
@@ -283,8 +283,36 @@ export function GuidePanelView({
 }
 
 /** In-place panel sharing the rail's presentation client; never navigates the outer document. */
-export function ReturnToWorkbenchPanel({ host }: { host: HostShellController }): ReactElement {
-  return createElement(HostShellPanel, { controller: host });
+export function ReturnToWorkbenchPanel({ host }: { host: WebHostController }): ReactElement {
+  const ui = useSyncExternalStore(host.subscribe, host.getSnapshot, host.getSnapshot);
+  const copy = hostTexts();
+  const status = ui.phase === "initialize" ? copy.guideInitBody
+    : ui.phase === "start" ? copy.startBody
+    : ui.phase === "ready" ? copy.enterTitle
+    : ui.phase === "stopping" ? copy.guideStopping
+    : ui.phase === "service-stopped" ? copy.guideStopped
+    : ui.phase === "failed" ? copy.serviceUnavailable
+    : copy.connecting;
+  return createElement(
+    "section",
+    { className: "dsh-spaces-return", "data-dsh-spaces-guide": ui.phase, style: panelStyle },
+    createElement("h1", { style: { fontSize: "20px", margin: "0 0 8px" } }, copy.title),
+    createElement("p", { style: bodyStyle }, status),
+    ui.error ? createElement("p", { role: "alert", style: alertStyle }, ui.error) : null,
+    ui.detail ? createElement("pre", { style: { ...alertStyle, whiteSpace: "pre-wrap" } }, ui.detail) : null,
+    host.phaseNeedsAction ? createElement("button", {
+      type: "button",
+      "data-dsh-spaces-action": "initialize",
+      onClick: () => void host.initialize(),
+      style: primaryButtonStyle(false),
+    }, ui.phase === "start" ? copy.startWorkbench : copy.initialize) : null,
+    ui.phase === "ready" ? createElement("button", {
+      type: "button",
+      "data-dsh-spaces-action": "enter",
+      onClick: () => host.select("@settings"),
+      style: primaryButtonStyle(false),
+    }, copy.enterAction) : null,
+  );
 }
 
 function guideTitle(locale: UiLocale, mode: GuidePanelMode): string {

@@ -1,5 +1,5 @@
 import { parsePortalSnapshot, type PortalSnapshot } from "../../../../../src/shared/space-host";
-import type { DesktopLaunchState, WorkbenchGuideApi } from "../../types";
+import type { DesktopLaunchState, WorkbenchGuideApi, WorkbenchGuideRole } from "../../types";
 import { publicGuideDetail } from "../guide-detail";
 import { hostTexts } from "./host-texts";
 import { hostErrorDetail } from "./host-error-detail";
@@ -49,7 +49,7 @@ export class DesktopLaunchPolicy implements HostLaunch {
     private options: { readOnly: boolean },
   ) {}
   /** Called by the controller after a successful role check. Contains: the observePresentation check, the readOnly desktopLaunchState branch, beginDesktopLaunch, applyLaunch, and the same catch (stage readOnly ? "reload-surface" : "launch"). */
-  async start(): Promise<void> {
+  async start(_role: WorkbenchGuideRole): Promise<void> {
     const generation = ++this.launchGeneration;
     try {
       if (!this.guideApi.observePresentation) return this.sink.fail(hostTexts().desktopLaunchUnsupported, undefined, "launch");
@@ -165,7 +165,7 @@ export class DesktopLaunchPolicy implements HostLaunch {
     if (!this.acceptsLaunch(snapshot)) { this.sink.fail(hostTexts().launchObservationEnded, undefined, "launch"); return; }
     const phase = snapshot.phase;
     if (LAUNCH_BUSY.has(phase)) {
-      this.sink.setPhase(phase);
+      this.sink.setPhase(phase as Parameters<LaunchSink["setPhase"]>[0]);
       this.scheduleLaunchPoll(generation);
       return;
     }

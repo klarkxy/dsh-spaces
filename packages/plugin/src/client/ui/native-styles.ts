@@ -1,5 +1,5 @@
 /**
- * Styles of the desktop (Electron) host shell.
+ * Additional styles of the shared host shell. Windows-caption rules remain desktop-scoped.
  *
  * The native guest is a child of `.dsh-native-container`, and the container is
  * measured by the host to place the native view. Nothing in this file may
