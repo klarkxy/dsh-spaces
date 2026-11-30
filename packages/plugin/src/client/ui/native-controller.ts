@@ -7,16 +7,15 @@ import type { DesktopLaunchState } from "../../types";
 import { WorkbenchRemoteError } from "../workbench-remote";
 import { hostTexts } from "./host-texts";
 import { hostErrorDetail } from "./host-error-detail";
+import { DesktopLaunchPolicy, launchDiagnostics, type LaunchDiagnostics } from "./desktop-launch-policy";
 import { NativeGuestTransport, type DesktopBrowserBridge } from "./native-guest-transport";
 import { HostActivityPoller, type HostGlow } from "../host-activity";
 
-const LAUNCH_POLL_MS = 1500;
 export const NATIVE_SELECTION_DEADLINE_MS = 90_000;
-const LAUNCH_BUSY = new Set<DesktopLaunchState["phase"]>(["discovering", "preparing", "launching", "starting", "connecting"]);
 
 type NativeLaunchPhase = DesktopLaunchState["phase"];
 type NativeNavigationIntent = "settings" | "create" | "detail";
-type NativeState = { phase: "loading" | NativeLaunchPhase | "ready" | "stopping" | "service-stopped" | "failed"; inventory: PortalSnapshot | null;
+export type NativeState = { phase: "loading" | NativeLaunchPhase | "ready" | "stopping" | "service-stopped" | "failed"; inventory: PortalSnapshot | null;
   selected: "current" | NativeSpaceTarget; pending: NativeSpaceTarget | null; error: string | null; detail: string | null;
   failedAt: string | null; cleanupDetail: string | null; instanceRetained: boolean | null;
   portalFailure: PortalFailure | null; guide: boolean;
@@ -44,29 +43,17 @@ export class NativeHostController {
   private listeners = new Set<() => void>();
   private stopped = false;
   private started = false;
-  private directoryController?: AbortController;
-  private directoryWatchdog?: ReturnType<typeof setTimeout>;
-  private firstDirectory?: Promise<void>;
-  private directoryStreamNeeded = false;
-  private firstDirectoryResolve?: () => void;
-  private firstDirectoryReject?: (error: unknown) => void;
-  private launchTimer?: ReturnType<typeof setTimeout>;
   private selectionTimer?: ReturnType<typeof setTimeout>;
   private noticeTimer?: ReturnType<typeof setTimeout>;
   private sequence = 0;
   /** Non-zero while a navigation still wants the native guest. Main clears it. */
   private desiredGuest = 0;
-  private directoryVersion = 0;
-  private launchGeneration = 0;
-  private launchSettled = false;
-  private launchOperationId: string | null = null;
-  private launchEpoch: string | null = null;
-  private launchManagerId: string | null = null;
   /** Set only for the settings selection that openCreate is performing. */
   private selectingCreate = false;
   private readySpaces = new Map<string, number>();
   private failedSpaces = new Map<string, number>();
   private navigationGeneration?: number;
+  private launch: DesktopLaunchPolicy;
   private transport: NativeGuestTransport;
   /** Set while the next settings selection must also open the create dialog. */
   private createIntent = false;
@@ -82,6 +69,18 @@ export class NativeHostController {
   private visibilityListener?: () => void;
   constructor(private guideApi: WorkbenchGuideApi, private bridge: DesktopBrowserBridge, options?: { readOnlyLaunch?: boolean }) {
     this.readOnlyLaunch = options?.readOnlyLaunch === true;
+    const host = this;
+    this.launch = new DesktopLaunchPolicy(guideApi, {
+      get stopped() { return host.stopped; },
+      get phase() { return host.state.phase; },
+      get inventory() { return host.state.inventory; },
+      get hidden() { return host.visibilityDocument?.visibilityState === "hidden"; },
+      setPhase: phase => host.patch({ phase }),
+      directory: snapshot => host.patch({ phase: "ready", inventory: snapshot }),
+      ready: () => { if (!host.stopped && host.state.phase === "ready") host.consumeIntent(); },
+      serviceStopped: diagnostics => host.finishStopped(diagnostics),
+      fail: (detail, diagnostics, stage, cause) => host.fail(detail, null, diagnostics, stage, cause),
+    }, { readOnly: this.readOnlyLaunch });
     this.transport = new NativeGuestTransport(guideApi, bridge, {
       selected: (requestId, target) => this.transportSelected(requestId, target),
       rejected: (requestId, target) => this.transportRejected(requestId, target),
@@ -97,8 +96,7 @@ export class NativeHostController {
       this.visibilityDocument = visibilityDocument;
       this.visibilityListener = () => {
         this.visibilityChangedAt = new Date().toISOString();
-        if (visibilityDocument.visibilityState === "hidden") this.abortDirectoryStream();
-        else if (!this.stopped && (this.state.phase === "ready" || this.directoryStreamNeeded)) this.openDirectoryStream();
+        this.launch.visibility(visibilityDocument.visibilityState === "hidden");
       };
       visibilityDocument.addEventListener("visibilitychange", this.visibilityListener);
     }
@@ -155,7 +153,7 @@ export class NativeHostController {
       }
       const launch = await this.guideApi.desktopLaunchState!();
       if (launch.phase !== "ready") {
-        throw Error(this.launchDiagnostics(launch).detail ?? hostTexts().surfaceReloadServiceNotReady);
+        throw Error(launchDiagnostics(launch).detail ?? hostTexts().surfaceReloadServiceNotReady);
       }
       const snapshot = parsePortalSnapshot(await this.guideApi.presentationSnapshot!());
       if (
@@ -232,189 +230,21 @@ export class NativeHostController {
     const lines = (reasons ?? []).map(item => publicGuideDetail(item)).filter(Boolean);
     return lines.length ? lines.join("\n") : null;
   }
-  private bounded(text: string | undefined): string | null {
-    if (!text) return null;
-    const detail = publicGuideDetail(text);
-    return detail || null;
-  }
   async start(container: HTMLElement) {
     if (this.started) return;
     this.started = true;
     this.transport.attach(container);
     this.activityPoller?.start();
-    const generation = ++this.launchGeneration;
     try {
       const role = await this.guideApi.role();
-      if (this.stopped || generation !== this.launchGeneration) return;
+      if (this.stopped) return;
       if (role.unavailable || !role.profileId) return this.fail(this.reasonText(role.reasons), null, undefined, "role");
-      if (!this.guideApi.observePresentation) return this.fail(hostTexts().desktopLaunchUnsupported, null, undefined, "launch");
-      if (this.readOnlyLaunch) {
-        if (!this.guideApi.desktopLaunchState) return this.fail(hostTexts().desktopLaunchUnsupported, null, undefined, "reload-surface");
-        const snapshot = await this.guideApi.desktopLaunchState();
-        if (this.stopped || generation !== this.launchGeneration) return;
-        await this.applyLaunch(snapshot, generation);
-        return;
-      }
-      if (!this.guideApi.beginDesktopLaunch || !this.guideApi.desktopLaunchState) return this.fail(hostTexts().desktopLaunchUnsupported, null, undefined, "launch");
-      const snapshot = await this.guideApi.beginDesktopLaunch();
-      if (this.stopped || generation !== this.launchGeneration) return;
-      await this.applyLaunch(snapshot, generation);
+      await this.launch.start();
     } catch (error) {
-      if (!this.stopped && generation === this.launchGeneration) this.fail(hostErrorDetail(error), null, undefined, this.readOnlyLaunch ? "reload-surface" : "launch", error);
+      if (!this.stopped) this.fail(hostErrorDetail(error), null, undefined, this.readOnlyLaunch ? "reload-surface" : "launch", error);
     }
   }
-  private resolveFirstDirectory(): void {
-    const resolve = this.firstDirectoryResolve;
-    this.firstDirectoryResolve = undefined;
-    this.firstDirectoryReject = undefined;
-    resolve?.();
-  }
-
-  private rejectFirstDirectory(error: unknown): void {
-    const reject = this.firstDirectoryReject;
-    this.firstDirectoryResolve = undefined;
-    this.firstDirectoryReject = undefined;
-    reject?.(error);
-  }
-
-  private abortDirectoryStream(): void {
-    this.directoryVersion++;
-    this.directoryController?.abort();
-    this.directoryController = undefined;
-    clearTimeout(this.directoryWatchdog);
-    this.directoryWatchdog = undefined;
-  }
-
-  private openDirectoryStream(): void {
-    if (this.stopped || this.state.phase === "failed" || this.state.phase === "service-stopped") return;
-    if (!this.guideApi.observePresentation) { this.fail(hostTexts().desktopLaunchUnsupported, null, undefined, "launch"); return; }
-    if (this.visibilityDocument?.visibilityState === "hidden") return;
-    this.abortDirectoryStream();
-    const controller = new AbortController();
-    this.directoryController = controller;
-    const version = this.directoryVersion;
-    this.armDirectoryWatchdog(controller);
-    void this.consumeDirectoryStream(controller, version);
-  }
-
-  private armDirectoryWatchdog(controller: AbortController): void {
-    clearTimeout(this.directoryWatchdog);
-    this.directoryWatchdog = setTimeout(() => {
-      if (this.directoryController === controller && !controller.signal.aborted && !this.stopped) {
-        this.fail(hostTexts().directoryStreamStalled, null, undefined, "directory-stream");
-      }
-    }, 45_000);
-  }
-
-  private async consumeDirectoryStream(controller: AbortController, version: number): Promise<void> {
-    try {
-      for await (const item of this.guideApi.observePresentation!(controller.signal)) {
-        if (this.directoryController !== controller || controller.signal.aborted || this.stopped) return;
-        this.armDirectoryWatchdog(controller);
-        if (item.type !== "snapshot") continue;
-        const snapshot = parsePortalSnapshot(item.snapshot);
-        if (!snapshot) throw Error("presentation snapshot rejected");
-        if (this.acceptedDirectoryMismatch(snapshot)) {
-          const error = Error("presentation snapshot launch identity changed");
-          this.fail(hostTexts().launchObservationEnded, null, undefined, "directory-stream", error);
-          return;
-        }
-        if (this.state.inventory && snapshot.serviceEpoch !== this.state.inventory.serviceEpoch) throw Error("presentation snapshot epoch changed");
-        if (version === this.directoryVersion) {
-          this.patch({ phase: "ready", inventory: snapshot });
-          this.directoryStreamNeeded = false;
-          this.resolveFirstDirectory();
-        }
-      }
-      if (this.directoryController === controller && !controller.signal.aborted && !this.stopped) {
-        const error = Error("The Spaces service state stream ended.");
-        this.fail(hostErrorDetail(error), null, undefined, "directory-stream", error);
-      }
-    } catch (error) {
-      if (this.directoryController !== controller || controller.signal.aborted || this.stopped) return;
-      this.fail(hostErrorDetail(error), null, undefined, "directory-stream", error);
-    }
-  }
-
-  private async applyLaunch(snapshot: DesktopLaunchState, generation: number) {
-    if (this.stopped || generation !== this.launchGeneration) return;
-    // A live observer reports the change and stops. A replaced generation never reaches here.
-    if (!this.acceptsLaunch(snapshot)) { this.fail(hostTexts().launchObservationEnded, null, undefined, "launch"); return; }
-    const phase = snapshot.phase;
-    if (LAUNCH_BUSY.has(phase)) {
-      this.patch({ phase });
-      this.scheduleLaunchPoll(generation);
-      return;
-    }
-    this.launchSettled = true;
-    clearTimeout(this.launchTimer);
-    if (phase === "ready") {
-      this.directoryStreamNeeded = true;
-      this.firstDirectory = new Promise<void>((resolvePromise, rejectPromise) => {
-        this.firstDirectoryResolve = resolvePromise;
-        this.firstDirectoryReject = rejectPromise;
-      });
-      this.openDirectoryStream();
-      try { await this.firstDirectory; }
-      catch { return; }
-      if (this.stopped || generation !== this.launchGeneration || this.state.phase !== "ready") return;
-      this.consumeIntent();
-      return;
-    }
-    if (phase === "failed") { this.failLaunch(snapshot); return; }
-    if (phase === "stopped") { this.finishStopped(snapshot); return; }
-    if (phase === "idle") { this.patch({ phase: "idle" }); return; }
-    this.fail(hostTexts().desktopLaunchUnsupported, null, undefined, "launch");
-  }
-  private acceptsLaunch(snapshot: DesktopLaunchState): boolean {
-    if (snapshot.operationId) {
-      if (this.launchOperationId && snapshot.operationId !== this.launchOperationId) return false;
-      this.launchOperationId = snapshot.operationId;
-    }
-    if (snapshot.serviceEpoch) {
-      if (this.launchEpoch && snapshot.serviceEpoch !== this.launchEpoch) return false;
-      this.launchEpoch = snapshot.serviceEpoch;
-    }
-    if (snapshot.managerId) {
-      if (this.launchManagerId && snapshot.managerId !== this.launchManagerId) return false;
-      this.launchManagerId = snapshot.managerId;
-    }
-    return true;
-  }
-  /** First and later inventories stay on the launch epoch and manager already accepted. */
-  private acceptedDirectoryMismatch(snapshot: PortalSnapshot): boolean {
-    return (this.launchEpoch !== null && snapshot.serviceEpoch !== this.launchEpoch) ||
-      (this.launchManagerId !== null && snapshot.managerId !== this.launchManagerId);
-  }
-  private scheduleLaunchPoll(generation: number) {
-    clearTimeout(this.launchTimer);
-    this.launchTimer = setTimeout(() => { void this.pollLaunch(generation); }, LAUNCH_POLL_MS);
-  }
-  private async pollLaunch(generation: number) {
-    if (this.stopped || this.launchSettled || generation !== this.launchGeneration || !this.guideApi.desktopLaunchState) return;
-    try {
-      const snapshot = await this.guideApi.desktopLaunchState();
-      if (this.stopped || this.launchSettled || generation !== this.launchGeneration) return;
-      await this.applyLaunch(snapshot, generation);
-    } catch (error) {
-      if (!this.stopped && !this.launchSettled && generation === this.launchGeneration) this.fail(hostErrorDetail(error), null, undefined, "launch-poll", error);
-    }
-  }
-  private launchDiagnostics(snapshot: DesktopLaunchState): { detail: string | null; cleanupDetail: string | null; instanceRetained: boolean | null } {
-    const failure = snapshot.failure;
-    if (!failure) return { detail: this.reasonLines(snapshot.reasons), cleanupDetail: null, instanceRetained: null };
-    return {
-      detail: this.bounded(failure.primaryReason),
-      cleanupDetail: this.bounded(failure.cleanupReason),
-      instanceRetained: failure.instanceRetained === true,
-    };
-  }
-  private failLaunch(snapshot: DesktopLaunchState) {
-    const diagnostics = this.launchDiagnostics(snapshot);
-    this.fail(diagnostics.detail, null, diagnostics, "launch");
-  }
-  private finishStopped(snapshot: DesktopLaunchState) {
-    const diagnostics = this.launchDiagnostics(snapshot);
+  private finishStopped(diagnostics: LaunchDiagnostics) {
     this.intent = null; this.createIntent = false; this.detailIntentSpaceId = null; this.desiredGuest = 0;
     this.patch({ phase: "service-stopped", guide: false, selected: "current", pending: null, navigationIntent: null, createHandoff: false,
       error: null, detail: diagnostics.detail, failedAt: null, cleanupDetail: diagnostics.cleanupDetail, instanceRetained: diagnostics.instanceRetained, inventory: null });
@@ -710,10 +540,9 @@ export class NativeHostController {
     // Background discovery must not cover the main application. Keep the
     // failure terminal and inspectable; show it immediately only when the user
     // is already using or opening a Spaces surface.
-    this.launchSettled = true;
     this.intent = null; this.createIntent = false; this.detailIntentSpaceId = null; this.desiredGuest = 0;
     const guide = this.state.guide || this.state.selected !== "current" || this.state.pending !== null;
-    this.rejectFirstDirectory(cause ?? new Error(detail ?? "Directory observation failed."));
+    this.launch.settle(cause ?? new Error(detail ?? "Directory observation failed."));
     const failedAt = new Date().toISOString();
     this.patch({ phase: "failed", pending: null, operation: null, inventory: null, selected: "current", guide,
       navigationIntent: null, createHandoff: false, error: hostTexts().serviceUnavailable, detail, failedAt,
@@ -723,13 +552,13 @@ export class NativeHostController {
   }
   stop = () => {
     if (this.stopped) return;
-    this.stopped = true; this.launchGeneration++; this.launchSettled = true; this.desiredGuest = 0;
+    this.stopped = true; this.desiredGuest = 0;
     this.activityPoller?.stop();
     if (this.visibilityDocument && this.visibilityListener && typeof this.visibilityDocument.removeEventListener === "function") {
       this.visibilityDocument.removeEventListener("visibilitychange", this.visibilityListener);
     }
     this.visibilityDocument = undefined; this.visibilityListener = undefined; this.visibilityChangedAt = null;
-    this.sequence++; this.rejectFirstDirectory(new Error("Directory observation stopped.")); this.abortDirectoryStream(); clearTimeout(this.launchTimer); clearTimeout(this.selectionTimer);
+    this.sequence++; this.launch.stop(); clearTimeout(this.selectionTimer);
     clearTimeout(this.noticeTimer);
     this.transport.dispose();
   };
