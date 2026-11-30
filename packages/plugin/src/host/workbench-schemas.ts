@@ -455,6 +455,7 @@ export const workbenchGuideRoleSchema = z
     managerId: z.union([spaceIdSchema, z.null()]),
     unavailable: z.boolean(),
     reasons: reasonsSchema,
+    capabilities: z.object({ spaceActions: z.boolean(), serviceControl: z.boolean() }).strict(),
   })
   .strict();
 

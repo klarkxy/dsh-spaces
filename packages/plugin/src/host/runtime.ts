@@ -209,13 +209,21 @@ export class WorkbenchHostRuntime {
     };
   }
 
+  private mainHostCapabilities(identity: HostIdentity): WorkbenchGuideRole["capabilities"] {
+    const spaceActions = identity.confirmed && !identity.recoveryRequired && !!identity.home && identity.role === "workspace" &&
+      (identity.profileId === "web" || identity.profileId === "desktop");
+    return { spaceActions, serviceControl: spaceActions && identity.profileId === "desktop" };
+  }
+
   guideRole(): WorkbenchGuideRole {
+    const identity = this.identity;
     return {
-      role: this.identity.role,
-      profileId: this.identity.profileId,
-      managerId: this.identity.managerId,
-      unavailable: this.identity.recoveryRequired,
-      reasons: [...this.identity.reasons],
+      role: identity.role,
+      profileId: identity.profileId,
+      managerId: identity.managerId,
+      unavailable: identity.recoveryRequired,
+      reasons: [...identity.reasons],
+      capabilities: this.mainHostCapabilities(identity),
     };
   }
 
@@ -292,8 +300,7 @@ export class WorkbenchHostRuntime {
   async spaceAction(request: DesktopSpaceAction): Promise<PortalSnapshot> {
     this.assertNotRestarting();
     if (!validDesktopSpaceAction(request)) throw Error("Invalid space action.");
-    // Reuse the same verified Desktop identity gate as explicit service control.
-    this.restartOperation();
+    this.assertMainHostOperation();
     const key = resolve(this.identity.home!) + ":" + request.spaceId;
     if (spaceActions.has(key)) throw Error("A space operation is already in progress.");
     spaceActions.add(key);
@@ -306,7 +313,7 @@ export class WorkbenchHostRuntime {
   }
 
   async spaceActivity(spaceId: string, serviceEpoch: string): Promise<{ activity: "idle" | "busy" | "unknown"; generation: number }> {
-    this.assertNotRestarting(); this.restartOperation();
+    this.assertNotRestarting(); this.assertMainHostOperation();
     const state = await this.readPresentationState();
     this.snapshotFromState(state);
     const space = state.spaces.find(row => row.id === spaceId);
@@ -775,15 +782,22 @@ export class WorkbenchHostRuntime {
     if (this.restarting) throw new Error("A manual service restart is in progress.");
   }
 
+  private assertMainHostOperation(): void {
+    const identity = this.identity;
+    if (!this.mainHostCapabilities(identity).spaceActions) {
+      throw new Error("Only the confirmed main host can operate a space.");
+    }
+    if (launchIsBusy(canonicalHome(identity.home!, { allowRealHome: this.options.allowRealHome === true })) || inflight.has(resolve(identity.home!)) || initializeInflight.has(resolve(identity.home!))) throw new Error("The current launch has not finished.");
+    const denied = this.deniedInitialize();
+    if (denied) throw new Error(denied.reasons.join("\n"));
+  }
+
   private restartOperation(): DesktopServiceRestart {
     const assertDesktop = () => {
-      const identity = this.identity;
-      if (!identity.confirmed || identity.recoveryRequired || identity.profileId !== "desktop" || identity.role !== "workspace" || !identity.home) {
+      if (this.identity.profileId !== "desktop") {
         throw new Error("Only the confirmed Desktop host can manually restart the Spaces service.");
       }
-      if (launchIsBusy(canonicalHome(identity.home, { allowRealHome: this.options.allowRealHome === true })) || inflight.has(resolve(identity.home)) || initializeInflight.has(resolve(identity.home))) throw new Error("The current launch has not finished.");
-      const denied = this.deniedInitialize();
-      if (denied) throw new Error(denied.reasons.join("\n"));
+      this.assertMainHostOperation();
     };
     assertDesktop();
     return this.serviceRestart ??= new DesktopServiceRestart({

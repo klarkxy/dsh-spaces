@@ -48,7 +48,7 @@ const baseCreate = document.createElement.bind(document);
 };
 
 const api = {
-  role: async () => ({ role: "workspace" as const, profileId: "desktop", managerId: null, unavailable: false, reasons: [] as string[] }),
+  role: async () => ({ role: "workspace" as const, profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: null, unavailable: false, reasons: [] as string[] }),
   beginDesktopLaunch: async () => { counts.begin += 1; return structuredClone(launch); },
   desktopLaunchState: async () => { counts.status += 1; return structuredClone(launch); },
   presentationSnapshot: async () => {

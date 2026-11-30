@@ -56,7 +56,7 @@ function harness(t: TestContext, options: { phase?: DesktopLaunchPhase; empty?: 
   const directory: PortalSnapshot = { serviceEpoch: options.directoryEpoch ?? EPOCH, managerId: options.directoryManager === undefined ? "hub" : options.directoryManager, spaces: [] };
   const directoryStream = controlledPresentationStream(() => structuredClone(directory));
   const api = {
-    role: async () => ({ role: "workspace" as const, profileId: "desktop", managerId: options.empty ? null : "hub", unavailable: false, reasons: [] as string[] }),
+    role: async () => ({ role: "workspace" as const, profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: options.empty ? null : "hub", unavailable: false, reasons: [] as string[] }),
     beginDesktopLaunch: async () => {
       calls.begin++;
       const record = options.holdBegin ? await begun.promise : structuredClone(launch);
@@ -282,7 +282,7 @@ test("a missing launch observation interface fails without claiming the service 
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let begins = 0;
   const missing = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     beginDesktopLaunch: async () => { begins++; return launchRecord("ready"); },
     presentationSnapshot: async () => { throw Error("must not read"); },
     initialize: async () => { throw Error("must not initialize"); },
@@ -325,7 +325,7 @@ test("a confirmed manual restart returns a new controller for the supplied recor
   let begins = 0;
   let launch = launchRecord("failed", { operationId: "launch-one", serviceEpoch: null, reasons: ["first launch failed"] });
   const api = {
-    role: async () => ({ role: "workspace" as const, profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] as string[] }),
+    role: async () => ({ role: "workspace" as const, profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] as string[] }),
     beginDesktopLaunch: async () => {
       begins++;
       launch = begins === 1
@@ -470,7 +470,7 @@ test("hidden aborts the directory stream, visible reopens it, and stop aborts th
   };
   const stream = controlledPresentationStream(() => ({ serviceEpoch: EPOCH, managerId: "hub", spaces: [] }));
   const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     beginDesktopLaunch: async () => launchRecord("ready"),
     desktopLaunchState: async () => launchRecord("ready"),
     presentationSnapshot: async () => { throw Error("must not read"); },
@@ -525,7 +525,7 @@ function silentStreamHarness(reports: Array<{ stage?: string }>) {
   const stream = silentPresentationStream();
   const calls = { portal: 0, acquire: 0 };
   const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     beginDesktopLaunch: async () => launchRecord("ready"),
     desktopLaunchState: async () => launchRecord("ready"),
     presentationSnapshot: async () => { throw Error("must not read"); },
@@ -580,7 +580,7 @@ test("reloadSurface reads launch state and directory without calling beginDeskto
   let directoryShouldFail = true;
   let begins = 0, statuses = 0, directories = 0, restarts = 0, initializes = 0;
   const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     beginDesktopLaunch: async () => { begins++; return launchRecord("ready"); },
     desktopLaunchState: async () => { statuses++; return launchRecord("ready"); },
     presentationSnapshot: async () => {
@@ -635,7 +635,7 @@ test("reloadSurface refuses when launch is not ready, manager is not running, or
   let directoryFail = true;
   const reports: unknown[] = [];
   const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: roleUnavailable, reasons: roleUnavailable ? ["host-blocked"] : [] }),
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: roleUnavailable, reasons: roleUnavailable ? ["host-blocked"] : [] }),
     beginDesktopLaunch: async () => launchRecord("ready"),
     desktopLaunchState: async () => launchRecord(launchPhase),
     presentationSnapshot: async () => {

@@ -22,6 +22,8 @@ export interface WorkbenchGuideRole {
   managerId: string | null;
   unavailable: boolean;
   reasons: string[];
+  /** What this host may do; presentation never grants rights, the host re-checks each call. */
+  capabilities: { spaceActions: boolean; serviceControl: boolean };
 }
 
 export interface WorkbenchBootstrapResult {

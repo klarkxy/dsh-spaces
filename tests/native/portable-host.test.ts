@@ -90,7 +90,7 @@ test("the portable rail marks each space button green when working and yellow wh
   const { renderToStaticMarkup } = await import("react-dom/server");
   const f = fixture();
   Object.assign(f.controller, {
-    ui: { phase: "ready", role: { role: "workspace", profileId: "entry", managerId: "spaces-hub", unavailable: false, reasons: [] },
+    ui: { phase: "ready", role: { role: "workspace", profileId: "entry", capabilities: { spaceActions: false, serviceControl: false }, managerId: "spaces-hub", unavailable: false, reasons: [] },
       inventory: { serviceEpoch: epoch, managerId: "spaces-hub", spaces: [
         { id: "spaces-hub", displayName: "Manager", generation: 1, status: "running" },
         { id: "alpha", displayName: "Alpha", generation: 1, status: "running", attention: "required", working: "busy" },
@@ -197,7 +197,7 @@ function fixture(origin = parentOrigin, hasManager = true) {
   const env: HostShellEnvironment = { origin: () => origin, channel: () => channel,
     setTimeout: fn => { timers.set(++timer, fn); return timer as never; }, clearTimeout: id => { timers.delete(id as never); } };
   const guide: WorkbenchGuideApi = {
-    role: async () => { calls.push("role"); return { role: "workspace" as const, profileId: "entry", managerId: hasManager ? "spaces-hub" : null, unavailable: false, reasons: [] }; },
+    role: async () => { calls.push("role"); return { role: "workspace" as const, profileId: "entry", capabilities: { spaceActions: false, serviceControl: false }, managerId: hasManager ? "spaces-hub" : null, unavailable: false, reasons: [] }; },
     bootstrap: async () => { throw new Error("not used by renderer"); },
     returnTarget: async () => { throw new Error("must not navigate"); },
     initialize: async () => { calls.push("initialize"); return { ok: true, connected: true, unavailable: false, origin: "http://127.0.0.1:3088", path: "/bootstrap/never-navigate", managerId: "spaces-hub", reasons: [] }; },
@@ -526,7 +526,7 @@ test("unavailable role and portal retain their reported reason", async () => {
     const f = fixture();
     if (stage === "role") f.guide.role = async () => {
       f.calls.push("role");
-      return { role: "workspace", profileId: "entry", managerId: "spaces-hub", unavailable: true, reasons: ["Host ownership is ambiguous."] };
+      return { role: "workspace", profileId: "entry", capabilities: { spaceActions: false, serviceControl: false }, managerId: "spaces-hub", unavailable: true, reasons: ["Host ownership is ambiguous."] };
     };
     else f.guide.portalTarget = async () => {
       f.calls.push("portalTarget");

@@ -340,7 +340,7 @@ test("DOM: stale rail and adjacent clicks enter once while preserving native DOM
   const supervisor=await startWorkbenchHttp(runtime);supervisorOrigin=supervisor.origin;t.after(()=>supervisor.close());
   const parent=await serve(async(req,res)=>{
     if(req.url==="/client.js"){res.writeHead(200,{"content-type":"text/javascript"});res.end(js);return;}
-    if(req.url==="/guide/role"){calls.push("guide:role");json(res,{role:"workspace",profileId:"entry",managerId:"spaces-hub",unavailable:false,reasons:[]});return;}
+    if(req.url==="/guide/role"){calls.push("guide:role");json(res,{role:"workspace",profileId:"entry",capabilities:{spaceActions:false,serviceControl:false},managerId:"spaces-hub",unavailable:false,reasons:[]});return;}
     if(req.url==="/guide/portal"){
       calls.push("guide:portal");const audience=await body(req);
       const path=await mintSupervisorPortal(fetch,{origin:supervisorOrigin,bearer:"fixture-bearer"} as never,audience);
@@ -474,7 +474,7 @@ test("DOM: terminal portal causes retain exact iframe authentication and never r
   const parent = await serve(async (req, res) => {
     if (req.url === "/client.js") { res.writeHead(200, { "content-type": "text/javascript" }); res.end(js); return; }
     if (req.url === "/guide/role") {
-      json(res, { role: "workspace", profileId: "entry", managerId: "spaces-hub", unavailable: false, reasons: [] }); return;
+      json(res, { role: "workspace", profileId: "entry", capabilities: { spaceActions: false, serviceControl: false }, managerId: "spaces-hub", unavailable: false, reasons: [] }); return;
     }
     if (req.url === "/guide/portal") {
       portalMints++; const audience = await body(req);
@@ -658,7 +658,7 @@ test("DOM: mountNativeHostOverlay handles slot unmount/remount, same-commit key 
         import { presentationStreamFromRead } from "./tests/helpers/presentation-stream.ts";
         const launch = { operationId: "launch-one", phase: "ready" as const, serviceEpoch: ${JSON.stringify(EPOCH)}, managerId: "hub", reasons: [] as string[], failure: null };
         const guide = {
-          role: async () => ({ role: "workspace" as const, profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] as string[] }),
+          role: async () => ({ role: "workspace" as const, profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] as string[] }),
           beginDesktopLaunch: async () => { await fetch("/begin", { method: "POST" }); return launch; },
           desktopLaunchState: async () => launch,
           presentationSnapshot: async () => {

@@ -10,7 +10,7 @@ const readyLaunch = {
   operationId: "launch-one", phase: "ready" as const, serviceEpoch: "aa".repeat(32), managerId: "hub", reasons: [] as string[], failure: null,
 };
 const controller = new NativeHostController({
-  role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
   beginDesktopLaunch: async () => readyLaunch,
   desktopLaunchState: async () => readyLaunch,
   presentationSnapshot: async () => {
