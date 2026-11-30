@@ -3,12 +3,10 @@ import type { ClientFailureStage, DesktopLaunchState, WorkbenchGuideApi } from "
 import { publicGuideDetail } from "../guide-detail";
 import { hostTexts } from "./host-texts";
 import { hostErrorDetail } from "./host-error-detail";
-import type { NativeState } from "./native-controller";
+import type { HostLaunch, LaunchDiagnostics, LaunchSink } from "./host-shell-core";
 
 const LAUNCH_POLL_MS = 1500;
 const LAUNCH_BUSY = new Set<DesktopLaunchState["phase"]>(["discovering", "preparing", "launching", "starting", "connecting"]);
-
-export type LaunchDiagnostics = { detail: string | null; cleanupDetail: string | null; instanceRetained: boolean | null };
 
 function reasonLines(reasons: string[] | undefined): string | null {
   const lines = (reasons ?? []).map(item => publicGuideDetail(item)).filter(Boolean);
@@ -31,26 +29,7 @@ export function launchDiagnostics(snapshot: DesktopLaunchState): LaunchDiagnosti
   };
 }
 
-/** What the launch policy may observe and change on the host shell core. */
-export interface LaunchSink {
-  readonly stopped: boolean;
-  readonly phase: NativeState["phase"];
-  readonly inventory: PortalSnapshot | null;
-  /** The document is hidden (the controller's visibilityDocument state). */
-  readonly hidden: boolean;
-  /** Busy launch phases and "idle": `patch({ phase })`. */
-  setPhase(phase: DesktopLaunchState["phase"]): void;
-  /** One accepted directory snapshot: `patch({ phase: "ready", inventory: snapshot })`. */
-  directory(snapshot: PortalSnapshot): void;
-  /** The first directory after a ready launch was accepted: controller runs `consumeIntent()` if `!stopped && phase === "ready"`. */
-  ready(): void;
-  /** Launch record says stopped: the old `finishStopped(diagnostics)` body. */
-  serviceStopped(diagnostics: LaunchDiagnostics): void;
-  /** Terminal failure: controller `fail(detail, null, diagnostics, stage, cause)`. */
-  fail(detail: string | null, diagnostics: { cleanupDetail: string | null; instanceRetained: boolean | null } | undefined, stage: ClientFailureStage, cause?: unknown): void;
-}
-
-export class DesktopLaunchPolicy {
+export class DesktopLaunchPolicy implements HostLaunch {
   private directoryController?: AbortController;
   private directoryWatchdog?: ReturnType<typeof setTimeout>;
   private firstDirectory?: Promise<void>;

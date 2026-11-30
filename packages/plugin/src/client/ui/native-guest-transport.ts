@@ -4,6 +4,7 @@ import type { ClientFailureStage, WorkbenchGuideApi, WorkbenchReturnTarget } fro
 import { createNavDiag, parseNavDiag, type NavDiagRecord } from "../../../../../src/shared/nav-diag";
 import { hostTexts } from "./host-texts";
 import { hostErrorDetail } from "./host-error-detail";
+import type { HostSurfaceTransport, SurfaceTransportEvents } from "./host-shell-core";
 
 /** The desktop browser bridge offered by the official Desktop host. */
 export interface DesktopBrowserBridge {
@@ -23,23 +24,8 @@ export function desktopBrowserBridge(root: typeof globalThis = globalThis): Desk
     carrier?.protocolVersion === 1 && typeof carrier.browser?.acquire === "function" && typeof carrier.browser.release === "function" ? carrier.browser : null;
 }
 
-export interface SurfaceTransportEvents {
-  /** The portal acknowledged `#selected/<requestId>/<target>`. */
-  selected(requestId: number, target: NativeSpaceTarget): void;
-  /** The portal answered `#rejected/<requestId>/<target>`. */
-  rejected(requestId: number, target: NativeSpaceTarget): void;
-  /** The portal asked for `#service-stop-preview/<n>`. */
-  serviceStopPreview(): void;
-  /** `#failed` (null) or a parsed `#failed...` fragment (parse result, may be null). */
-  portalFailed(failure: PortalFailure | null): void;
-  /** A same-document intent load was rejected and its fragment is not committed. */
-  intentHandoffFailed(kind: "create" | "detail"): void;
-  /** Guest-side terminal failure. */
-  fail(detail: string | null, stage: ClientFailureStage, cause?: unknown): void;
-}
-
 /** One native guest, one lifetime. It has no Node API or product script execution channel. */
-export class NativeGuestTransport {
+export class NativeGuestTransport implements HostSurfaceTransport {
   private guest?: Guest;
   private lease?: string;
   private opening?: Promise<void>;
