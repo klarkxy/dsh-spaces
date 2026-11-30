@@ -23,7 +23,7 @@
   - [x] D3f：#29 侧栏与宿主控制器合并为 `HostShellCore` + 传输/启动策略（Desktop：`NativeGuestTransport`/`DesktopLaunchPolicy`；Web：`WebPortalSurface`）与共用 `SpacesRail`/`HostShellView`；Web 门户改用系统界面与 `@settings`/意图消息；Web 主宿主可点击启动、右键启停（`capabilities.spaceActions`），整服务启停仍只限 Desktop。真实 Desktop/Web 待验。
   - [x] D2a：支持区间降为 Node 24.9+（24.x）或 26.x，对齐官方宿主下限；CI 改为 24.9.0/26.10.0。
   - [x] D2b-1：源码字符串门禁改为运行时行为断言或删除（已有行为覆盖）；保留 core 依赖边界、web 写路径与 `--dsw-*` token 三处静态 lint，包预检仍检查制品默认日志级别。
-  - [x] D2b-2：维护服务六层继承改为组合，`WorkbenchMaintenance` 公有 API 与执行语义不变；维护用例与 recovery 通过，满载目标命令中三例网络夹具/端口分配计时敏感失败单独运行通过。客户端 `WorkbenchController` 九层链随 #29 状态内核一并重构。
+  - [x] D2b-2：维护服务六层继承改为组合，`WorkbenchMaintenance` 公有 API 与执行语义不变；维护用例与 recovery 通过，满载目标命令中三例网络夹具/端口分配计时敏感失败单独运行通过。客户端 `WorkbenchController`（工作台 store）九层单线链仍在，#29 的宿主内核合并未涉及它；待改为组合（`WorkbenchContext` + 各 part 协作者 + facade），是 #30 剩余的验收项。
   - [x] D2c：view-bridge 归档改由构建期确定性生成并随组件组校验/分发，冷启动不再运行 `npm pack` 或下载私有 Node。
   - [x] D2d：诊断日志仍同步写入，但目录校验与归档修剪降为首次/轮换/失败后，减少逐行 syscall。
   - [x] D2e：CI pnpm store 改为稳定路径并缓存；保留根私有 wrapper、packages/plugin 与 hoisted 拓扑，因为 Git 根安装依赖根包 prepare/files 白名单且测试/官方 profile 布局依赖扁平 node_modules。
