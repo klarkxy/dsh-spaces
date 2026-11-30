@@ -12,6 +12,7 @@ export interface WorkbenchAppProps {
   homeUrl?: string;
   contained?: boolean;
   nativeSurface?: boolean;
+  relayServiceStop?: boolean;
   surfaceView?: SpaceSurfaceView;
   /** Read-only observation of accepted service state; never mutates the state stream. */
   onState?: (state: WorkbenchState) => void;
@@ -22,7 +23,7 @@ export interface WorkbenchAppProps {
  * Production workbench root. Hosts inject a real WorkbenchApi.
  * Closing a tab does not call shutdown; that is an explicit settings action.
  */
-export function WorkbenchApp({ api, env, homeUrl, contained = false, nativeSurface = false, surfaceView, onState, onError }: WorkbenchAppProps): ReactElement {
+export function WorkbenchApp({ api, env, homeUrl, contained = false, nativeSurface = false, relayServiceStop = false, surfaceView, onState, onError }: WorkbenchAppProps): ReactElement {
   const controller = useMemo(
     () => new WorkbenchController(api, contained ? { ...env, disableAutoRestore: true } : env),
     [api, env, contained],
@@ -49,7 +50,7 @@ export function WorkbenchApp({ api, env, homeUrl, contained = false, nativeSurfa
     }, nativeSurface ? setSystemPage : undefined);
   }, [controller, contained, surfaceView, nativeSurface]);
   return <WorkbenchView contained={contained} nativeSurface={nativeSurface} systemPage={systemPage} ui={ui} controller={controller}
-    requestServiceStop={nativeSurface && surfaceView ? () => window.parent.postMessage({ source: "dsh-spaces-surface", type: "service-stop-preview",
+    requestServiceStop={relayServiceStop && surfaceView ? () => window.parent.postMessage({ source: "dsh-spaces-surface", type: "service-stop-preview",
       serviceEpoch: surfaceView.serviceEpoch, spaceId: surfaceView.spaceId, generation: surfaceView.generation, channel: surfaceView.channel }, surfaceView.parentOrigin) : undefined}
     homeUrl={homeUrl} />;
 }

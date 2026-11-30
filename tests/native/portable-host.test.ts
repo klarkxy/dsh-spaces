@@ -150,7 +150,8 @@ test("live HTTP portal mint requires Node credentials and exact origin; grants n
     cookieName: () => "operator", sessionCookie: () => "test-session", sessionEquals: value => value === "test-session",
     consumeBootstrapToken: () => false, hostBearerEquals: value => value === "test-host-bearer",
     supervisorOrigin: () => origin, managerOrigin: () => "http://127.0.0.1:3091", isWorkspaceOrigin: value => value === parentOrigin,
-    dispatch: async () => inventory, workbenchSurface: () => null, mintHandoff: () => "", readWorkbenchAppAsset: () => null,
+    dispatch: async () => inventory, mintHandoff: () => "", readWorkbenchAppAsset: () => null,
+    workbenchSurface: () => ({ parentOrigin, serviceEpoch: epoch, spaceId: "spaces-hub", generation: 1, channel }),
     viewEntry: async () => ({ setCookies: [], location: "http://127.0.0.1:3091/" }),
   };
   const server = await startWorkbenchHttp(runtime); origin = server.origin;
@@ -189,6 +190,22 @@ test("live HTTP portal mint requires Node credentials and exact origin; grants n
   assert.equal(native.status, 200);
   assert.match(native.headers.get("content-security-policy")!, /frame-ancestors 'none'$/);
   assert.match(await native.text(), /const native = true/);
+  const readConfig = (html: string) => JSON.parse(html.match(/<script type="application\/json" id="dsh-spaces-workbench-config">([\s\S]*?)<\/script>/)![1]!) as Record<string, unknown>;
+  const systemPage = await fetch(`${origin}/workbench/${channel}?system=1`, { headers: { cookie: "operator=test-session" } });
+  assert.equal(systemPage.status, 200);
+  assert.match(systemPage.headers.get("content-security-policy")!, new RegExp(`frame-ancestors 'self' ${parentOrigin.replaceAll(".", "\.")}$`));
+  assert.deepEqual(readConfig(await systemPage.text()), {
+    surface: { parentOrigin, serviceEpoch: epoch, spaceId: "spaces-hub", generation: 1, channel },
+    contained: true, native: false, system: true,
+  });
+  const nativeWorkbench = await fetch(`${origin}/workbench/${channel}?native=1`, { headers: { cookie: "operator=test-session" } });
+  assert.equal(nativeWorkbench.status, 200);
+  assert.match(nativeWorkbench.headers.get("content-security-policy")!, /frame-ancestors 'self'$/);
+  const nativeConfig = readConfig(await nativeWorkbench.text());
+  assert.equal(nativeConfig.native, true);
+  assert.equal(nativeConfig.system, true);
+  assert.equal((await fetch(`${origin}/workbench/${channel}?system=0`, { headers: { cookie: "operator=test-session" } })).status, 400);
+  assert.equal((await fetch(`${origin}/workbench/${channel}?system=1&system=1`, { headers: { cookie: "operator=test-session" } })).status, 400);
   assert.equal((await fetch(origin + "/api/workbench/state", { method: "POST", headers: { cookie: "operator=test-session", origin: parentOrigin }, body: "{}" })).status, 403);
 });
 
@@ -222,7 +239,7 @@ test("real Web portal selection failure is accepted immediately by the strict ho
     fetch: () => new Promise(() => {}), setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {},
   });
   assert.equal(sent.length, 1);
-  assert.equal(Object.keys(sent[0]).sort().join(','), 'channel,requestId,source,type');
+  assert.equal(Object.keys(sent[0]).sort().join(','), 'channel,requestId,source,target,type');
   f.controller.handleMessage({ source: f.frame, origin: 'http://127.0.0.1:3088', data: sent[0] });
   assert.equal(f.controller.getSnapshot().pending, null);
   assert.equal(f.controller.getSnapshot().error, 'entry');
@@ -243,9 +260,9 @@ test("presentation attaches once without management or top-level handoff; source
   assert.equal(f.controller.getSnapshot().phase, "ready");
   f.controller.select("alpha"); const requestId = f.messages[0].requestId;
   assert.equal(f.controller.getSnapshot().visible, "current");
-  f.controller.handleMessage(f.event({ type: "selected", requestId, spaceId: "alpha", extra: true }));
+  f.controller.handleMessage(f.event({ type: "selected", requestId, target: "alpha", extra: true }));
   assert.equal(f.controller.getSnapshot().visible, "current");
-  f.controller.handleMessage(f.event({ type: "selected", requestId, spaceId: "alpha" }));
+  f.controller.handleMessage(f.event({ type: "selected", requestId, target: "alpha" }));
   assert.equal(f.controller.getSnapshot().visible, "portal");
   assert.equal(f.controller.getSnapshot().selected, "alpha");
   f.controller.showCurrent();
@@ -258,13 +275,13 @@ test("cached stopped rows reach manager authority, latest click wins, and failed
   const f = fixture(); f.controller.start(); await tick(); f.controller.registerFrame(f.frame);
   f.controller.handleMessage(f.event({ type: "state", snapshot: inventory }));
   f.controller.select("beta"); assert.equal(f.messages.length, 1); assert.equal(f.controller.getSnapshot().error, null);
-  assert.equal(f.messages[0].spaceId, "beta");
+  assert.equal(f.messages[0].target, "beta");
   f.controller.select("alpha"); const old = f.messages[1].requestId;
   f.controller.select(null); const current = f.messages[2].requestId;
-  f.controller.handleMessage(f.event({ type: "selected", requestId: old, spaceId: "alpha" }));
+  f.controller.handleMessage(f.event({ type: "selected", requestId: old, target: "alpha" }));
   assert.equal(f.controller.getSnapshot().pending, current);
   f.controller.showCurrent();
-  f.controller.handleMessage(f.event({ type: "selected", requestId: current, spaceId: null }));
+  f.controller.handleMessage(f.event({ type: "selected", requestId: current, target: "@settings" }));
   assert.equal(f.controller.getSnapshot().visible, "current");
   f.controller.handleMessage(f.event({ type: "failed", failure: { reason: "manager-disconnected" } }));
   assert.equal(f.controller.getSnapshot().phase, "failed"); assert.equal(f.controller.getSnapshot().portal, null);
@@ -668,8 +685,9 @@ function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
     source: frame.contentWindow, origin: managerOrigin,
     data: { serviceEpoch: view.serviceEpoch, spaceId: view.spaceId, generation: view.generation, channel: view.channel, source: "dsh-spaces-view", ...data }, ...overrides,
   });
-  const select = (spaceId = "alpha", requestId = 1) => listeners.get("message")!({ source: parent, origin: parentOrigin,
-    data: { source: "dsh-spaces-portal-parent", channel, type: "select", requestId, spaceId } });
+  const parentMessage = (data: object) => listeners.get("message")!({ source: parent, origin: parentOrigin, data });
+  const select = (spaceId: string | null = "alpha", requestId = 1, extra: object = {}) => parentMessage({
+    source: "dsh-spaces-portal-parent", channel, type: "select", requestId, target: spaceId, ...extra });
   const flush = async () => { for (let index = 0; index < 6; index += 1) await tick(); };
   const triggerRefresh = () => {
     eventStreams.at(-1)?.pushState();
@@ -696,7 +714,7 @@ function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
     document.visibilityState = visibilityState;
     for (const fn of [...(documentListeners.get("visibilitychange") ?? [])]) fn({});
   };
-  return { sent, forwarded, requests, timers, frame, view, message, select, refresh, triggerRefresh, flush, advance, fireTimeout, setVisibility,
+  return { sent, forwarded, requests, timers, frame, view, message, parentMessage, select, refresh, triggerRefresh, flush, advance, fireTimeout, setVisibility,
     removed: () => removed, setState: (next: unknown) => { state = next; }, state: () => state as any,
     pushState: () => eventStreams.at(-1)!.pushState(), endStateStream: () => eventStreams.at(-1)!.end(), eventStreams,
     eventsResponse: () => openEventStream(),
@@ -714,6 +732,49 @@ test("portal forwards a cached stopped member once for current manager authoriza
   p.select("spaces-hub", 2); p.select("unknown", 3);
   assert.equal(p.forwarded.length, 1);
   assert.equal(p.sent.filter(message => message.type === "selection-failed").length, 2);
+});
+
+test("web portal forwards system settings selections, generation hints and closed intents", async () => {
+  const p = portalFixture(); await tick();
+  p.select(null, 1);
+  p.select("@settings", 2, { token: "private" });
+  await tick();
+  assert.equal(p.forwarded.length, 0);
+  assert.equal(p.sent.some(message => message.type === "selection-failed"), false);
+
+  p.select("@settings", 3); await tick();
+  p.message({ state: "ready" });
+  p.message({ source: "dsh-spaces-surface", type: "ready" });
+  assert.equal((p.frame as unknown as { src: string }).src, `/workbench/${channel}?system=1`);
+  assert.equal(p.forwarded.length, 1);
+  assert.equal(p.forwarded[0].target, "@settings");
+  assert.equal(p.forwarded[0].requestId, 3);
+  assert.equal("targetGeneration" in p.forwarded[0], false);
+
+  p.parentMessage({ source: "dsh-spaces-portal-parent", channel, type: "intent", intent: "create", requestId: 1 });
+  assert.equal(p.forwarded.length, 1, "an intent before the completed settings selection is ignored");
+  p.message({ source: "dsh-spaces-surface", type: "selected", requestId: 3, target: "@settings" });
+  const answer = p.sent.find(message => message.type === "selected");
+  assert.equal(Object.keys(answer).sort().join(","), "channel,requestId,source,target,type");
+  assert.deepEqual(JSON.parse(JSON.stringify(answer)), { source: "dsh-spaces-portal", channel, type: "selected", requestId: 3, target: "@settings" });
+
+  p.parentMessage({ source: "dsh-spaces-portal-parent", channel, type: "intent", intent: "create", requestId: 2 });
+  assert.equal(p.forwarded.length, 2);
+  assert.equal(p.forwarded[1].intent, "create");
+  assert.equal(p.forwarded[1].requestId, 2);
+  p.parentMessage({ source: "dsh-spaces-portal-parent", channel, type: "intent", intent: "create", requestId: 2 });
+  assert.equal(p.forwarded.length, 2, "a repeated create intent is ignored");
+  p.parentMessage({ source: "dsh-spaces-portal-parent", channel, type: "intent", intent: "detail", requestId: 3, spaceId: "alpha" });
+  assert.equal(p.forwarded.length, 3);
+  assert.equal(p.forwarded[2].intent, "detail");
+  assert.equal(p.forwarded[2].targetSpaceId, "alpha");
+  p.parentMessage({ source: "dsh-spaces-portal-parent", channel, type: "intent", intent: "detail", requestId: 3, spaceId: "alpha" });
+  assert.equal(p.forwarded.length, 3, "a repeated detail intent is ignored");
+
+  p.select("alpha", 9, { targetGeneration: 2 });
+  assert.equal(p.forwarded.length, 4);
+  assert.equal(p.forwarded[3].target, "alpha");
+  assert.equal(p.forwarded[3].targetGeneration, 2);
 });
 
 test("portal failure DTO rejects arbitrary codes, credentials, URLs and unbounded status", () => {
@@ -1014,7 +1075,7 @@ test("host rail shows active creations and keeps seen failed ones until dismisse
   f.controller.handleMessage(f.event({ type: "state", snapshot: { ...inventory, creating: [running] } }));
   f.controller.openCreation(f.controller.visibleCreations()[0]);
   assert.equal((f.messages.at(-1) as { type?: string; spaceId?: string | null }).type, "select");
-  assert.equal((f.messages.at(-1) as { spaceId?: string | null }).spaceId, null);
+  assert.equal((f.messages.at(-1) as { target?: string }).target, "@settings");
   f.controller.stop();
 });
 

@@ -77,8 +77,8 @@ const projectSpaceCreations = ${projectSpaceCreations.toString()};
 const parseNativeCreateIntent = ${parseNativeCreateIntent.toString()};
 const parseNativeDetailIntent = ${parseNativeDetailIntent.toString()};
 const parseNativeSpaceHash = ${parseNativeSpaceHash.toString()};
-let lastNativeRequest = 0, lastNativeIntent = 0, serviceStopPreview = 0;
-let lastNativeTarget = null;
+let lastNativeRequest = 0, lastIntent = 0, serviceStopPreview = 0;
+let lastTarget = null;
 let stopped = false, preparing = false, selectionTimer, readyTimer;
 let snapshot = null, managerView = null, frame = null, managerReady = false, viewReady = false, surfaceReady = false, pending = null, forwarded = null;
 const lifetime = new AbortController();
@@ -270,7 +270,7 @@ function stateVisibilityChanged() {
     if (snapshot !== null) abortStateStream();
   } else if (!stateStreamController) void openStateStream();
 }
-const rejected = (requestId, spaceId = pending?.spaceId) => send("selection-failed", { requestId, ...(native ? { spaceId } : {}) });
+const rejected = (requestId, spaceId = pending?.spaceId) => send("selection-failed", { requestId, ...(native ? { spaceId } : { target: spaceId }) });
 function forwardSelection() {
   if (!managerReady || !frame || !pending || stopped || forwarded === pending) return;
   const request = pending;
@@ -301,7 +301,7 @@ async function ensureManager() {
     frame.title = "Spaces workbench";
     frame.referrerPolicy = "no-referrer";
     frame.allow = "clipboard-write";
-    frame.src = "/workbench/" + audience.channel + (native ? "?native=1" : "");
+    frame.src = "/workbench/" + audience.channel + (native ? "?native=1" : "?system=1");
     frame.addEventListener("load", () => {
       navEmit("iframe-load");
       if (stopped) return;
@@ -321,7 +321,7 @@ window.addEventListener("message", event => {
       message.serviceEpoch === managerView.serviceEpoch && message.spaceId === managerView.spaceId &&
       message.generation === managerView.generation && message.channel === managerView.channel) {
     // A request to SHOW a Desktop confirmation, never authority to stop anything.
-    if (native && managerReady && !pending && lastNativeTarget === "@settings" &&
+    if (native && managerReady && !pending && lastTarget === "@settings" &&
         message.source === "dsh-spaces-surface" && message.type === "service-stop-preview" &&
         Object.keys(message).sort().join(",") === "channel,generation,serviceEpoch,source,spaceId,type") {
       location.replace("#service-stop-preview/" + (++serviceStopPreview)); return;
@@ -342,25 +342,38 @@ window.addEventListener("message", event => {
       if (Object.keys(message).sort().join(",") !== "channel,generation,requestId,serviceEpoch,source,spaceId,target,type") return;
       if (message.type === "selected" && message.target === pending.spaceId) {
         navEmit("select-result", { result: "selected" }); navEnd();
-        send("selected", { requestId: pending.requestId, spaceId: pending.spaceId });
+        send("selected", { requestId: pending.requestId, ...(native ? { spaceId: pending.spaceId } : { target: pending.spaceId }) });
         // The completed selection decides which further fragment may follow.
-        lastNativeTarget = pending.spaceId; pending = null; clearTimeout(selectionTimer);
+        lastTarget = pending.spaceId; pending = null; clearTimeout(selectionTimer);
       } else if (message.type === "selection-failed") {
         navEmit("select-result", { result: "rejected" }); navEnd();
-        rejected(pending.requestId); lastNativeTarget = null; pending = null; clearTimeout(selectionTimer);
+        rejected(pending.requestId); lastTarget = null; pending = null; clearTimeout(selectionTimer);
       }
     }
     return;
   }
   if (native || event.source !== parent || event.origin !== audience.parentOrigin ||
-      Object.keys(message).sort().join(",") !== "channel,requestId,source,spaceId,type" ||
-      message.source !== "dsh-spaces-portal-parent" || message.channel !== audience.channel || message.type !== "select" ||
+      message.source !== "dsh-spaces-portal-parent" || message.channel !== audience.channel) return;
+  if (message.type === "intent") {
+    const keys = Object.keys(message).sort().join(",");
+    if (keys === "channel,intent,requestId,source,type" && message.intent === "create" &&
+        Number.isSafeInteger(message.requestId) && message.requestId >= 1) forwardCreateIntent(message.requestId);
+    else if (keys === "channel,intent,requestId,source,spaceId,type" && message.intent === "detail" &&
+        Number.isSafeInteger(message.requestId) && message.requestId >= 1 &&
+        typeof message.spaceId === "string" && /^[a-z0-9][a-z0-9-]{0,38}$/.test(message.spaceId)) {
+      forwardDetailIntent({ requestId: message.requestId, spaceId: message.spaceId });
+    }
+    return;
+  }
+  if (!["channel,requestId,source,target,type", "channel,requestId,source,target,targetGeneration,type"].includes(Object.keys(message).sort().join(",")) ||
+      message.type !== "select" ||
       !Number.isSafeInteger(message.requestId) || message.requestId < 1 ||
-      !(message.spaceId === null || typeof message.spaceId === "string" && /^[a-z0-9][a-z0-9-]{0,38}$/.test(message.spaceId))) return;
+      !(message.target === "@settings" || typeof message.target === "string" && /^[a-z0-9][a-z0-9-]{0,38}$/.test(message.target)) ||
+      ("targetGeneration" in message && (message.target === "@settings" || !Number.isSafeInteger(message.targetGeneration) || message.targetGeneration < 0))) return;
   // Cached status can lag a completed start/restart. The manager authorizes current running state.
-  const allowed = snapshot && (message.spaceId === null || snapshot.spaces.some(row => row.id === message.spaceId && row.id !== snapshot.managerId));
-  if (!allowed) { rejected(message.requestId); return; }
-  pending = { requestId: message.requestId, spaceId: message.spaceId };
+  const allowed = snapshot && (message.target === "@settings" || snapshot.spaces.some(row => row.id === message.target && row.id !== snapshot.managerId));
+  if (!allowed) { rejected(message.requestId, message.target); return; }
+  pending = { requestId: message.requestId, spaceId: message.target, targetGeneration: message.targetGeneration };
   if (managerReady) forwardSelection(); else void ensureManager();
 });
 function nativeSelection() {
@@ -379,23 +392,23 @@ function nativeSelection() {
   if (managerReady) forwardSelection(); else void ensureManager();
 }
 /**
- * The desktop shell asks the manager for a new space through this closed
+ * The host shell asks the manager for a new space through this closed
  * fragment. Only a completed settings selection may carry it and every id is
  * used once. The portal forwards that request and nothing else: it never
  * navigates, starts or mutates anything for it.
  */
 function forwardCreateIntent(requestId) {
-  if (requestId <= lastNativeIntent) return;
-  lastNativeIntent = requestId;
-  if (!managerReady || !frame || !managerView || pending || lastNativeTarget !== "@settings") return;
+  if (requestId <= lastIntent) return;
+  lastIntent = requestId;
+  if (!managerReady || !frame || !managerView || pending || lastTarget !== "@settings") return;
   frame.contentWindow.postMessage({ source: "dsh-spaces-surface-parent", type: "intent", intent: "create", requestId,
     serviceEpoch: managerView.serviceEpoch, spaceId: managerView.spaceId, generation: managerView.generation,
     channel: managerView.channel }, location.origin);
 }
 function forwardDetailIntent(detailIntent) {
-  if (detailIntent.requestId <= lastNativeIntent) return;
-  lastNativeIntent = detailIntent.requestId;
-  if (!managerReady || !frame || !managerView || pending || lastNativeTarget !== "@settings") return;
+  if (detailIntent.requestId <= lastIntent) return;
+  lastIntent = detailIntent.requestId;
+  if (!managerReady || !frame || !managerView || pending || lastTarget !== "@settings") return;
   if (!snapshot || !snapshot.spaces.some(row => row.id === detailIntent.spaceId && row.id !== snapshot.managerId)) return;
   frame.contentWindow.postMessage({ source: "dsh-spaces-surface-parent", type: "intent", intent: "detail",
     requestId: detailIntent.requestId, targetSpaceId: detailIntent.spaceId,

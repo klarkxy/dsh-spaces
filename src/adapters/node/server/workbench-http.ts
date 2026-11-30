@@ -341,6 +341,12 @@ async function handleRequest(
         deny(res, 400, "workbench/invalid-input", "Invalid native workbench marker.");
         return;
       }
+      const systemValues = url.searchParams.getAll("system");
+      const systemMarker = systemValues.length === 1 && systemValues[0] === "1";
+      if (systemValues.length > 0 && !systemMarker) {
+        deny(res, 400, "workbench/invalid-input", "Invalid system workbench marker.");
+        return;
+      }
       if (req.headers["sec-fetch-site"] === "cross-site") {
         deny(res, 403, "workbench/forbidden", "Cross-site workbench entry is denied.");
         return;
@@ -362,7 +368,7 @@ async function handleRequest(
         deny(res, 503, "workbench/unavailable", "The workbench page is not ready.");
         return;
       }
-      sendWorkbenchPage(res, { surface, contained: true, native }, native ? "'self'" : `'self' ${audience.parentOrigin}`);
+      sendWorkbenchPage(res, { surface, contained: true, native, system: native || systemMarker }, native ? "'self'" : `'self' ${audience.parentOrigin}`);
       return;
     }
 
@@ -429,7 +435,7 @@ async function handleRequest(
         res.end(unauthPage());
         return;
       }
-      sendWorkbenchPage(res, { surface: null, contained: false, native: false }, "'none'");
+      sendWorkbenchPage(res, { surface: null, contained: false, native: false, system: false }, "'none'");
       return;
     }
 
@@ -884,6 +890,7 @@ type WorkbenchPageConfig = {
   surface: SpaceSurfaceView | null;
   contained: boolean;
   native: boolean;
+  system: boolean;
 };
 
 function workbenchCsp(frameAncestors: string): string {

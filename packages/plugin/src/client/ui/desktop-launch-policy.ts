@@ -1,5 +1,5 @@
 import { parsePortalSnapshot, type PortalSnapshot } from "../../../../../src/shared/space-host";
-import type { ClientFailureStage, DesktopLaunchState, WorkbenchGuideApi } from "../../types";
+import type { DesktopLaunchState, WorkbenchGuideApi } from "../../types";
 import { publicGuideDetail } from "../guide-detail";
 import { hostTexts } from "./host-texts";
 import { hostErrorDetail } from "./host-error-detail";

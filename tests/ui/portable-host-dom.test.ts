@@ -368,7 +368,7 @@ test("DOM: stale rail and adjacent clicks enter once while preserving native DOM
   assert.equal(page.url(),parent.origin+"/");
   assert.equal(await page.locator("[data-spaces-host-dock]").count(),1);
   assert.equal(await management.locator(".dsh-wb-rail").count(),0);
-  assert.equal(await management.locator(".dsh-wb-contained-tools").count(),1);
+  assert.equal(await management.locator(".dsh-wb-contained-tools").count(),0);
   assert.equal(await page.locator("#native").evaluate(el=>(el as HTMLElement).inert),true);
   await page.getByRole("button",{name:"Current application",exact:true}).click();
   assert.equal(await page.getByRole("textbox",{name:"Original draft"}).inputValue(),"original draft is retained");

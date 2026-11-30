@@ -191,7 +191,7 @@ export class HostShellController {
     const requestId = ++this.sequence;
     this.target = spaceId;
     this.patch({ pending: requestId, error: null });
-    this.frame.postMessage({ source: PORTAL_PARENT_SOURCE, channel: portal.channel, type: "select", requestId, spaceId }, portal.origin);
+    this.frame.postMessage({ source: PORTAL_PARENT_SOURCE, channel: portal.channel, type: "select", requestId, target: spaceId ?? "@settings" }, portal.origin);
     if (this.selectionTimer !== null) this.env.clearTimeout(this.selectionTimer);
     this.selectionTimer = this.env.setTimeout(() => {
       if (this.ui.pending === requestId) this.patch({ pending: null, error: "entry", visible: "guide" });
@@ -222,11 +222,12 @@ export class HostShellController {
       if (failure) this.failPortal(failure);
     }
     else if (message.requestId === this.ui.pending && this.ui.pending !== null) {
-      if (message.type === "selected" && keys === "channel,requestId,source,spaceId,type" && message.spaceId === this.target) {
+      const expectedTarget = this.target ?? "@settings";
+      if (message.type === "selected" && keys === "channel,requestId,source,target,type" && message.target === expectedTarget) {
         if (this.selectionTimer !== null) this.env.clearTimeout(this.selectionTimer);
         this.selectionTimer = null;
         this.patch({ pending: null, visible: "portal", selected: this.target, error: null });
-      } else if (message.type === "selection-failed" && keys === "channel,requestId,source,type") {
+      } else if (message.type === "selection-failed" && keys === "channel,requestId,source,target,type" && message.target === expectedTarget) {
         if (this.selectionTimer !== null) this.env.clearTimeout(this.selectionTimer);
         this.selectionTimer = null;
         this.patch({ pending: null, error: "entry", visible: "guide" });

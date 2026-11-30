@@ -99,6 +99,7 @@ test("DOM: standalone workbench renders, posts ready, and reposts it after a mat
   const appJs = bundled.outputFiles[0]?.text ?? "";
   assert.ok(appJs.length > 1000);
   let origin = "";
+  const apiMethods: string[] = [];
   const server = await listen((req, res) => {
     const url = new URL(req.url ?? "/", origin || "http://127.0.0.1");
     if (url.pathname === "/app.js") {
@@ -119,6 +120,7 @@ test("DOM: standalone workbench renders, posts ready, and reposts it after a mat
     }
     if (url.pathname.startsWith("/api/workbench/")) {
       const method = url.pathname.slice("/api/workbench/".length);
+      apiMethods.push(method);
       let body = "";
       req.on("data", chunk => { body += chunk; });
       req.on("end", () => {
@@ -139,7 +141,7 @@ test("DOM: standalone workbench renders, posts ready, and reposts it after a mat
       const serviceEpoch = url.searchParams.get("epoch") ?? EPOCH;
       const surface = { parentOrigin: origin, serviceEpoch, spaceId: "spaces-hub", generation, channel };
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(`<!doctype html><html><head><meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}body{overflow:hidden}#root{min-height:0}</style><script type="application/json" id="dsh-spaces-workbench-config">${JSON.stringify({ surface, contained: true, native: false }).replaceAll("<", "\u003c")}</script><script src="/app.js" defer></script></head><body><div id="root"></div></body></html>`);
+      res.end(`<!doctype html><html><head><meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}body{overflow:hidden}#root{min-height:0}</style><script type="application/json" id="dsh-spaces-workbench-config">${JSON.stringify({ surface, contained: true, native: false, system: url.searchParams.get("system") === "1" }).replaceAll("<", "\u003c")}</script><script src="/app.js" defer></script></head><body><div id="root"></div></body></html>`);
       return;
     }
     if (url.pathname === "/direct") {
@@ -148,7 +150,7 @@ test("DOM: standalone workbench renders, posts ready, and reposts it after a mat
       return;
     }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(`<!doctype html><html><body><script>window.__READY_MESSAGES=[];window.addEventListener("message",event=>{if(event.data&&event.data.source==="dsh-spaces-view")window.__READY_MESSAGES.push(event.data)});</script><iframe id="workbench" src="/workbench" style="width:1280px;height:800px;border:0"></iframe></body></html>`);
+    res.end(`<!doctype html><html><body><script>window.__READY_MESSAGES=[];window.__SURFACE_MESSAGES=[];window.addEventListener("message",event=>{if(event.data&&event.data.source==="dsh-spaces-view")window.__READY_MESSAGES.push(event.data);if(event.data&&event.data.source==="dsh-spaces-surface")window.__SURFACE_MESSAGES.push(event.data)});</script><iframe id="workbench" src="/workbench" style="width:1280px;height:800px;border:0"></iframe></body></html>`);
   });
   origin = server.url;
   t.after(() => server.close());
@@ -231,6 +233,36 @@ test("DOM: standalone workbench renders, posts ready, and reposts it after a mat
   assert.equal(await page.evaluate((channel) =>
     (window as unknown as { __READY_MESSAGES: Array<{ channel?: string }> }).__READY_MESSAGES.some(message => message.channel === channel),
   mismatchedEpochChannel), false);
+
+  const systemChannel = "78".repeat(16);
+  await page.evaluate(([channel]) => {
+    const iframe = document.createElement("iframe");
+    iframe.id = "system-surface";
+    iframe.src = `/workbench?system=1&channel=${channel}`;
+    iframe.style.cssText = "width:1280px;height:800px;border:0";
+    document.body.appendChild(iframe);
+  }, [systemChannel]);
+  const systemFrame = page.frameLocator("#system-surface");
+  await systemFrame.locator(".dsh-workbench[data-native-surface='true']").waitFor({ state: "visible", timeout: 20_000 });
+  await page.evaluate(([channel]) => {
+    document.querySelector<HTMLIFrameElement>("#system-surface")?.contentWindow?.postMessage({
+      source: "dsh-spaces-surface-parent", type: "select", requestId: 1, target: "@settings",
+      serviceEpoch: "ab".repeat(32), spaceId: "spaces-hub", generation: 1, channel,
+    }, location.origin);
+  }, [systemChannel]);
+  await systemFrame.locator(".dsh-wb-settings-page").waitFor({ state: "visible", timeout: 20_000 });
+  await systemFrame.locator("#settings-tab-overview").click();
+  await systemFrame.locator("#maintenance-tab-advanced").click();
+  const previewsBefore = apiMethods.filter(method => method === "preview").length;
+  await systemFrame.getByRole("button", { name: "停止整个服务", exact: true }).click();
+  for (let attempt = 0; attempt < 20 && apiMethods.filter(method => method === "preview").length < previewsBefore + 1; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal(apiMethods.filter(method => method === "preview").length, previewsBefore + 1, "the system surface uses the ordinary shutdown preview flow");
+  assert.equal(await page.evaluate(channel =>
+    (window as unknown as { __SURFACE_MESSAGES: Array<{ channel?: string; type?: string }> }).__SURFACE_MESSAGES
+      .some(message => message.channel === channel && message.type === "service-stop-preview"),
+  systemChannel), false, "the web system surface never relays the Desktop-only service-stop preview");
 
   fixtureStateMode = "unavailable";
   const unavailableChannel = "34".repeat(16);

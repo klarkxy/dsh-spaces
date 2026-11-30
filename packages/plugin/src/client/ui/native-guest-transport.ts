@@ -1,6 +1,6 @@
 import { parseNativeSpaceHash, parseNativePortalFailureHash, nativeCreateIntentHash, parseNativeCreateIntent, nativeDetailIntentHash, parseNativeDetailIntent,
-  type NativeSpaceTarget, type PortalFailure } from "../../../../../src/shared/space-host";
-import type { ClientFailureStage, WorkbenchGuideApi, WorkbenchReturnTarget } from "../../types";
+  type NativeSpaceTarget } from "../../../../../src/shared/space-host";
+import type { WorkbenchGuideApi, WorkbenchReturnTarget } from "../../types";
 import { createNavDiag, parseNavDiag, type NavDiagRecord } from "../../../../../src/shared/nav-diag";
 import { hostTexts } from "./host-texts";
 import { hostErrorDetail } from "./host-error-detail";

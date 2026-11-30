@@ -16,6 +16,7 @@ type StandaloneConfig = {
   surface: SpaceSurfaceView | null;
   contained: boolean;
   native: boolean;
+  system: boolean;
 };
 
 function parseSurface(value: unknown): SpaceSurfaceView | null {
@@ -41,6 +42,7 @@ function parseConfig(value: unknown): StandaloneConfig {
     surface: parseSurface(row.surface),
     contained: row.contained === true,
     native: row.native === true,
+    system: row.system === true,
   };
 }
 
@@ -190,7 +192,8 @@ function StandaloneRoot({ api, config }: { api: ReturnType<typeof createHttpWork
       <WorkbenchApp
         api={api}
         contained={config.contained}
-        nativeSurface={config.native}
+        nativeSurface={config.native || config.system}
+        relayServiceStop={config.native}
         surfaceView={surface ?? undefined}
         onState={onState}
         onError={onError}
