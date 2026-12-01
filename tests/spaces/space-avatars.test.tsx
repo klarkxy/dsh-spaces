@@ -13,6 +13,8 @@ import { parsePortalSnapshot } from "../../src/shared/space-host.ts";
 import { validateWorkbenchIcon } from "../../packages/plugin/src/workbench/icons.ts";
 import { SpaceGlyph } from "../../packages/plugin/src/workbench/space-glyph.tsx";
 import { IconPicker } from "../../packages/plugin/src/workbench/components.tsx";
+import { commitAvatarIcon } from "../../packages/plugin/src/workbench/view/dialogs.tsx";
+import type { IconSelection } from "../../packages/plugin/src/workbench/view/icon-picker.tsx";
 import { NativeHostController } from "../../packages/plugin/src/client/ui/native-controller.ts";
 import { NativeHostShell } from "../../packages/plugin/src/client/ui/native-shell.tsx";
 import staticAssets from "../../src/shared/static-assets.json";
@@ -118,6 +120,70 @@ test("picker exposes twenty named avatars as static asset images with nothing ma
   assert.equal((html.match(/aria-pressed="true"/g) ?? []).length, 0);
   assert.ok(!html.includes(staticAssetUrl(DESKTOP_AVATAR_FILE)));
   assert.ok(!html.includes("data:image/webp;base64,"));
+});
+
+test("a controlled picker remount restores the parent avatar selection", () => {
+  const chosen: IconSelection = { kind: "avatar", file: SPACE_AVATARS[3]!.file };
+  const picker = (mode: "blank" | "template") => renderToStaticMarkup(
+    mode === "blank"
+      ? <IconPicker locale="zh" selection={chosen} onChange={() => {}} />
+      : <div data-create-mode="template" data-create-icon-file={chosen.file} />,
+  );
+  const blank = picker("blank");
+  assert.ok(blank.includes('data-icon-kind="avatar"'));
+  assert.ok(blank.includes(`data-icon-file="${chosen.file}"`));
+  assert.ok(!blank.includes(`data-icon-file="${SPACE_AVATARS[0]!.file}"`) || chosen.file === SPACE_AVATARS[0]!.file);
+  const template = picker("template");
+  assert.equal(template.includes("data-icon-picker"), false);
+  assert.ok(template.includes(`data-create-icon-file="${chosen.file}"`));
+  const restored = picker("blank");
+  assert.ok(restored.includes(`data-icon-file="${chosen.file}"`));
+  assert.ok(restored.includes(staticAssetUrl(chosen.file)));
+});
+
+test("avatar icon save unblocks after the space update fails", async () => {
+  const blocked: boolean[] = [];
+  let convertError = false;
+  let updated: string | null = null;
+  await commitAvatarIcon({
+    convert: async () => "data:image/webp;base64,abc",
+    update: (icon) => {
+      updated = icon;
+      throw new Error("update failed");
+    },
+    onBlocked: (value) => {
+      blocked.push(value);
+    },
+    onConvertError: () => {
+      convertError = true;
+    },
+  });
+  assert.equal(updated, "data:image/webp;base64,abc");
+  assert.equal(convertError, false);
+  assert.deepEqual(blocked, [true, false]);
+});
+
+test("avatar icon save unblocks when conversion itself fails", async () => {
+  const blocked: boolean[] = [];
+  let convertError = false;
+  let updated = false;
+  await commitAvatarIcon({
+    convert: async () => {
+      throw new Error("convert failed");
+    },
+    update: () => {
+      updated = true;
+    },
+    onBlocked: (value) => {
+      blocked.push(value);
+    },
+    onConvertError: () => {
+      convertError = true;
+    },
+  });
+  assert.equal(updated, false);
+  assert.equal(convertError, true);
+  assert.deepEqual(blocked, [true, false]);
 });
 
 test("desktop stays first and outside the scrollable native space list", () => {

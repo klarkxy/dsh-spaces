@@ -28,6 +28,31 @@ import { useModalDialog } from "./use-modal-dialog";
 export { IconPicker } from "./icon-picker";
 export type { IconPickState, IconSelection } from "./icon-picker";
 
+/** Convert a library avatar and persist it; always unblocks when the update settles. */
+export async function commitAvatarIcon(options: {
+  convert: () => Promise<string>;
+  update: (icon: string) => void | Promise<void>;
+  onBlocked: (blocked: boolean) => void;
+  onConvertError: () => void;
+}): Promise<void> {
+  options.onBlocked(true);
+  let icon: string;
+  try {
+    icon = await options.convert();
+  } catch {
+    options.onBlocked(false);
+    options.onConvertError();
+    return;
+  }
+  try {
+    await options.update(icon);
+  } catch {
+    // updateSpace reports its own failure on the dialog; unlock in finally.
+  } finally {
+    options.onBlocked(false);
+  }
+}
+
 /** The form variant of the spring entrance; the shared primitive only knows HTML attributes. */
 const MotionForm = motion.form;
 
@@ -380,15 +405,15 @@ function IconDialog({
     const selection = iconRef.current;
     if (selection.kind === "avatar") {
       converting.current = true;
-      setIconBlocked(true);
       setConvertError(null);
-      void avatarDataUrl(selection.file).then((icon) => {
-        converting.current = false;
-        controller.updateSpace(space.id, { icon });
-      }).catch(() => {
-        converting.current = false;
-        setIconBlocked(false);
-        setConvertError(t(locale, "app.iconInvalid"));
+      void commitAvatarIcon({
+        convert: () => avatarDataUrl(selection.file),
+        update: (icon) => controller.updateSpace(space.id, { icon }),
+        onBlocked: (blocked) => {
+          converting.current = blocked;
+          setIconBlocked(blocked);
+        },
+        onConvertError: () => setConvertError(t(locale, "app.iconInvalid")),
       });
       return;
     }

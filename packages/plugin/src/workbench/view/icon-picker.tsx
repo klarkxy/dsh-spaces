@@ -27,23 +27,34 @@ export type IconSelection = { kind: "avatar"; file: string } | { kind: "custom";
 export function IconPicker({
   locale,
   value,
+  selection: selectionProp,
   spaceId = "",
   onChange,
   onState,
 }: {
   locale: WorkbenchLocale;
   value?: string;
+  /** When set, the picker is controlled and remounts restore this selection. */
+  selection?: IconSelection;
   spaceId?: string;
   onChange: (selection: IconSelection) => void;
   onState?: (state: IconPickState) => void;
 }): ReactElement {
-  const [selection, setSelection] = useState<IconSelection>({ kind: "custom", icon: value ?? "" });
+  const controlled = selectionProp !== undefined;
+  const [internal, setInternal] = useState<IconSelection>(
+    () => selectionProp ?? { kind: "custom", icon: value ?? "" },
+  );
+  const selection = controlled ? selectionProp : internal;
   const [avatarData, setAvatarData] = useState<ReadonlyMap<string, string> | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const request = useRef(0);
   const onStateRef = useRef(onState);
   onStateRef.current = onState;
+
+  const applySelection = (next: IconSelection): void => {
+    if (!controlled) setInternal(next);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -65,7 +76,7 @@ export function IconPicker({
     request.current += 1;
     setPending(false);
     setError(null);
-    setSelection(next);
+    applySelection(next);
     onStateRef.current?.("idle");
     onChange(next);
   };
@@ -83,7 +94,7 @@ export function IconPicker({
         onStateRef.current?.("failed");
         return;
       }
-      setSelection({ kind: "custom", icon: result.icon });
+      applySelection({ kind: "custom", icon: result.icon });
       setError(null);
       onStateRef.current?.("idle");
       onChange({ kind: "custom", icon: result.icon });
@@ -104,7 +115,12 @@ export function IconPicker({
   const avatarPressed = (file: string): boolean => avatarData !== null && effectiveDataUrl !== null && avatarData.get(file) === effectiveDataUrl;
 
   return (
-    <div className="dsh-wb-icon-picker" data-icon-picker="true">
+    <div
+      className="dsh-wb-icon-picker"
+      data-icon-picker="true"
+      data-icon-kind={selection.kind}
+      {...(selection.kind === "avatar" ? { "data-icon-file": selection.file } : {})}
+    >
       <p>{t(locale, "create.avatars")}</p>
       <div className="dsh-wb-glyphs dsh-wb-avatars" role="group" aria-label={t(locale, "create.avatars")}>
         {SPACE_AVATARS.map(avatar => <button key={avatar.id} type="button" className="dsh-wb-rail-btn"

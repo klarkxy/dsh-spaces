@@ -30,6 +30,7 @@
     "./typert": "./packages/plugin/lib/typert.host.js",
     "./remote": "./packages/plugin/lib/typert.remote-client.js",
     "./client": "./packages/plugin/lib/client.js",
+    "./assets/*": "./packages/plugin/lib/assets/*",
     "./cordis.patch.yml": "./packages/plugin/cordis.patch.yml",
     "./package.json": "./package.json",
     "./space-control": "./packages/plugin/lib/space-control.js",

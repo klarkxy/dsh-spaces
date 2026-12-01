@@ -74,7 +74,9 @@ export function CreateDialog({
   const [customName, setCustomName] = useState("");
   const [startAfterCreate, setStartAfterCreate] = useState(true);
   const [modelSource, setModelSource] = useState<"main" | "local">("main");
-  const iconRef = useRef<IconSelection>({ kind: "avatar", file: SPACE_AVATARS[0].file });
+  const [iconSelection, setIconSelection] = useState<IconSelection>({ kind: "avatar", file: SPACE_AVATARS[0].file });
+  const iconRef = useRef<IconSelection>(iconSelection);
+  iconRef.current = iconSelection;
   const [iconConverting, setIconConverting] = useState(false);
   const [iconError, setIconError] = useState<string | null>(null);
   const base = "web" as const;
@@ -202,6 +204,8 @@ export function CreateDialog({
         aria-labelledby="dsh-wb-create-title"
         data-create-dialog="true"
         data-create-mode={mode}
+        data-create-icon-kind={iconSelection.kind}
+        {...(iconSelection.kind === "avatar" ? { "data-create-icon-file": iconSelection.file } : {})}
         onKeyDown={modal.onKeyDown}
         initial={{ opacity: 1, scale: 0.96 }}
         animate={{ opacity: 1, scale: 1 }}
@@ -279,7 +283,11 @@ export function CreateDialog({
               ) : null}
               <IconPicker
                 locale={locale}
-                onChange={(selection) => (iconRef.current = selection)}
+                selection={iconSelection}
+                onChange={(selection) => {
+                  iconRef.current = selection;
+                  setIconSelection(selection);
+                }}
                 onState={onIconState}
               />
               {iconError ? <p className="dsh-wb-alert" role="alert">{iconError}</p> : null}
