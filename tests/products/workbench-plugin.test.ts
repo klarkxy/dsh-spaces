@@ -35,6 +35,7 @@ import {
   writeEndpointFile,
 } from "../../packages/plugin/src/host/supervisor-bootstrap.ts";
 import { writeComponentPayloadManifest, validateComponentPayload, writeViewBridgeArchive, COMPONENT_PAYLOAD_PACKAGES } from "../../src/adapters/node/payload/component-payload.ts";
+import staticAssets from "../../src/shared/static-assets.json";
 import {
   readSelectedComponentPayload,
   selectComponentPayload,
@@ -71,6 +72,7 @@ import viewBridgeHostPlugin, { apply as applyViewHost, handleViewEntryRequest, p
 import { VIEW_ENTRY_PATH as SHARED_VIEW_ENTRY_PATH } from "../../src/shared/space-host.ts";
 import viewBridgeClientPlugin, { startViewBridge, type BootWatch } from "../../packages/view-bridge/src/client.ts";
 import { PARENT_PING_SOURCE, acceptParentMessage, postViewState } from "../../packages/view-bridge/src/handshake.ts";
+import "../support/static-assets";
 
 const temps: string[] = [];
 const contexts: Context[] = [];
@@ -161,6 +163,8 @@ function writePayload(pluginRoot: string, marker = "payload"): string {
     ["lib/supervisor/index.js", "export {};\n"],
     ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],
     ["lib/supervisor/workbench-app.js", "export {};\n"],
+    ...staticAssets.files.map((file) => [`lib/assets/${file}`, "asset\n"] as [string, string]),
+    ...staticAssets.files.map((file) => [`lib/supervisor/assets/${file}`, "asset\n"] as [string, string]),
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"])],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/lib/index.js", "export {};\n"],

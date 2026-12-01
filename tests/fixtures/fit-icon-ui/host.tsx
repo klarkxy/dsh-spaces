@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { IconPicker } from "../../../packages/plugin/src/workbench/components.tsx";
 import { WORKBENCH_CSS } from "../../../packages/plugin/src/workbench/styles.ts";
+import "../../support/static-assets";
 
 function Harness(): React.ReactElement {
   const [length, setLength] = useState(0);

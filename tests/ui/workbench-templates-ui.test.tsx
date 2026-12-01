@@ -64,6 +64,7 @@ function state(): WorkbenchState {
     jobs: [],
   };
 }
+import "../support/static-assets";
 
 function job(partial: Partial<WorkbenchJob> & Pick<WorkbenchJob, "kind">): WorkbenchJob {
   return {

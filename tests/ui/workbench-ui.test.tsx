@@ -73,6 +73,7 @@ function memoryStorage(): WorkbenchEnv["storage"] {
     },
   };
 }
+import "../support/static-assets";
 
 function space(partial: Partial<WorkbenchSpace> & Pick<WorkbenchSpace, "id">): WorkbenchSpace {
   return {

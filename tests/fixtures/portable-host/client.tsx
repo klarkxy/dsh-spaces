@@ -9,6 +9,7 @@ import { startViewBridge } from "../../../packages/view-bridge/src/client";
 import { readViewHint } from "../../../packages/view-bridge/src/env";
 import type { WorkbenchClientApi } from "../../../packages/plugin/src/workbench/http-api";
 import { stateEventsFromState } from "../../helpers/workbench-state-events";
+import "../../support/static-assets";
 
 const config = (window as any).__PORTABLE_FIXTURE__ as { role: string };
 const root = document.querySelector<HTMLElement>("#root")!;

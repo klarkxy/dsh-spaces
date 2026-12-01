@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
+import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -185,6 +186,17 @@ test("create dialog shrinks a chosen image before it can be saved", { timeout: 6
     if (url.pathname === "/host.js") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
       res.end(source);
+      return;
+    }
+    if (url.pathname.startsWith("/assets/")) {
+      const assetPath = join(root, "packages/plugin/lib", url.pathname);
+      if (existsSync(assetPath)) {
+        res.writeHead(200, { "content-type": "image/webp" });
+        res.end(readFileSync(assetPath));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
       return;
     }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });

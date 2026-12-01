@@ -31,6 +31,7 @@ import {
   type ComponentPayloadManifest,
 } from "../../src/adapters/node/payload/component-payload.ts";
 import { extractArchiveAsync } from "../../src/adapters/node/runtime/toolchain.ts";
+import staticAssets from "../../src/shared/static-assets.json";
 import { create as createTar } from "tar";
 import { PLUGIN_REQUIRED } from "../../scripts/pack-spaces-plugin.mjs";
 
@@ -72,6 +73,8 @@ function dummyTree(options: { skip?: string[] } = {}): { root: string; lib: stri
     ["lib/supervisor/LICENSE", "supervisor-license\n"],
     ["lib/supervisor/runtime-install-worker.mjs", "export const worker = 1;\n"],
     ["lib/supervisor/workbench-app.js", "export const workbench = 1;\n"],
+    ...staticAssets.files.map((file) => [`lib/assets/${file}`, "asset\n"] as [string, string]),
+    ...staticAssets.files.map((file) => [`lib/supervisor/assets/${file}`, "asset\n"] as [string, string]),
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"], "3.0.0")],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/LICENSE", "view-license\n"],

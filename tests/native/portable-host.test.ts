@@ -66,6 +66,7 @@ test("portal inventory rejects unknown data, duplicate identities and invalid ge
     assert.equal(parsePortalSnapshot(value), null);
   }
 });
+import "../support/static-assets";
 
 test("portal inventory accepts the closed attention field and rejects other values", () => {
   const withAttention = {
@@ -317,6 +318,7 @@ test("the native surface opens the create dialog only for a valid create intent"
 test("host surfaces take background and text color from DSH 0.2 theme tokens", async () => {
   const { HOST_SHELL_CSS } = await import("../../packages/plugin/src/client/host-shell.tsx");
   const { GuidePanelView } = await import("../../packages/plugin/src/client/index.tsx");
+  (await import("../support/static-assets")).installStubStaticAssetResolver();
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const rule = (name: string) => HOST_SHELL_CSS.split(`${name} {`)[1]?.split("}")[0] ?? "";

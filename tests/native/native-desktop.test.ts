@@ -77,6 +77,7 @@ test("official Desktop binds only its own exact sibling CLI version and actual i
   writeFileSync(join(bin, "../../package.json"), JSON.stringify({ name: "@deepseek-ai/dsh", version: "0.1.7-alpha.1" }));
   assert.equal(bindDshCli(entry), null);
 });
+import "../support/static-assets";
 test("late native lease is released on plugin disposal; discovery never initializes", async () => {
   let acquire!: (value: { lease: string; partition: string }) => void;
   const released: string[] = [], calls: string[] = [];

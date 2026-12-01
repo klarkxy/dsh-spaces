@@ -15,6 +15,7 @@ import type { SpaceSharePreview } from "../../../src/shared/space-share";
 import { WorkbenchApp } from "../../../packages/plugin/src/workbench/app";
 import { WorkbenchView as WorkbenchRoot } from "../../../packages/plugin/src/workbench/components";
 import { WorkbenchController } from "../../../packages/plugin/src/workbench/store";
+import "../../support/static-assets";
 
 declare global {
   interface Window {

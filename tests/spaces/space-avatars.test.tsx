@@ -68,6 +68,7 @@ test("20 unique avatar assets carry their SHA-1 content hash in the file name", 
   }
   assert.equal(manifest.size, 22);
 });
+import "../support/static-assets";
 
 test("avatar conversion produces the persisted data URL format through fetch", async () => {
   const calls: string[] = [];

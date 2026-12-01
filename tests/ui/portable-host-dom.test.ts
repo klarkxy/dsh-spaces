@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "esbuild";
 import { chromium } from "playwright";
@@ -12,6 +12,19 @@ import { renderPortalPage } from "../../src/adapters/node/server/workbench-porta
 import { handleViewEntryRequest, VIEW_ENTRY_PATH } from "../../packages/view-bridge/src/index.ts";
 
 const EPOCH = "aa".repeat(32), REVISION = "bb".repeat(32);
+function serveFixtureAsset(url: URL, res: ServerResponse): boolean {
+  if (!url.pathname.startsWith("/assets/")) return false;
+  const assetPath = resolve("packages/plugin/lib", "." + url.pathname);
+  if (existsSync(assetPath)) {
+    res.writeHead(200, { "content-type": "image/webp" });
+    res.end(readFileSync(assetPath));
+  } else {
+    res.writeHead(404);
+    res.end();
+  }
+  return true;
+}
+
 async function serve(handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>) {
   const { server, port } = await bindInitialLoopbackHttp(() =>
     createServer((req, res) => { Promise.resolve(handler(req,res)).catch(() => { res.writeHead(500); res.end("fixture-failure"); }); }));
@@ -65,6 +78,7 @@ test("DOM: Desktop rail exposes live status, keyboard/context actions and one la
   assert.equal(await page.getByRole("textbox", { name: "Main draft" }).inputValue(), "keep my draft");
   assert.equal(await page.getByRole("alert").count(), 0);
 });
+import "../support/static-assets";
 
 test("DOM: native startup registration failure leaves main interactive and details available", { timeout: 30000 }, async t => {
   const bundle = await build({ entryPoints: [resolve("tests/fixtures/portable-host/native-startup.tsx")],
@@ -731,6 +745,8 @@ test("DOM: mountNativeHostOverlay handles slot unmount/remount, same-commit key 
         import React, { useEffect, useState } from "react";
         import { createRoot } from "react-dom/client";
         import { mountNativeHostOverlay } from "./packages/plugin/src/client/index.tsx";
+        import { setStaticAssetResolver } from "./src/shared/static-asset-url";
+        setStaticAssetResolver((file: string) => "/assets/" + file);
         import { presentationStreamFromRead } from "./tests/helpers/presentation-stream.ts";
         const launch = { operationId: "launch-one", phase: "ready" as const, serviceEpoch: ${JSON.stringify(EPOCH)}, managerId: "hub", reasons: [] as string[], failure: null };
         const guide = {
@@ -789,6 +805,7 @@ test("DOM: mountNativeHostOverlay handles slot unmount/remount, same-commit key 
   const server = await serve(async (req, res) => {
     if (req.url === "/client.js") { res.writeHead(200, { "content-type": "text/javascript" }); res.end(bundle.outputFiles[0].text); return; }
     if (req.url === "/begin") { begins += 1; json(res, { ok: true }); return; }
+    if (serveFixtureAsset(new URL(req.url ?? "/", "http://127.0.0.1"), res)) return;
     if (req.url === "/directory") {
       if (failDirectory) { res.writeHead(503); res.end("DIRECTORY_DOWN"); return; }
       json(res, { serviceEpoch: EPOCH, managerId: "hub", spaces: [{ id: "hub", displayName: "Spaces", status: "running", generation: 1 }, { id: "coding", displayName: "Coding", status: "stopped", generation: 0 }] });

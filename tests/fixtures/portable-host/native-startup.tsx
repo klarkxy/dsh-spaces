@@ -5,6 +5,7 @@ import { NativeHostShell } from "../../../packages/plugin/src/client/ui/native-s
 import { NATIVE_HOST_CSS } from "../../../packages/plugin/src/client/ui/native-styles";
 import { HOST_SHELL_CSS } from "../../../packages/plugin/src/client/host-shell";
 import { presentationStreamFromRead } from "../../helpers/presentation-stream.ts";
+import "../../support/static-assets";
 
 const readyLaunch = {
   operationId: "launch-one", phase: "ready" as const, serviceEpoch: "aa".repeat(32), managerId: "hub", reasons: [] as string[], failure: null,
