@@ -8,20 +8,22 @@
 import { localizeError } from "../../i18n";
 import { errorCode } from "../errors";
 import { isSettingsOverlay, type CreateDialogMode, type HomeTab, type OverlayKind, type WorkbenchUiState } from "../types";
-import { NavigationPart } from "./navigation";
+import type { WorkbenchContext, WorkbenchParts } from "../context";
 
-export abstract class OverlayPart extends NavigationPart {
-  protected hasSettingsUnderlay(): boolean {
-    return isSettingsOverlay(this.ui.overlay);
+export class Overlays {
+  constructor(private readonly ctx: WorkbenchContext, private readonly parts: WorkbenchParts) {}
+
+  hasSettingsUnderlay(): boolean {
+    return isSettingsOverlay(this.ctx.ui.overlay);
   }
 
-  protected restoreOverlay(): OverlayKind {
+  restoreOverlay(): OverlayKind {
     return this.hasSettingsUnderlay() ? { type: "settings" } : null;
   }
 
   openCreate = (options?: { mode?: CreateDialogMode; templateId?: string } | unknown): void => {
-    if (!this.canMutate()) {
-      this.patch({ commandError: localizeError(this.ui.locale, "workbench/read-only"), requestOrigin: null });
+    if (!this.parts.state.canMutate()) {
+      this.ctx.patch({ commandError: localizeError(this.ctx.ui.locale, "workbench/read-only"), requestOrigin: null });
       return;
     }
     const opts =
@@ -30,8 +32,8 @@ export abstract class OverlayPart extends NavigationPart {
         : undefined;
     const overSettings = this.hasSettingsUnderlay();
     const mode = opts?.mode ?? (opts?.templateId ? "template" : "blank");
-    this.clearRequestError();
-    this.patch({
+    this.ctx.clearRequestError();
+    this.ctx.patch({
       ...(opts?.templateId ? { templateId: opts.templateId } : {}),
       overlay: {
         type: "create",
@@ -40,30 +42,30 @@ export abstract class OverlayPart extends NavigationPart {
         ...(overSettings ? { overSettings: true } : {}),
       },
     });
-    if (this.ui.templatesStatus === "idle") void this.loadTemplates();
+    if (this.ctx.ui.templatesStatus === "idle") void this.parts.product.loadTemplates();
   };
 
   openRename = (spaceId: string): void => {
-    if (!this.canMutate()) return this.rejectReadonly();
+    if (!this.parts.state.canMutate()) return this.ctx.rejectReadonly();
     const overSettings = this.hasSettingsUnderlay();
-    this.clearRequestError();
-    this.patch({ overlay: { type: "rename", spaceId, ...(overSettings ? { overSettings: true } : {}) } });
+    this.ctx.clearRequestError();
+    this.ctx.patch({ overlay: { type: "rename", spaceId, ...(overSettings ? { overSettings: true } : {}) } });
   };
 
   openIcon = (spaceId: string): void => {
-    if (!this.canMutate()) return this.rejectReadonly();
+    if (!this.parts.state.canMutate()) return this.ctx.rejectReadonly();
     const overSettings = this.hasSettingsUnderlay();
-    this.clearRequestError();
-    this.patch({ overlay: { type: "icon", spaceId, ...(overSettings ? { overSettings: true } : {}) } });
+    this.ctx.clearRequestError();
+    this.ctx.patch({ overlay: { type: "icon", spaceId, ...(overSettings ? { overSettings: true } : {}) } });
   };
 
   openSaveTemplate = (spaceId: string): void => {
-    if (!this.canMutate()) return this.rejectReadonly();
-    if (this.isManagerId(spaceId) || spaceId === "web") return;
+    if (!this.parts.state.canMutate()) return this.ctx.rejectReadonly();
+    if (this.parts.navigation.isManagerId(spaceId) || spaceId === "web") return;
     const overSettings = this.hasSettingsUnderlay();
-    const space = this.space(spaceId);
-    this.clearRequestError();
-    this.patch({
+    const space = this.parts.navigation.space(spaceId);
+    this.ctx.clearRequestError();
+    this.ctx.patch({
       templateSpaceId: spaceId,
       templateName: space?.displayName ?? "",
       overlay: { type: "save-template", spaceId, ...(overSettings ? { overSettings: true } : {}) },
@@ -71,48 +73,48 @@ export abstract class OverlayPart extends NavigationPart {
   };
 
   openExportShare = (spaceId: string): void => {
-    if (this.isManagerId(spaceId) || spaceId === "web") return;
+    if (this.parts.navigation.isManagerId(spaceId) || spaceId === "web") return;
     const overSettings = this.hasSettingsUnderlay();
-    this.clearRequestError();
-    this.patch({
+    this.ctx.clearRequestError();
+    this.ctx.patch({
       shareSpaceId: spaceId,
       overlay: { type: "export-share", spaceId, ...(overSettings ? { overSettings: true } : {}) },
     });
   };
 
   openSettings = (): void => {
-    this.clearRequestError();
-    this.patch({ overlay: { type: "settings" }, settingsTab: "general", detailSpaceId: null });
-    void this.loadSettings();
+    this.ctx.clearRequestError();
+    this.ctx.patch({ overlay: { type: "settings" }, settingsTab: "general", detailSpaceId: null });
+    void this.parts.product.loadSettings();
   };
 
   setSettingsTab = (settingsTab: WorkbenchUiState["settingsTab"]): void => {
     if (settingsTab === "advanced") {
-      this.clearRequestError();
-      this.patch({
+      this.ctx.clearRequestError();
+      this.ctx.patch({
         homeTab: "overview",
         settingsTab: "advanced",
         overlay: { type: "settings" },
       });
-      void this.loadLogs();
-      if (this.ui.runtimesStatus === "idle") void this.loadRuntimes();
+      void this.parts.product.loadLogs();
+      if (this.ctx.ui.runtimesStatus === "idle") void this.parts.product.loadRuntimes();
       return;
     }
     if (settingsTab !== "general") {
       this.setHomeTab(settingsTab);
       return;
     }
-    this.clearRequestError();
-    this.patch({ settingsTab: "general", detailSpaceId: null });
-    if (this.ui.settingsStatus === "idle") void this.loadSettings();
+    this.ctx.clearRequestError();
+    this.ctx.patch({ settingsTab: "general", detailSpaceId: null });
+    if (this.ctx.ui.settingsStatus === "idle") void this.parts.product.loadSettings();
   };
 
   setHomeTab = (homeTab: HomeTab): void => {
-    this.clearRequestError();
+    this.ctx.clearRequestError();
     // The plugin tab is not a top-level destination any more: it is the
     // plugin section of the space detail page.
     if (homeTab === "plugins") {
-      const spaceId = this.ui.pluginSpaceId || this.workspaceSpaces()[0]?.id;
+      const spaceId = this.ctx.ui.pluginSpaceId || this.parts.navigation.workspaceSpaces()[0]?.id;
       if (spaceId) {
         this.openDetail(spaceId);
         return;
@@ -120,27 +122,27 @@ export abstract class OverlayPart extends NavigationPart {
     }
     const canonical: HomeTab =
       homeTab === "runtime" ? "overview" : homeTab;
-    this.patch({
+    this.ctx.patch({
       homeTab: canonical,
       settingsTab: homeTab,
-      detailSpaceId: canonical === "spaces" ? null : this.ui.detailSpaceId,
+      detailSpaceId: canonical === "spaces" ? null : this.ctx.ui.detailSpaceId,
       overlay: { type: "settings" },
     });
     if (canonical === "plugins") {
-      if (this.ui.pluginsStatus === "idle") void this.searchPlugins(this.ui.pluginQuery);
-      if (this.ui.catalogStatus === "idle") void this.loadCatalog(this.ui.pluginQuery);
-      if (this.ui.libraryStatus === "idle") void this.loadLibrary();
+      if (this.ctx.ui.pluginsStatus === "idle") void this.parts.product.searchPlugins(this.ctx.ui.pluginQuery);
+      if (this.ctx.ui.catalogStatus === "idle") void this.parts.product.loadCatalog(this.ctx.ui.pluginQuery);
+      if (this.ctx.ui.libraryStatus === "idle") void this.parts.product.loadLibrary();
     }
-    if (canonical === "templates" && this.ui.templatesStatus === "idle") void this.loadTemplates();
+    if (canonical === "templates" && this.ctx.ui.templatesStatus === "idle") void this.parts.product.loadTemplates();
     if (canonical === "overview") {
-      void this.loadLogs();
-      if (this.ui.runtimesStatus === "idle") void this.loadRuntimes();
+      void this.parts.product.loadLogs();
+      if (this.ctx.ui.runtimesStatus === "idle") void this.parts.product.loadRuntimes();
     }
   };
 
   /** The maintenance group of the settings navigation. It stays expanded while one of its tabs is open. */
   toggleMaintenance = (): void => {
-    this.patch({ maintenanceExpanded: !this.ui.maintenanceExpanded });
+    this.ctx.patch({ maintenanceExpanded: !this.ctx.ui.maintenanceExpanded });
   };
 
   /**
@@ -152,63 +154,63 @@ export abstract class OverlayPart extends NavigationPart {
    * destructive actions have exactly one authoritative place.
    */
   openDetail = (spaceId: string): void => {
-    this.clearRequestError();
-    this.patch({
+    this.ctx.clearRequestError();
+    this.ctx.patch({
       overlay: { type: "settings" },
       settingsTab: "spaces",
       homeTab: "spaces",
       detailSpaceId: spaceId,
       pluginSpaceId: spaceId,
     });
-    void this.loadDetail(spaceId);
-    if (this.ui.runtimesStatus === "idle") void this.loadRuntimes();
-    if (this.ui.pluginsStatus === "idle") void this.searchPlugins(this.ui.pluginQuery);
-    else this.loadSpacePluginVersions(this.ui.plugins);
-    if (this.ui.catalogStatus === "idle") void this.loadCatalog(this.ui.pluginQuery);
-    if (this.ui.libraryStatus === "idle") void this.loadLibrary();
+    void this.parts.product.loadDetail(spaceId);
+    if (this.ctx.ui.runtimesStatus === "idle") void this.parts.product.loadRuntimes();
+    if (this.ctx.ui.pluginsStatus === "idle") void this.parts.product.searchPlugins(this.ctx.ui.pluginQuery);
+    else this.parts.product.loadSpacePluginVersions(this.ctx.ui.plugins);
+    if (this.ctx.ui.catalogStatus === "idle") void this.parts.product.loadCatalog(this.ctx.ui.pluginQuery);
+    if (this.ctx.ui.libraryStatus === "idle") void this.parts.product.loadLibrary();
   };
 
   /** Re-read the open space's detail, diagnostics and installed plugins on demand. */
   refreshSpaceDetail = (spaceId: string): void => {
-    this.clearRequestError();
-    void this.loadDetail(spaceId);
-    void this.searchPlugins(this.ui.pluginQuery);
+    this.ctx.clearRequestError();
+    void this.parts.product.loadDetail(spaceId);
+    void this.parts.product.searchPlugins(this.ctx.ui.pluginQuery);
   };
 
   /** Leave the space detail page and show the space list again. */
   closeDetail = (): void => {
-    this.patch({ detailSpaceId: null });
+    this.ctx.patch({ detailSpaceId: null });
   };
 
   openMenu = (spaceId: string, x: number, y: number): void => {
     const overSettings = this.hasSettingsUnderlay();
-    this.patch({ overlay: { type: "menu", spaceId, x, y, ...(overSettings ? { overSettings: true } : {}) } });
+    this.ctx.patch({ overlay: { type: "menu", spaceId, x, y, ...(overSettings ? { overSettings: true } : {}) } });
   };
 
   closeOverlay = (): void => {
     const next =
-      this.ui.overlay &&
-      this.ui.overlay.type !== "settings" &&
-      "overSettings" in this.ui.overlay &&
-      this.ui.overlay.overSettings
+      this.ctx.ui.overlay &&
+      this.ctx.ui.overlay.type !== "settings" &&
+      "overSettings" in this.ctx.ui.overlay &&
+      this.ctx.ui.overlay.overSettings
         ? ({ type: "settings" } as const)
         : null;
-    this.clearRequestError();
-    this.patch({ overlay: next, planError: null });
+    this.ctx.clearRequestError();
+    this.ctx.patch({ overlay: next, planError: null });
   };
 
-  closePlan = (): void => this.patch({ pendingPlan: null, planError: null, requestOrigin: null });
+  closePlan = (): void => this.ctx.patch({ pendingPlan: null, planError: null, requestOrigin: null });
 
   closeImport = (): void => {
     const next =
-      this.ui.overlay?.type === "import" && this.ui.overlay.overSettings
+      this.ctx.ui.overlay?.type === "import" && this.ctx.ui.overlay.overSettings
         ? ({ type: "settings" } as const)
         : null;
-    this.clearRequestError();
-    this.patch({ overlay: next, importPreview: null, planError: null });
+    this.ctx.clearRequestError();
+    this.ctx.patch({ overlay: next, importPreview: null, planError: null });
   };
 
   reportFailure = (error: unknown): void => {
-    this.patch({ commandError: localizeError(this.ui.locale, errorCode(error)) });
+    this.ctx.patch({ commandError: localizeError(this.ctx.ui.locale, errorCode(error)) });
   };
 }
