@@ -11,37 +11,42 @@ import type { WorkbenchSpace, WorkbenchState, WorkbenchView } from "../../../../
 import { acceptViewMessage, authorizedViewSrc, type ViewFrameState, type ViewMessageEvent } from "../../view-session";
 import { errorCode } from "../errors";
 import { workbenchRequestOrigin } from "../origin";
-import { PersistencePart } from "./persistence";
+import type { WorkbenchContext, WorkbenchParts } from "../context";
 
-export abstract class NavigationPart extends PersistencePart {
+export class Navigation {
+  private readonly pendingViewRequests = new Set<string>();
+  private waitTimer: unknown = null;
+
+  constructor(private readonly ctx: WorkbenchContext, private readonly parts: WorkbenchParts) {}
+
   selectHome = (): void => {
-    ++this.navigationIntent;
-    this.clearRequestError();
+    ++this.ctx.navigationIntent;
+    this.ctx.clearRequestError();
     this.clearWait();
-    this.views.commitHome();
-    this.patch({
+    this.ctx.views.commitHome();
+    this.ctx.patch({
       selected: "home",
       pendingId: null,
       visibleSpaceId: null,
       viewError: null,
-      overlay: this.ui.overlay?.type === "menu" ? null : this.ui.overlay,
-      frames: this.views.list(),
+      overlay: this.ctx.ui.overlay?.type === "menu" ? null : this.ctx.ui.overlay,
+      frames: this.ctx.views.list(),
     });
-    this.writePersist();
+    this.parts.persistence.writePersist();
   };
 
   selectSpace = (spaceId: string): void => {
     const space = this.space(spaceId);
     if (!space) return;
-    ++this.navigationIntent;
+    ++this.ctx.navigationIntent;
     this.beginSpace(space, true);
   };
 
   /** Presentation-only navigation: a stopped or foreign entry never becomes an implicit start. */
   selectRunningSpace = async (spaceId: string, isCurrent: () => boolean = () => true, targetGeneration?: number): Promise<boolean> => {
-    if (this.stateReadFailed || this.shutdownRequested || !isCurrent()) return false;
-    const cycle = this.cycle, intent = ++this.navigationIntent;
-    const cached = this.views.get(spaceId), known = this.space(spaceId), current = this.ui.state;
+    if (this.ctx.stateReadFailed || this.ctx.shutdownRequested || !isCurrent()) return false;
+    const cycle = this.ctx.cycle, intent = ++this.ctx.navigationIntent;
+    const cached = this.ctx.views.get(spaceId), known = this.space(spaceId), current = this.ctx.ui.state;
     if ((targetGeneration === undefined || cached?.generation === targetGeneration) &&
         (cached?.status === "failed" || cached?.status === "reconnecting")) return false;
     // Only an already authenticated, mounted page can bypass the read. Both
@@ -50,78 +55,78 @@ export abstract class NavigationPart extends PersistencePart {
         known.status === "running" && known.hasWebApp && !known.isHost && current?.managerId !== spaceId &&
         current?.protocolVersion === 2 && current.availability !== "unavailable" && !current.maintenance &&
         cached?.status === "ready" && cached.src && cached.generation === targetGeneration &&
-        cached.view?.serviceEpoch === current.serviceEpoch && this.iframeWindows.has(`${spaceId}:${targetGeneration}`)) {
+        cached.view?.serviceEpoch === current.serviceEpoch && this.ctx.iframeWindows.has(`${spaceId}:${targetGeneration}`)) {
       this.beginSpace(known, false);
       return true;
     }
     try {
       // The outer host has its own inventory. A normal selection reads current
       // authority once instead of rejecting from this iframe's older observation.
-      const observation = this.stateObservation;
-      ++this.stateGeneration;
-      let state = await this.api.state();
-      if (this.stateReadFailed || !this.stillOpen(cycle) || !isCurrent() || intent !== this.navigationIntent) return false;
+      const observation = this.ctx.stateObservation;
+      ++this.ctx.stateGeneration;
+      let state = await this.ctx.api.state();
+      if (this.ctx.stateReadFailed || !this.ctx.stillOpen(cycle) || !isCurrent() || intent !== this.ctx.navigationIntent) return false;
       // A newer observation must not be replaced by this delayed response.
-      if (observation !== this.stateObservation) state = this.ui.state!;
-      else this.applyState(state);
-      if (!isCurrent() || intent !== this.navigationIntent || state.serviceEpoch !== current?.serviceEpoch) return false;
+      if (observation !== this.ctx.stateObservation) state = this.ctx.ui.state!;
+      else this.parts.state.applyState(state);
+      if (!isCurrent() || intent !== this.ctx.navigationIntent || state.serviceEpoch !== current?.serviceEpoch) return false;
       const space = state.spaces.find(item => item.id === spaceId);
       if (!space || space.status !== "running" || !space.hasWebApp || space.isHost || state.managerId === spaceId || state.availability === "unavailable" || state.maintenance) return false;
-      const frame = this.views.get(spaceId);
+      const frame = this.ctx.views.get(spaceId);
       if (frame?.status === "failed" || frame?.status === "reconnecting") return false;
-      if (this.views.pendingSpaceId === spaceId && frame?.generation === space.generation &&
+      if (this.ctx.views.pendingSpaceId === spaceId && frame?.generation === space.generation &&
           (frame.status === "loading" || frame.status === "pending")) {
         // Adjacent clicks share the existing authorization request and handshake.
         this.continuePending(state);
       } else this.beginSpace(space, false);
       return true;
     } catch (error) {
-      if (this.stillOpen(cycle)) {
-        this.failStateRead(error, false);
+      if (this.ctx.stillOpen(cycle)) {
+        this.ctx.failStateRead(error, false);
       }
       return false;
     } finally {
       // A selection can supersede an in-flight explicit read; keep observation
       // alive after a successful read, but never reopen after a discovery failure.
-      if (this.stillOpen(cycle)) this.observeState();
+      if (this.ctx.stillOpen(cycle)) this.parts.requests.observeState();
     }
   };
 
   enterCreated = (): void => {
-    const spaceId = this.ui.createdNotice?.spaceId;
+    const spaceId = this.ctx.ui.createdNotice?.spaceId;
     if (!spaceId) return;
-    this.patch({ createdNotice: null });
+    this.ctx.patch({ createdNotice: null });
     this.selectSpace(spaceId);
   };
 
   registerIframeWindow = (spaceId: string, generation: number, win: unknown): void => {
     const key = `${spaceId}:${generation}`;
-    if (win) this.iframeWindows.set(key, win);
-    else this.iframeWindows.delete(key);
+    if (win) this.ctx.iframeWindows.set(key, win);
+    else this.ctx.iframeWindows.delete(key);
   };
 
   isRegisteredViewSource = (event: ViewMessageEvent, frame: ViewFrameState): boolean => {
     return Boolean(frame.view && event.origin === frame.view.origin &&
-      event.source === this.iframeWindows.get(`${frame.spaceId}:${frame.generation}`));
+      event.source === this.ctx.iframeWindows.get(`${frame.spaceId}:${frame.generation}`));
   };
 
   handleMessage = (event: ViewMessageEvent): void => {
-    for (const frame of this.views.list()) {
-      const iframeWindow = this.iframeWindows.get(`${frame.spaceId}:${frame.generation}`);
+    for (const frame of this.ctx.views.list()) {
+      const iframeWindow = this.ctx.iframeWindows.get(`${frame.spaceId}:${frame.generation}`);
       const message = acceptViewMessage(event, frame, iframeWindow);
       if (!message) continue;
-      this.views.onAcceptedMessage(frame.spaceId, message);
+      this.ctx.views.onAcceptedMessage(frame.spaceId, message);
       this.syncSelection();
       return;
     }
   };
 
   openIndependent = (spaceId: string): void => {
-    const cycle = this.cycle;
-    void this.wrap(async () => {
-      const view = await this.api.view(spaceId);
-      if (!this.stillOpen(cycle)) return;
-      this.env.openUrl(authorizedViewSrc(view));
+    const cycle = this.ctx.cycle;
+    void this.ctx.wrap(async () => {
+      const view = await this.ctx.api.view(spaceId);
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.ctx.env.openUrl(authorizedViewSrc(view));
     });
   };
 
@@ -130,64 +135,64 @@ export abstract class NavigationPart extends PersistencePart {
   };
 
   isManagerId(spaceId: string): boolean {
-    const state = this.ui.state;
+    const state = this.ctx.ui.state;
     if (!state) return false;
     if (state.managerId && state.managerId === spaceId) return true;
     return this.space(spaceId)?.isHost === true;
   }
 
   space(spaceId: string): WorkbenchSpace | undefined {
-    return this.ui.state?.spaces.find((item) => item.id === spaceId);
+    return this.ctx.ui.state?.spaces.find((item) => item.id === spaceId);
   }
 
   workspaceSpaces(): WorkbenchSpace[] {
-    return (this.ui.state?.spaces ?? []).filter((space) => !this.isManagerId(space.id));
+    return (this.ctx.ui.state?.spaces ?? []).filter((space) => !this.isManagerId(space.id));
   }
 
-  protected workspaceIds(): string[] {
+  workspaceIds(): string[] {
     return this.workspaceSpaces().map((space) => space.id);
   }
 
-  protected beginSpace(space: WorkbenchSpace, startIfStopped: boolean): void {
+  beginSpace(space: WorkbenchSpace, startIfStopped: boolean): void {
     if (space.status !== "running") {
       if (!startIfStopped) return;
       if (!space.managed) {
-        this.patch({ commandError: this.msg("app.unmanaged") });
+        this.ctx.patch({ commandError: this.ctx.msg("app.unmanaged") });
         return;
       }
-      if (!this.canMutate()) {
-        this.rejectReadonly();
+      if (!this.parts.state.canMutate()) {
+        this.ctx.rejectReadonly();
         return;
       }
-      this.clearRequestError();
-      const decision = this.views.requestSpace(space);
+      this.ctx.clearRequestError();
+      const decision = this.ctx.views.requestSpace(space);
       this.syncSelection();
-      void this.submit({ kind: "space.start", spaceId: space.id }, { origin: workbenchRequestOrigin(this.ui, { kind: "space.start", spaceId: space.id }) });
-      this.armWait(decision.token, this.env.startTimeoutMs, space.id, "start");
+      void this.parts.requests.submit({ kind: "space.start", spaceId: space.id }, { origin: workbenchRequestOrigin(this.ctx.ui, { kind: "space.start", spaceId: space.id }) });
+      this.armWait(decision.token, this.ctx.env.startTimeoutMs, space.id, "start");
       return;
     }
-    this.clearRequestError();
-    const decision = this.views.requestSpace(space);
+    this.ctx.clearRequestError();
+    const decision = this.ctx.views.requestSpace(space);
     if (decision.reuseReady) {
-      this.views.commitPending(space.id, decision.token);
+      this.ctx.views.commitPending(space.id, decision.token);
       this.syncSelection();
       return;
     }
     this.syncSelection();
     if (decision.load) void this.loadAuthorizedView(space.id, decision.token);
-    this.armWait(decision.token, this.env.handshakeTimeoutMs, space.id, "handshake");
+    this.armWait(decision.token, this.ctx.env.handshakeTimeoutMs, space.id, "handshake");
   }
 
-  protected continuePending(state: WorkbenchState): void {
-    const pendingId = this.views.pendingSpaceId;
+  continuePending(state: WorkbenchState): void {
+    const pendingId = this.ctx.views.pendingSpaceId;
     if (!pendingId) return;
     const space = state.spaces.find((item) => item.id === pendingId);
     if (!space) {
-      this.views.failView(pendingId, this.views.selectToken, "view-failed");
+      this.ctx.views.failView(pendingId, this.ctx.views.selectToken, "view-failed");
       this.syncSelection();
       return;
     }
-    const frame = this.views.get(pendingId);
+    const frame = this.ctx.views.get(pendingId);
     if (space.status !== "running") return;
     if (!frame || frame.generation !== space.generation) {
       this.beginSpace(space, false);
@@ -199,25 +204,25 @@ export abstract class NavigationPart extends PersistencePart {
   }
 
   private async loadAuthorizedView(spaceId: string, token: number): Promise<void> {
-    const cycle = this.cycle;
+    const cycle = this.ctx.cycle;
     const requestKey = `${spaceId}:${token}`;
     if (this.pendingViewRequests.has(requestKey)) return;
     this.pendingViewRequests.add(requestKey);
-    if (this.views.isCurrentToken(token)) this.armWait(token, this.env.handshakeTimeoutMs, spaceId, "handshake");
+    if (this.ctx.views.isCurrentToken(token)) this.armWait(token, this.ctx.env.handshakeTimeoutMs, spaceId, "handshake");
     try {
-      const view: WorkbenchView = await this.api.view(spaceId);
-      if (!this.stillOpen(cycle)) return;
-      if (!this.views.isCurrentToken(token)) {
-        this.views.applyView(spaceId, token, view);
+      const view: WorkbenchView = await this.ctx.api.view(spaceId);
+      if (!this.ctx.stillOpen(cycle)) return;
+      if (!this.ctx.views.isCurrentToken(token)) {
+        this.ctx.views.applyView(spaceId, token, view);
         this.syncSelection();
         return;
       }
-      this.views.applyView(spaceId, token, view);
+      this.ctx.views.applyView(spaceId, token, view);
       this.syncSelection();
     } catch (error) {
-      if (!this.stillOpen(cycle)) return;
+      if (!this.ctx.stillOpen(cycle)) return;
       const reason = reportedOrFallback(errorCode(error).message, "");
-      this.views.failView(spaceId, token, reason || "view-failed");
+      this.ctx.views.failView(spaceId, token, reason || "view-failed");
       this.syncSelection();
     } finally {
       this.pendingViewRequests.delete(requestKey);
@@ -225,38 +230,38 @@ export abstract class NavigationPart extends PersistencePart {
   }
 
   private syncSelection(): void {
-    const selected = this.views.committedSpaceId ?? "home";
-    const changed = selected !== this.ui.selected;
-    this.patch({
+    const selected = this.ctx.views.committedSpaceId ?? "home";
+    const changed = selected !== this.ctx.ui.selected;
+    this.ctx.patch({
       selected,
-      pendingId: this.views.pendingSpaceId,
-      frames: this.views.list(),
-      visibleSpaceId: this.views.visibleSpaceId,
-      viewError: this.views.viewError,
-      overlay: this.ui.overlay?.type === "menu" ? null : this.ui.overlay,
+      pendingId: this.ctx.views.pendingSpaceId,
+      frames: this.ctx.views.list(),
+      visibleSpaceId: this.ctx.views.visibleSpaceId,
+      viewError: this.ctx.views.viewError,
+      overlay: this.ctx.ui.overlay?.type === "menu" ? null : this.ctx.ui.overlay,
     });
-    if (changed) this.writePersist();
+    if (changed) this.parts.persistence.writePersist();
   }
 
   private armWait(token: number, ms: number, spaceId: string, kind: "start" | "handshake"): void {
     this.clearWait();
-    this.waitTimer = this.env.setTimeout(() => {
-      if (!this.views.isCurrentToken(token)) return;
-      if (this.views.pendingSpaceId !== spaceId) return;
-      const frame = this.views.get(spaceId);
+    this.waitTimer = this.ctx.env.setTimeout(() => {
+      if (!this.ctx.views.isCurrentToken(token)) return;
+      if (this.ctx.views.pendingSpaceId !== spaceId) return;
+      const frame = this.ctx.views.get(spaceId);
       if (kind === "handshake" && frame?.status === "ready") return;
       if (kind === "start") {
         const space = this.space(spaceId);
         if (space?.status === "running") return;
       }
-      this.views.failView(spaceId, token, "timeout");
-      this.patch({ commandError: this.msg("app.handshakeTimeout") });
+      this.ctx.views.failView(spaceId, token, "timeout");
+      this.ctx.patch({ commandError: this.ctx.msg("app.handshakeTimeout") });
       this.syncSelection();
     }, ms);
   }
 
-  protected clearWait(): void {
-    if (this.waitTimer !== null) this.env.clearTimeout(this.waitTimer);
+  clearWait(): void {
+    if (this.waitTimer !== null) this.ctx.env.clearTimeout(this.waitTimer);
     this.waitTimer = null;
   }
 }

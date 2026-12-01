@@ -6,6 +6,7 @@ import { NATIVE_HOST_CSS } from "../../../packages/plugin/src/client/ui/native-s
 import { HOST_SHELL_CSS } from "../../../packages/plugin/src/client/host-shell";
 import type { DesktopLaunchPhase, DesktopLaunchState } from "../../../packages/plugin/src/types";
 import { presentationStreamFromRead } from "../../helpers/presentation-stream.ts";
+import "../../support/static-assets";
 
 const epoch = "a".repeat(64);
 const requested = new URLSearchParams(location.search).get("phase");

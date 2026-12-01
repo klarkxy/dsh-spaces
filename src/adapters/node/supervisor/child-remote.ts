@@ -6,7 +6,9 @@
  * through its declared reload lifecycle; the Supervisor never writes a
  * live profile itself.
  *
- * Wire contract, verified against DSH 0.2.2-rc.1 sources:
+ * Wire contract, verified identical between DSH 0.2.2-rc.1 and 0.2.2-rc.5
+ * sources (dsh-client-connection/lib/index.js and dsh-api-gateway/lib/index.js
+ * are byte-identical across the two):
  *   POST http://127.0.0.1:<port>/api/<namespace>/<method>
  *   headers: content-type: application/json, origin: http://127.0.0.1:<port>,
  *            cookie: <dsh-auth-* session cookie>, connection: close
@@ -14,9 +16,15 @@
  *              payload: { args: { <named wire args> } } }
  *   reply:   { type: 'server-response', rpcId, result:
  *              { ok: true, value } | { ok: false, error: {code,message,details} } }
- * (node_modules/@deepseek-ai/dsh-client-connection/lib/index.js:888-969,
+ * (rc.1: dsh-client-connection/lib/index.js:888-969,
  *  dsh-api-gateway/lib/index.js:907-914,1191-1254,1491-1504;
  *  args wire names: dsh-plugin-manager/lib/typert.remote-client.js)
+ * rc.1→rc.5 surface drift inside the whitelist, all additive except one row
+ * shape: install options gain optional `expected`/`spec` fields and results
+ * gain optional `unmet`; error-code unions gain `unexpected-package`;
+ * credentials descriptions gain optional `masked`; and bundle rows replace
+ * `updatable: boolean` with `update: 'registry'|'git'` — see
+ * bundleRowUpdatable.
  *
  * Every call re-exchanges the launch URL for a fresh session cookie held
  * only in memory — no retry, no reconnect, no second exchange — and the
@@ -181,10 +189,23 @@ interface LiveBundleRow {
   version?: string;
   official?: boolean;
   updatable?: boolean;
+  update?: string;
   removable?: boolean;
   source?: string;
   error?: { code?: string; diagnostic?: string };
   [key: string]: unknown;
+}
+
+/**
+ * `updatable: boolean` is the 0.2.2-rc.1 row shape; by 0.2.2-rc.5 rows
+ * replace it with `update: 'registry'|'git'` present exactly when the bundle
+ * updates in place (the introducing rc is not recorded in the upgrade
+ * guides). Only the registry shape accepts the version-only `updateBundle`
+ * args this client sends; a git-updatable bundle falls through to the plain
+ * install path and fails honestly there.
+ */
+function bundleRowUpdatable(row: LiveBundleRow): boolean {
+  return row.updatable === true || row.update === "registry";
 }
 
 interface RemoteChangeResult {
@@ -441,7 +462,7 @@ function liveBundleRow(row: LiveBundleRow): ControlInspectLive["bundles"][number
     enabled: row.enabled === true,
     installed: row.installed === true,
     ...(typeof row.official === "boolean" ? { official: row.official } : {}),
-    ...(typeof row.updatable === "boolean" ? { updatable: row.updatable } : {}),
+    ...(typeof row.updatable === "boolean" || typeof row.update === "string" ? { updatable: bundleRowUpdatable(row) } : {}),
     ...(trimText(row.source, 300) ? { source: trimText(row.source, 300)! } : {}),
     ...(row.error && typeof row.error === "object" && typeof row.error.code === "string"
       ? { error: { code: String(row.error.code).slice(0, 80), ...(trimText(row.error.diagnostic) ? { diagnostic: trimText(row.error.diagnostic)! } : {}) } }
@@ -713,7 +734,7 @@ export async function runMaintenanceLivePlugin(
         application = "applied";
       } else if (
         current?.installed === true &&
-        current.updatable === true &&
+        bundleRowUpdatable(current) &&
         current.version &&
         semverValid(version) &&
         semverValid(current.version) &&

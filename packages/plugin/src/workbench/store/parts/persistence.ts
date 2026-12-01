@@ -9,33 +9,37 @@ import type { LocalePreference, ThemePreference } from "../../../../../../src/sh
 import type { WorkbenchLocale } from "../../i18n";
 import { homeSelectionId, writePersist } from "../../persistence";
 import { mapLocale } from "../errors";
-import { StatePart } from "./state";
+import type { WorkbenchContext, WorkbenchParts } from "../context";
 
-export abstract class PersistencePart extends StatePart {
+export class Persistence {
+  private appliedClientDefaults = false;
+
+  constructor(private readonly ctx: WorkbenchContext, parts: WorkbenchParts) {}
+
   setLocale = (locale: WorkbenchLocale): void => {
-    this.patch({ locale });
+    this.ctx.patch({ locale });
     this.writePersist();
   };
 
   setTheme = (theme: ThemePreference): void => {
-    this.patch({ theme });
+    this.ctx.patch({ theme });
     this.writePersist();
   };
 
-  protected writePersist(): void {
-    this.persistEmpty = false;
-    writePersist(this.env.storage, {
-      selectedId: this.ui.selected === "home" ? homeSelectionId() : this.ui.selected,
-      locale: this.ui.locale,
-      theme: this.ui.theme,
+  writePersist(): void {
+    this.ctx.persistEmpty = false;
+    writePersist(this.ctx.env.storage, {
+      selectedId: this.ctx.ui.selected === "home" ? homeSelectionId() : this.ctx.ui.selected,
+      locale: this.ctx.ui.locale,
+      theme: this.ctx.ui.theme,
     });
   }
 
-  protected applyClientDefaults(defaults: { locale: LocalePreference; theme: ThemePreference }): void {
-    if (this.appliedClientDefaults || !this.persistEmpty) return;
+  applyClientDefaults(defaults: { locale: LocalePreference; theme: ThemePreference }): void {
+    if (this.appliedClientDefaults || !this.ctx.persistEmpty) return;
     this.appliedClientDefaults = true;
-    this.patch({
-      locale: mapLocale(defaults.locale, this.env.systemLocaleTag()),
+    this.ctx.patch({
+      locale: mapLocale(defaults.locale, this.ctx.env.systemLocaleTag()),
       theme: defaults.theme,
     });
     this.writePersist();

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { COMPONENT_PAYLOAD_PACKAGES, writeComponentPayloadManifest, writeViewBridgeArchive } from "../../src/adapters/node/payload/component-payload.ts";
+import staticAssets from "../../src/shared/static-assets.json";
 import {
   coldStartLockLabel,
   ComponentSelectionError,
@@ -54,6 +55,8 @@ function dummyPayload(): { root: string; lib: string } {
     ["lib/supervisor/LICENSE", "supervisor-license\n"],
     ["lib/supervisor/runtime-install-worker.mjs", "export const worker = 1;\n"],
     ["lib/supervisor/workbench-app.js", "export const workbench = 1;\n"],
+    ...staticAssets.files.map((file) => [`lib/assets/${file}`, "asset\n"] as [string, string]),
+    ...staticAssets.files.map((file) => [`lib/supervisor/assets/${file}`, "asset\n"] as [string, string]),
     ["lib/view-bridge/package.json", `${JSON.stringify({ name: COMPONENT_PAYLOAD_PACKAGES["view-bridge"], version: "3.0.0" })}\n`],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/LICENSE", "view-license\n"],
@@ -98,6 +101,8 @@ test("stage reads a validated payload from profiles/web inside the target Home",
     ["lib/supervisor/LICENSE", "supervisor-license\n"],
     ["lib/supervisor/runtime-install-worker.mjs", "export const worker = 1;\n"],
     ["lib/supervisor/workbench-app.js", "export const workbench = 1;\n"],
+    ...staticAssets.files.map((file) => [`lib/assets/${file}`, "asset\n"] as [string, string]),
+    ...staticAssets.files.map((file) => [`lib/supervisor/assets/${file}`, "asset\n"] as [string, string]),
     ["lib/view-bridge/package.json", `${JSON.stringify({ name: COMPONENT_PAYLOAD_PACKAGES["view-bridge"], version: "3.0.0" })}\n`],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/LICENSE", "view-license\n"],

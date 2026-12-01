@@ -66,7 +66,7 @@ afterEach(() => {
 });
 
 test("reference DSH version is the current distributed target", () => {
-  assert.equal(DSH_DEFAULT_VERSION, "0.2.2-rc.1");
+  assert.equal(DSH_DEFAULT_VERSION, "0.2.2-rc.5");
 });
 
 test("ensureDshCli rejects instead of installing when no bin resolves", async () => {

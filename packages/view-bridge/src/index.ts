@@ -60,6 +60,7 @@ export function apply(ctx: Context, _config?: unknown, env: NodeJS.ProcessEnv = 
     register?(route: {
       kind: "exact";
       path: string;
+      auth?: "anonymous" | "required" | "deny";
       handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
     }): () => void;
   } | undefined;
@@ -70,7 +71,7 @@ export function apply(ctx: Context, _config?: unknown, env: NodeJS.ProcessEnv = 
     else install();
   }
   if (webServer && typeof webServer.register === "function") {
-    const install = () => webServer.register!({ kind: "exact", path: VIEW_ENTRY_PATH, handler: handleViewEntryRequest });
+    const install = () => webServer.register!({ kind: "exact", path: VIEW_ENTRY_PATH, auth: "required", handler: handleViewEntryRequest });
     if (typeof effect === "function") effect.call(ctx, install);
     else install();
   }

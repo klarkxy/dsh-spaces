@@ -1,7 +1,8 @@
 /**
  * Cordis / SDK structural surfaces shared by the main-host tool modules
  * (Creator tools and space-control tools). Kept local so this package pins no
- * dsh SDK version; version-matched at 0.2.2-rc.1.
+ * dsh SDK version; version-matched at 0.2.2-rc.5 (the rc.2–rc.5 upgrade
+ * guides record no tool-execution shape change).
  */
 import type { Context } from "@deepseek-ai/cordis";
 

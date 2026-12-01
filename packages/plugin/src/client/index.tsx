@@ -22,6 +22,7 @@ import { SpacesPanelIcon } from "./icon";
 import type { WorkbenchGuideApi } from "../types";
 import type { PortalSnapshot } from "../../../../src/shared/space-host";
 import { publicWorkbenchErrorMessage } from "../../../../src/shared/workbench-errors";
+import { setStaticAssetResolver } from "../../../../src/shared/static-asset-url";
 import { TYPERT_REMOTE } from "../typert.remote-client";
 import {
   createWorkbenchGuideRemote,
@@ -32,6 +33,12 @@ import {
 export const SPACES_PANEL_ID = "dsh-spaces";
 /** English fallback; live sidebar text comes from the label thunk. */
 export const SPACES_PANEL_LABEL = "Workbench";
+
+/* The host module wrapper passes the module loader's require as the factory
+   argument; esbuild keeps a bare require reference verbatim in CJS output, and
+   the host package-asset route serves plugins/dsh-spaces/assets immutably. */
+declare const require: { asset(path: string): string };
+setStaticAssetResolver(file => require.asset(`plugins/dsh-spaces/assets/${file}`));
 
 export const inject = ["slots", "connection"];
 

@@ -308,6 +308,7 @@ test("child bootstrap script keeps the destination and logs markers without the 
     workbenchSurface: () => null,
     mintHandoff: () => "",
     readWorkbenchAppAsset: () => null,
+    readWorkbenchStaticAsset: () => null,
     viewEntry: async () => ({ setCookies: [`dsh-auth=${secret}; Path=/; HttpOnly; SameSite=Strict`], location: dest }),
   };
   const http = await startWorkbenchHttp(host, 0);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -54,6 +54,19 @@ async function launchChromium(chromium: {
   }
 }
 
+function serveFixtureAsset(url: URL, res: ServerResponse): boolean {
+  if (!url.pathname.startsWith("/assets/")) return false;
+  const assetPath = join(root, "packages/plugin/lib", url.pathname);
+  if (existsSync(assetPath)) {
+    res.writeHead(200, { "content-type": "image/webp" });
+    res.end(readFileSync(assetPath));
+  } else {
+    res.writeHead(404);
+    res.end();
+  }
+  return true;
+}
+
 async function listen(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<{
   url: string;
   close: () => Promise<void>;
@@ -88,6 +101,7 @@ test("DOM: native settings creation entry is clickable and reveals its space", {
   const supervisor = await listen((req, res) => {
     const url = new URL(req.url ?? "/", supervisorUrl || "http://127.0.0.1");
     if (routeView(url, child.url, res)) return;
+    if (serveFixtureAsset(url, res)) return;
     if (url.pathname === "/host.js") {
       res.writeHead(200, { "content-type": "text/javascript" }); res.end(bundled.outputFiles[0]?.text ?? ""); return;
     }
@@ -165,6 +179,7 @@ test("DOM: home navigation keeps the same iframe node and textarea draft", { tim
   const supervisor = await listen((req, res) => {
     const url = new URL(req.url ?? "/", supervisorUrl || "http://127.0.0.1");
     if (routeView(url, child.url, res)) return;
+    if (serveFixtureAsset(url, res)) return;
     if (url.pathname === "/host.js") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
       res.end(hostJs);
@@ -272,6 +287,7 @@ test("DOM: settings, templates, share and plugin navigation use the product API"
   const supervisor = await listen((req, res) => {
     const url = new URL(req.url ?? "/", supervisorUrl || "http://127.0.0.1");
     if (routeView(url, child.url, res)) return;
+    if (serveFixtureAsset(url, res)) return;
     if (url.pathname === "/host.js") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
       res.end(hostJs);
@@ -412,6 +428,7 @@ test("DOM: space details and runtime tab preview DSH version plans", { timeout: 
   const supervisor = await listen((req, res) => {
     const url = new URL(req.url ?? "/", supervisorUrl || "http://127.0.0.1");
     if (routeView(url, child.url, res)) return;
+    if (serveFixtureAsset(url, res)) return;
     if (url.pathname === "/host.js") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
       res.end(hostJs);
@@ -537,6 +554,7 @@ test("DOM: dialogs trap and restore focus, names validate live, the menu answers
   const supervisor = await listen((req, res) => {
     const url = new URL(req.url ?? "/", supervisorUrl || "http://127.0.0.1");
     if (routeView(url, child.url, res)) return;
+    if (serveFixtureAsset(url, res)) return;
     if (url.pathname === "/host.js") {
       res.writeHead(200, { "content-type": "text/javascript" }); res.end(bundled.outputFiles[0]?.text ?? ""); return;
     }

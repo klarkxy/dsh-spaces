@@ -66,6 +66,7 @@ test("portal inventory rejects unknown data, duplicate identities and invalid ge
     assert.equal(parsePortalSnapshot(value), null);
   }
 });
+import "../support/static-assets";
 
 test("portal inventory accepts the closed attention field and rejects other values", () => {
   const withAttention = {
@@ -171,6 +172,7 @@ test("live HTTP portal mint requires Node credentials and exact origin; grants n
     consumeBootstrapToken: () => false, hostBearerEquals: value => value === "test-host-bearer",
     supervisorOrigin: () => origin, managerOrigin: () => "http://127.0.0.1:3091", isWorkspaceOrigin: value => value === parentOrigin,
     dispatch: async () => inventory, mintHandoff: () => "", readWorkbenchAppAsset: () => null,
+    readWorkbenchStaticAsset: () => null,
     workbenchSurface: () => ({ parentOrigin, serviceEpoch: epoch, spaceId: "spaces-hub", generation: 1, channel }),
     viewEntry: async () => ({ setCookies: [], location: "http://127.0.0.1:3091/" }),
   };
@@ -316,6 +318,7 @@ test("the native surface opens the create dialog only for a valid create intent"
 test("host surfaces take background and text color from DSH 0.2 theme tokens", async () => {
   const { HOST_SHELL_CSS } = await import("../../packages/plugin/src/client/host-shell.tsx");
   const { GuidePanelView } = await import("../../packages/plugin/src/client/index.tsx");
+  (await import("../support/static-assets")).installStubStaticAssetResolver();
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const rule = (name: string) => HOST_SHELL_CSS.split(`${name} {`)[1]?.split("}")[0] ?? "";
@@ -338,7 +341,7 @@ test("host surfaces take background and text color from DSH 0.2 theme tokens", a
 });
 
 test("every --dsw-* token used in source exists in the installed DSH client UI", () => {
-  // Taken from the installed @deepseek-ai client packages (this checkout: 0.2.2-rc.1),
+  // Taken from the installed @deepseek-ai client packages (this checkout: 0.2.2-rc.5),
   // not a frozen allowlist. A token counts when official CSS or JS uses it.
   const sdkTokens = installedClientThemeTokens();
   assert.ok(sdkTokens.has("--dsw-radius-sm"), "installed client UI did not expose --dsw-radius-sm");

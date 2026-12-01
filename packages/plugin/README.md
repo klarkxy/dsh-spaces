@@ -4,7 +4,7 @@ DSH-native Spaces workbench, with a dedicated manager and an independent local s
 
 Fault policy: [let it crash](https://github.com/klarkxy/dsh-spaces/blob/main/docs/let-it-crash.md). Plugin combinations may fail. This package reports the failure; it does not recover the environment. Current architecture baseline: [现行架构](https://github.com/klarkxy/dsh-spaces/blob/main/docs/architecture.md).
 
-已发布版本可以通过 npm 包名安装，也支持由安装器构建的 Git 根地址安装。新安装默认固定官方 CLI **`0.2.2-rc.1`**；已有运行时通过正常升级操作更新。本仓库使用 `0.2.2-rc.1` SDK 构建；peer 保留原有下限，并显式接纳这个预发布版本，不构成 CLI 白名单。
+已发布版本可以通过 npm 包名安装，也支持由安装器构建的 Git 根地址安装。新安装默认固定官方 CLI **`0.2.2-rc.5`**；已有运行时通过正常升级操作更新。本仓库使用 `0.2.2-rc.5` SDK 构建；peer 要求 `>=0.2.2-rc.5`，不构成 CLI 白名单。
 
 原主包名为 `@dsh-spaces/plugin`。已有安装需先正常停止服务，再按[换名步骤](https://github.com/klarkxy/dsh-spaces/blob/main/docs/plugin-standard-install.md#first-change-from-the-old-package-name)显式替换宿主中的包；不要同时保留新旧两个主包。
 
@@ -26,7 +26,7 @@ dsh web
 
 The root package prepares the build during Git installation. Approve this plugin's build script if the host requests it; users do not need a local checkout or a manually built archive. In the ordinary DSH sidebar choose **工作台 / Workbench**, then **初始化 Spaces / Initialize Spaces**.
 
-No global CLI is required if you use `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.1` in place of `dsh`. A prebuilt local archive from `pnpm run pack:plugin` remains an alternative. Keep the CLI's default `autoInstallPeers: false`: its shared SDK is supplied by the runtime, and installing another copy can split Cordis service identity.
+No global CLI is required if you use `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.5` in place of `dsh`. A prebuilt local archive from `pnpm run pack:plugin` remains an alternative. Keep the CLI's default `autoInstallPeers: false`: its shared SDK is supplied by the runtime, and installing another copy can split Cordis service identity.
 
 For development, `pnpm run dev:web` builds and links the checkout into the custom `spaces-dev` profile at `.sandbox/dsh-link-home`, then starts the official Web app. Existing development data stays; `pnpm run dev:link` only prepares the link. See [local linked development](https://github.com/klarkxy/dsh-spaces/blob/main/docs/plugin-standard-install.md#local-linked-development).
 

@@ -148,35 +148,51 @@ function installHostHint(ctx: Context, runtime: WorkbenchHostRuntime): void {
   }
 }
 
+/** DSH Host Connection admission used by other Web routes (`requestRejection`). */
+interface HostConnectionAdmission {
+  requestRejection?(request: IncomingMessage): 401 | 403 | undefined;
+}
+
+const DSH_WEB_AUTH_REQUIRED = "dsh web authentication required; reopen the URL printed by dsh web.\n";
+
+function contextService<T>(ctx: Context, name: string): T | undefined {
+  const getter = (ctx as { get?(key: string, strict?: boolean): unknown }).get;
+  return (typeof getter === "function" ? getter.call(ctx, name, false) : undefined) as T | undefined;
+}
+
+/**
+ * Admit an authenticated DSH browser session. DSH 0.2.2-rc.5 does not
+ * enforce the route `auth` field, so the handler must refuse before minting.
+ */
+function admitDshBrowserSession(req: IncomingMessage, res: ServerResponse, connection: HostConnectionAdmission | undefined): boolean {
+  const rejection = connection && typeof connection.requestRejection === "function"
+    ? connection.requestRejection(req)
+    : 401;
+  if (rejection === undefined) return true;
+  res.writeHead(rejection, { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" });
+  const body = rejection === 401 ? DSH_WEB_AUTH_REQUIRED : "forbidden";
+  res.end(req.method === "HEAD" ? undefined : body);
+  return false;
+}
+
 function installHandoffRoute(ctx: Context, runtime: WorkbenchHostRuntime): void {
-  const getter = (ctx as { get?(name: string, strict?: boolean): unknown }).get;
-  const webServer = (
-    typeof getter === "function" ? getter.call(ctx, "webServer", false) : undefined
-  ) as
-    | {
-        register?(route: {
-          kind: "exact";
-          path: string;
-          handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
-        }): () => void;
-      }
-    | undefined;
-  const connection = (
-    typeof getter === "function" ? getter.call(ctx, "connection", false) : undefined
-  ) as { requestRejection?(request: { headers: IncomingMessage["headers"] }): number | undefined } | undefined;
+  const webServer = contextService<{
+    register?(route: {
+      kind: "exact";
+      path: string;
+      auth?: "anonymous" | "required" | "deny";
+      handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
+    }): () => void;
+  }>(ctx, "webServer");
   if (!webServer || typeof webServer.register !== "function") return;
   const effect = (ctx as { effect?(fn: () => () => void): () => void }).effect;
   const install = () =>
     webServer.register!({
       kind: "exact",
       path: HANDOFF_PATH,
+      auth: "required",
       handler: async (req, res) => {
-        const rejection = connection?.requestRejection?.(req);
-        if (rejection) {
-          res.writeHead(rejection, { "cache-control": "no-store" });
-          res.end();
-          return;
-        }
+        if (!admitDshBrowserSession(req, res, contextService<HostConnectionAdmission>(ctx, "connection"))) return;
         const target = await runtime.returnTarget();
         const href =
           target.available && target.origin && target.path

@@ -45,6 +45,7 @@ import { WorkbenchMaintenance as WorkbenchMaintenanceService } from "../../src/a
 import type { PatchWriter } from "../../src/adapters/node/profile/patch-writer.ts";
 import type { ProcessRuntime } from "../../src/adapters/node/runtime/process-manager.ts";
 import { writeComponentPayloadManifest, writeViewBridgeArchive, COMPONENT_PAYLOAD_PACKAGES, type ValidatedComponentPayload } from "../../src/adapters/node/payload/component-payload.ts";
+import staticAssets from "../../src/shared/static-assets.json";
 import type { WorkbenchPlan, WorkbenchPlanRequest } from "../../src/shared/workbench.ts";
 import { VIEW_ENTRY_PATH } from "../../src/shared/space-host.ts";
 import {
@@ -163,6 +164,7 @@ function fakeHttpRuntime(originOf: () => string): WorkbenchHttpRuntime {
     viewEntry: async () => ({ status: 404, message: "missing" }),
     mintHandoff: () => "",
     readWorkbenchAppAsset: () => null,
+    readWorkbenchStaticAsset: () => null,
   };
 }
 
@@ -1885,6 +1887,8 @@ function writePayload(pluginRoot: string, marker = "payload"): ValidatedComponen
     ["lib/supervisor/index.js", "export {};\n"],
     ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],
     ["lib/supervisor/workbench-app.js", "export {};\n"],
+    ...staticAssets.files.map((file) => [`lib/assets/${file}`, "asset\n"] as [string, string]),
+    ...staticAssets.files.map((file) => [`lib/supervisor/assets/${file}`, "asset\n"] as [string, string]),
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"], true)],
     ["lib/view-bridge/cordis.patch.yml", `- insert:\n    - id: dsh-spaces-view-bridge\n      name: '${COMPONENT_PAYLOAD_PACKAGES["view-bridge"]}'\n      config: {}\n- id: settings\n  disabled: true\n- insert:\n    - id: dsh-spaces-settings\n      name: '${COMPONENT_PAYLOAD_PACKAGES["view-bridge"]}/settings'\n`],
     ["lib/view-bridge/lib/index.js", "export {};\n"],

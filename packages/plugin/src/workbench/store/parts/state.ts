@@ -8,44 +8,48 @@
 import type { WorkbenchSpace, WorkbenchState } from "../../../../../../src/shared/workbench";
 import { localizeError } from "../../i18n";
 import { ACTIVE_JOB, CREATE_JOB } from "../constants";
-import { WorkbenchCore } from "../core";
+import type { WorkbenchContext, WorkbenchParts } from "../context";
 
-export abstract class StatePart extends WorkbenchCore {
-  protected applyState(state: WorkbenchState): void {
-    ++this.stateObservation;
-    const previousEpoch = this.ui.state?.serviceEpoch;
+export class StateSync {
+  private primedProductJobs = false;
+
+  constructor(private readonly ctx: WorkbenchContext, private readonly parts: WorkbenchParts) {}
+
+  applyState(state: WorkbenchState): void {
+    ++this.ctx.stateObservation;
+    const previousEpoch = this.ctx.ui.state?.serviceEpoch;
     const epochChanged = previousEpoch !== undefined && previousEpoch !== state.serviceEpoch;
-    const epochDestroyed = this.views.syncServiceEpoch(state.serviceEpoch);
-    const destroyed = this.views.syncGenerations(state.spaces);
+    const epochDestroyed = this.ctx.views.syncServiceEpoch(state.serviceEpoch);
+    const destroyed = this.ctx.views.syncGenerations(state.spaces);
     for (const spaceId of [...epochDestroyed, ...destroyed]) {
-      for (const key of [...this.iframeWindows.keys()]) {
-        if (key.startsWith(`${spaceId}:`)) this.iframeWindows.delete(key);
+      for (const key of [...this.ctx.iframeWindows.keys()]) {
+        if (key.startsWith(`${spaceId}:`)) this.ctx.iframeWindows.delete(key);
       }
     }
-    let selected = this.ui.selected;
-    const noticeId = this.ui.createdNotice?.spaceId;
-    const noticeRemoved = Boolean(noticeId && this.ui.state?.spaces.some(space => space.id === noticeId) &&
+    let selected = this.ctx.ui.selected;
+    const noticeId = this.ctx.ui.createdNotice?.spaceId;
+    const noticeRemoved = Boolean(noticeId && this.ctx.ui.state?.spaces.some(space => space.id === noticeId) &&
       !state.spaces.some(space => space.id === noticeId));
     const selectedWasRemoved = selected !== "home" && !state.spaces.some((space) => space.id === selected);
     if (selectedWasRemoved) {
       selected = "home";
-      this.views.commitHome();
+      this.ctx.views.commitHome();
     }
     const pluginSpaceId =
-      this.ui.pluginSpaceId && state.spaces.some((space) => space.id === this.ui.pluginSpaceId)
-        ? this.ui.pluginSpaceId
+      this.ctx.ui.pluginSpaceId && state.spaces.some((space) => space.id === this.ctx.ui.pluginSpaceId)
+        ? this.ctx.ui.pluginSpaceId
         : this.workspaceSpacesFrom(state)[0]?.id ?? "";
     const templateSpaceId =
-      this.ui.templateSpaceId && state.spaces.some((space) => space.id === this.ui.templateSpaceId)
-        ? this.ui.templateSpaceId
+      this.ctx.ui.templateSpaceId && state.spaces.some((space) => space.id === this.ctx.ui.templateSpaceId)
+        ? this.ctx.ui.templateSpaceId
         : pluginSpaceId;
     const shareSpaceId =
-      this.ui.shareSpaceId && state.spaces.some((space) => space.id === this.ui.shareSpaceId)
-        ? this.ui.shareSpaceId
+      this.ctx.ui.shareSpaceId && state.spaces.some((space) => space.id === this.ctx.ui.shareSpaceId)
+        ? this.ctx.ui.shareSpaceId
         : pluginSpaceId;
     const protocolError =
-      state.protocolVersion !== 2 ? localizeError(this.ui.locale, "workbench/unsupported") : this.ui.error;
-    let pluginOutcomeNotice = epochChanged ? null : this.ui.pluginOutcomeNotice;
+      state.protocolVersion !== 2 ? localizeError(this.ctx.ui.locale, "workbench/unsupported") : this.ctx.ui.error;
+    let pluginOutcomeNotice = epochChanged ? null : this.ctx.ui.pluginOutcomeNotice;
     if (pluginOutcomeNotice) {
       const kept = pluginOutcomeNotice.spaceIds.filter((id) => {
         const found = state.spaces.find((space) => space.id === id);
@@ -55,54 +59,54 @@ export abstract class StatePart extends WorkbenchCore {
       });
       pluginOutcomeNotice = kept.length > 0 ? { ...pluginOutcomeNotice, spaceIds: kept } : null;
     }
-    this.patch({
+    this.ctx.patch({
       boot: "ready",
       error: state.protocolVersion === 2 ? null : protocolError,
       state,
       selected,
-      createdNotice: epochChanged || noticeId === selected || noticeRemoved ? null : this.ui.createdNotice,
+      createdNotice: epochChanged || noticeId === selected || noticeRemoved ? null : this.ctx.ui.createdNotice,
       pluginOutcomeNotice,
       pluginSpaceId,
       templateSpaceId,
       shareSpaceId,
-      frames: this.views.list(),
-      visibleSpaceId: this.views.visibleSpaceId,
-      viewError: this.views.viewError,
+      frames: this.ctx.views.list(),
+      visibleSpaceId: this.ctx.views.visibleSpaceId,
+      viewError: this.ctx.views.viewError,
     });
-    if (selectedWasRemoved) this.writePersist();
+    if (selectedWasRemoved) this.parts.persistence.writePersist();
     const priming = !this.primedProductJobs;
     if (priming) {
       this.primedProductJobs = true;
       for (const item of state.jobs) {
-        if (!ACTIVE_JOB.has(item.status)) this.handledProductJobs.add(item.id);
+        if (!ACTIVE_JOB.has(item.status)) this.ctx.handledProductJobs.add(item.id);
       }
     }
     if (epochChanged) {
       for (const item of state.jobs) {
-        if (!ACTIVE_JOB.has(item.status)) this.handledProductJobs.add(item.id);
-        else this.handledProductJobs.delete(item.id);
+        if (!ACTIVE_JOB.has(item.status)) this.ctx.handledProductJobs.add(item.id);
+        else this.ctx.handledProductJobs.delete(item.id);
       }
-      this.watchedCreates.clear();
-      this.dismissedCreations.clear();
+      this.ctx.watchedCreates.clear();
+      this.ctx.dismissedCreations.clear();
     }
     for (const item of state.jobs) {
-      if (ACTIVE_JOB.has(item.status) && CREATE_JOB.has(item.kind)) this.watchedCreates.add(item.id);
-      this.noteCreated(item, priming || epochChanged || !this.watchedCreates.has(item.id));
-      this.onProductJob(item);
+      if (ACTIVE_JOB.has(item.status) && CREATE_JOB.has(item.kind)) this.ctx.watchedCreates.add(item.id);
+      this.parts.jobs.noteCreated(item, priming || epochChanged || !this.ctx.watchedCreates.has(item.id));
+      this.parts.jobs.onProductJob(item);
     }
-    const restoreId = this.restoreId;
+    const restoreId = this.ctx.restoreId;
     if (restoreId) {
-      this.restoreId = null;
+      this.ctx.restoreId = null;
       const restore = state.spaces.find((item) => item.id === restoreId);
-      if (restore?.status === "running") this.beginSpace(restore, false);
+      if (restore?.status === "running") this.parts.navigation.beginSpace(restore, false);
     }
-    this.continuePending(state);
-    this.flushAutoEnter(state);
+    this.parts.navigation.continuePending(state);
+    this.parts.jobs.flushAutoEnter(state);
   }
 
   canMutate(): boolean {
-    if (this.shutdownRequested || this.stateReadFailed) return false;
-    const state = this.ui.state;
+    if (this.ctx.shutdownRequested || this.ctx.stateReadFailed) return false;
+    const state = this.ctx.ui.state;
     if (!state) return false;
     if (state.protocolVersion !== 2) return false;
     if (state.availability === "unavailable") return false;
@@ -110,18 +114,18 @@ export abstract class StatePart extends WorkbenchCore {
   }
 
   isBusy(): boolean {
-    return this.ui.commandPending || this.hasActiveJobs() || this.ui.state?.maintenance === true;
+    return this.ctx.ui.commandPending || this.parts.jobs.hasActiveJobs() || this.ctx.ui.state?.maintenance === true;
   }
 
   isGlobalBusy(): boolean {
-    if (this.ui.state?.maintenance === true) return true;
-    return (this.ui.state?.jobs ?? []).some(
+    if (this.ctx.ui.state?.maintenance === true) return true;
+    return (this.ctx.ui.state?.jobs ?? []).some(
       (job) => ACTIVE_JOB.has(job.status) && job.affectedSpaceIds.length === 0,
     );
   }
 
   activeJobForSpace(spaceId: string): import("../../../../../../src/shared/workbench").WorkbenchJob | undefined {
-    return (this.ui.state?.jobs ?? []).find(
+    return (this.ctx.ui.state?.jobs ?? []).find(
       (job) =>
         ACTIVE_JOB.has(job.status) &&
         (job.affectedSpaceIds.length === 0 || job.affectedSpaceIds.includes(spaceId)),
@@ -129,10 +133,10 @@ export abstract class StatePart extends WorkbenchCore {
   }
 
   isSpaceBusy(spaceId: string): boolean {
-    return this.ui.commandPending || Boolean(this.activeJobForSpace(spaceId)) || this.ui.state?.maintenance === true;
+    return this.ctx.ui.commandPending || Boolean(this.activeJobForSpace(spaceId)) || this.ctx.ui.state?.maintenance === true;
   }
 
-  protected workspaceSpacesFrom(state: WorkbenchState): WorkbenchSpace[] {
+  private workspaceSpacesFrom(state: WorkbenchState): WorkbenchSpace[] {
     return state.spaces.filter((space) => space.id !== state.managerId && !space.isHost);
   }
 }

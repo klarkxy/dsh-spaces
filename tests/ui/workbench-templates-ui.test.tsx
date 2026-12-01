@@ -8,7 +8,9 @@ import { SpaceTemplatesPage } from "../../packages/plugin/src/workbench/template
 import { detectTemplateFile } from "../../packages/plugin/src/workbench/templates/detect.ts";
 import { importTemplateFile } from "../../packages/plugin/src/workbench/templates/import-section.tsx";
 import { TemplatesError } from "../../packages/plugin/src/workbench/templates/errors.tsx";
+import { SPACE_AVATARS } from "../../src/shared/space-avatars.ts";
 import { CreateDialog, ExportShareDialog, SaveTemplateDialog } from "../../packages/plugin/src/workbench/view/create-dialog.tsx";
+import { IconPicker, type IconSelection } from "../../packages/plugin/src/workbench/view/icon-picker.tsx";
 import { WorkbenchController, type WorkbenchEnv } from "../../packages/plugin/src/workbench/store.ts";
 import type { WorkbenchClientApi } from "../../packages/plugin/src/workbench/http-api.ts";
 import { stateEventsFromState } from "../helpers/workbench-state-events.ts";
@@ -64,6 +66,7 @@ function state(): WorkbenchState {
     jobs: [],
   };
 }
+import "../support/static-assets";
 
 function job(partial: Partial<WorkbenchJob> & Pick<WorkbenchJob, "kind">): WorkbenchJob {
   return {
@@ -204,13 +207,37 @@ test("the create dialog switches across blank, template and share-file import mo
   const blank = renderCreate("blank");
   assert.ok(blank.includes('data-create-mode="blank"'));
   assert.equal(blank.includes('data-templates-dropzone="true"'), false);
+  assert.ok(blank.includes('data-create-icon-kind="avatar"'));
+  assert.ok(blank.includes(`data-create-icon-file="${SPACE_AVATARS[0]!.file}"`));
+  assert.ok(blank.includes(`data-icon-file="${SPACE_AVATARS[0]!.file}"`));
   const fromTemplate = renderCreate("template", "dev");
   assert.ok(fromTemplate.includes('data-create-template-select="true"'));
   assert.ok(fromTemplate.includes("Development"));
+  assert.ok(fromTemplate.includes('data-create-icon-kind="avatar"'));
+  assert.ok(fromTemplate.includes(`data-create-icon-file="${SPACE_AVATARS[0]!.file}"`));
+  assert.equal(fromTemplate.includes("data-icon-picker"), false);
   const fromFile = renderCreate("import");
   assert.ok(fromFile.includes('data-templates-dropzone="true"'));
   assert.ok(fromFile.includes(t("zh", "templates.drop.hint")));
   assert.ok(fromFile.includes('accept=".dshspace,application/zip"'));
+  assert.ok(fromFile.includes(`data-create-icon-file="${SPACE_AVATARS[0]!.file}"`));
+});
+
+test("create-dialog icon selection is held by the parent across a picker remount", () => {
+  const chosen: IconSelection = { kind: "avatar", file: SPACE_AVATARS[5]!.file };
+  const render = (mode: "blank" | "template") => renderToStaticMarkup(
+    React.createElement("div", { "data-create-mode": mode, "data-create-icon-file": chosen.file },
+      mode === "blank" ? React.createElement(IconPicker, { locale: "zh", selection: chosen, onChange() {} }) : null,
+    ),
+  );
+  const blank = render("blank");
+  assert.ok(blank.includes(`data-icon-file="${chosen.file}"`));
+  const template = render("template");
+  assert.equal(template.includes("data-icon-picker"), false);
+  assert.ok(template.includes(`data-create-icon-file="${chosen.file}"`));
+  const restored = render("blank");
+  assert.ok(restored.includes(`data-icon-kind="avatar"`));
+  assert.ok(restored.includes(`data-icon-file="${chosen.file}"`));
 });
 
 test("save-template and export-share dialogs preselect the target space", async () => {

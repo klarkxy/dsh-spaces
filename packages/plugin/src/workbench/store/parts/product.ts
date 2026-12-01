@@ -14,16 +14,23 @@ import type { WorkbenchLogEntry } from "../../../../../../src/shared/workbench-l
 import { localizeError } from "../../i18n";
 import { errorCode, wrongProduct } from "../errors";
 import type { WorkbenchUiState } from "../types";
-import { JobPart } from "./jobs";
+import type { WorkbenchContext, WorkbenchParts } from "../context";
 
-export abstract class ProductPart extends JobPart {
+export class Product {
+  constructor(private readonly ctx: WorkbenchContext, private readonly parts: WorkbenchParts) {}
 
-  setPluginQuery = (pluginQuery: string): void => this.patch({ pluginQuery });
+  baseVersions = async (base: 'web') => {
+    const result = await this.ctx.api.product({ method: 'base.versions', base });
+    if (result.method !== 'base.versions' || result.base !== base) throw new Error('Unexpected base version response.');
+    return result;
+  };
 
-  setPluginSpace = (pluginSpaceId: string): void => this.patch({ pluginSpaceId });
+  setPluginQuery = (pluginQuery: string): void => this.ctx.patch({ pluginQuery });
+
+  setPluginSpace = (pluginSpaceId: string): void => this.ctx.patch({ pluginSpaceId });
 
   setPluginCatalog = (pluginCatalogId: string, pluginVersion?: string): void => {
-    this.patch({
+    this.ctx.patch({
       pluginCatalogId,
       pluginVersion: pluginVersion ?? "",
     });
@@ -34,12 +41,12 @@ export abstract class ProductPart extends JobPart {
   };
 
   clearPluginCatalog = (): void => {
-    this.patch({ pluginCatalogId: "", pluginVersion: "" });
+    this.ctx.patch({ pluginCatalogId: "", pluginVersion: "" });
   };
 
-  setPluginVersion = (pluginVersion: string): void => this.patch({ pluginVersion });
+  setPluginVersion = (pluginVersion: string): void => this.ctx.patch({ pluginVersion });
 
-  setPluginSpec = (pluginSpec: string): void => this.patch({ pluginSpec });
+  setPluginSpec = (pluginSpec: string): void => this.ctx.patch({ pluginSpec });
 
   /**
    * Read the published versions of one catalog entry.
@@ -50,25 +57,25 @@ export abstract class ProductPart extends JobPart {
   loadPluginVersions = (catalogId: string, force = false): Promise<void> => {
     const key = catalogId.trim().toLowerCase();
     if (!key) return Promise.resolve();
-    const known = this.ui.pluginVersions[key];
+    const known = this.ctx.ui.pluginVersions[key];
     if (!force && known && known.status !== "error") return Promise.resolve();
-    const cycle = this.cycle;
-    this.patch({
+    const cycle = this.ctx.cycle;
+    this.ctx.patch({
       pluginVersions: {
-        ...this.ui.pluginVersions,
+        ...this.ctx.ui.pluginVersions,
         [key]: { catalogId: key, packageName: "", versions: [], latest: null, status: "loading", error: null },
       },
     });
-    return this.wrap(async () => {
-      const result = await this.api.product({ method: "plugin.versions", catalogId: key });
-      if (!this.stillOpen(cycle)) return;
+    return this.ctx.wrap(async () => {
+      const result = await this.ctx.api.product({ method: "plugin.versions", catalogId: key });
+      if (!this.ctx.stillOpen(cycle)) return;
       if (result.method !== "plugin.versions") {
         throw wrongProduct("plugin.versions", result.method);
       }
-      const selected = this.ui.pluginCatalogId.trim().toLowerCase();
-      this.patch({
+      const selected = this.ctx.ui.pluginCatalogId.trim().toLowerCase();
+      this.ctx.patch({
         pluginVersions: {
-          ...this.ui.pluginVersions,
+          ...this.ctx.ui.pluginVersions,
           [key]: {
             catalogId: key,
             packageName: result.packageName,
@@ -80,13 +87,13 @@ export abstract class ProductPart extends JobPart {
         },
         // The selected entry starts at its newest version. Another entry keeps
         // the version the user chose for the selected one.
-        pluginVersion: selected === key && !this.ui.pluginVersion ? (result.latest ?? "") : this.ui.pluginVersion,
+        pluginVersion: selected === key && !this.ctx.ui.pluginVersion ? (result.latest ?? "") : this.ctx.ui.pluginVersion,
       });
     }, (message) => {
-      if (!this.stillOpen(cycle)) return;
-      this.patch({
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.ctx.patch({
         pluginVersions: {
-          ...this.ui.pluginVersions,
+          ...this.ctx.ui.pluginVersions,
           [key]: { catalogId: key, packageName: "", versions: [], latest: null, status: "error", error: message },
         },
       });
@@ -94,16 +101,16 @@ export abstract class ProductPart extends JobPart {
   };
 
   searchPlugins = (query: string): Promise<void> => {
-    const cycle = this.cycle;
-    this.patch({ pluginQuery: query, pluginsStatus: "loading", readError: this.readErrors("plugins") });
-    return this.wrap(async () => {
-      const plugins = await this.api.plugins(query);
-      if (!this.stillOpen(cycle)) return;
-      this.patch({ plugins: Array.isArray(plugins) ? plugins : [], pluginsStatus: "ready", readError: this.readErrors("plugins") });
-      this.loadSpacePluginVersions(this.ui.plugins);
+    const cycle = this.ctx.cycle;
+    this.ctx.patch({ pluginQuery: query, pluginsStatus: "loading", readError: this.ctx.readErrors("plugins") });
+    return this.ctx.wrap(async () => {
+      const plugins = await this.ctx.api.plugins(query);
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.ctx.patch({ plugins: Array.isArray(plugins) ? plugins : [], pluginsStatus: "ready", readError: this.ctx.readErrors("plugins") });
+      this.loadSpacePluginVersions(this.ctx.ui.plugins);
     }, (message) => {
-      if (!this.stillOpen(cycle)) return;
-      this.patch({ pluginsStatus: "error", readError: this.readErrors("plugins", message) });
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.ctx.patch({ pluginsStatus: "error", readError: this.ctx.readErrors("plugins", message) });
     });
   };
 
@@ -115,8 +122,8 @@ export abstract class ProductPart extends JobPart {
    * ship inside the component payload and are never upgraded from npm, so
    * their version read would only 404.
    */
-  protected loadSpacePluginVersions(plugins: WorkbenchPlugin[]): void {
-    const spaceId = this.ui.pluginSpaceId;
+  loadSpacePluginVersions(plugins: WorkbenchPlugin[]): void {
+    const spaceId = this.ctx.ui.pluginSpaceId;
     if (!spaceId) return;
     const payload = new Set<string>(Object.values(SPACES_COMPONENT_PACKAGES));
     for (const plugin of plugins) {
@@ -127,63 +134,63 @@ export abstract class ProductPart extends JobPart {
   }
 
   loadCatalog = (query?: string): Promise<void> => {
-    const cycle = this.cycle;
-    this.patch({ catalogStatus: "loading", readError: this.readErrors("catalog") });
-    return this.wrap(async () => {
-      const result = await this.api.product({ method: "catalog", query: query ?? this.ui.pluginQuery });
-      if (!this.stillOpen(cycle)) return;
+    const cycle = this.ctx.cycle;
+    this.ctx.patch({ catalogStatus: "loading", readError: this.ctx.readErrors("catalog") });
+    return this.ctx.wrap(async () => {
+      const result = await this.ctx.api.product({ method: "catalog", query: query ?? this.ctx.ui.pluginQuery });
+      if (!this.ctx.stillOpen(cycle)) return;
       if (result.method !== "catalog") {
         throw wrongProduct("catalog", result.method);
       }
-      this.patch({ catalog: result.catalog, catalogStatus: "ready", readError: this.readErrors("catalog") });
+      this.ctx.patch({ catalog: result.catalog, catalogStatus: "ready", readError: this.ctx.readErrors("catalog") });
     }, (message) => {
-      if (!this.stillOpen(cycle)) return;
-      this.patch({ catalogStatus: "error", catalog: this.ui.catalog, readError: this.readErrors("catalog", message) });
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.ctx.patch({ catalogStatus: "error", catalog: this.ctx.ui.catalog, readError: this.ctx.readErrors("catalog", message) });
     });
   };
 
   loadLibrary = (): Promise<void> => {
-    const cycle = this.cycle;
-    this.patch({ libraryStatus: "loading", readError: this.readErrors("library") });
-    return this.wrap(async () => {
-      const result = await this.api.product({ method: "library" });
-      if (!this.stillOpen(cycle)) return;
+    const cycle = this.ctx.cycle;
+    this.ctx.patch({ libraryStatus: "loading", readError: this.ctx.readErrors("library") });
+    return this.ctx.wrap(async () => {
+      const result = await this.ctx.api.product({ method: "library" });
+      if (!this.ctx.stillOpen(cycle)) return;
       if (result.method !== "library") {
         throw wrongProduct("library", result.method);
       }
-      this.patch({ library: result.items, libraryStatus: "ready", readError: this.readErrors("library") });
+      this.ctx.patch({ library: result.items, libraryStatus: "ready", readError: this.ctx.readErrors("library") });
     }, (message) => {
-      if (!this.stillOpen(cycle)) return;
-      this.patch({ libraryStatus: "error", readError: this.readErrors("library", message) });
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.ctx.patch({ libraryStatus: "error", readError: this.ctx.readErrors("library", message) });
     });
   };
 
   loadRuntimes = (): Promise<void> => {
-    const cycle = this.cycle;
-    this.patch({ runtimesStatus: "loading", readError: this.readErrors("runtimes") });
-    return this.wrap(async () => {
-      const runtimes = await this.api.runtimes();
-      if (!this.stillOpen(cycle)) return;
-      this.patch({ runtimes: Array.isArray(runtimes) ? runtimes : [], runtimesStatus: "ready", readError: this.readErrors("runtimes") });
+    const cycle = this.ctx.cycle;
+    this.ctx.patch({ runtimesStatus: "loading", readError: this.ctx.readErrors("runtimes") });
+    return this.ctx.wrap(async () => {
+      const runtimes = await this.ctx.api.runtimes();
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.ctx.patch({ runtimes: Array.isArray(runtimes) ? runtimes : [], runtimesStatus: "ready", readError: this.ctx.readErrors("runtimes") });
     }, (message) => {
-      if (!this.stillOpen(cycle)) return;
-      this.patch({ runtimesStatus: "error", readError: this.readErrors("runtimes", message) });
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.ctx.patch({ runtimesStatus: "error", readError: this.ctx.readErrors("runtimes", message) });
     });
   };
 
   loadSettings = (): Promise<void> => {
-    if (this.ui.settingsDraft?.dirty) return Promise.resolve();
-    const cycle = this.cycle;
-    this.patch({ settingsStatus: "loading", readError: this.readErrors("settings") });
-    return this.wrap(async () => {
-      const result = await this.api.product({ method: "settings" });
-      if (!this.stillOpen(cycle)) return;
+    if (this.ctx.ui.settingsDraft?.dirty) return Promise.resolve();
+    const cycle = this.ctx.cycle;
+    this.ctx.patch({ settingsStatus: "loading", readError: this.ctx.readErrors("settings") });
+    return this.ctx.wrap(async () => {
+      const result = await this.ctx.api.product({ method: "settings" });
+      if (!this.ctx.stillOpen(cycle)) return;
       if (result.method !== "settings") {
         throw wrongProduct("settings", result.method);
       }
-      if (this.ui.settingsDraft?.dirty) return;
-      this.applyClientDefaults(result.clientDefaults);
-      this.patch({
+      if (this.ctx.ui.settingsDraft?.dirty) return;
+      this.parts.persistence.applyClientDefaults(result.clientDefaults);
+      this.ctx.patch({
         settingsDraft: {
           settings: result.settings,
           saved: result.settings,
@@ -191,42 +198,42 @@ export abstract class ProductPart extends JobPart {
           dirty: false,
         },
         settingsStatus: "ready",
-        readError: this.readErrors("settings"),
+        readError: this.ctx.readErrors("settings"),
       });
     }, (message) => {
-      if (!this.stillOpen(cycle)) return;
-      this.patch({ settingsStatus: "error", readError: this.readErrors("settings", message) });
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.ctx.patch({ settingsStatus: "error", readError: this.ctx.readErrors("settings", message) });
     });
   };
 
   loadLogs = (): Promise<void> => {
-    const cycle = this.cycle;
-    this.patch({ logsStatus: "loading", readError: this.readErrors("logs") });
-    return this.wrap(async () => {
-      const result = await this.api.product({ method: "logs" });
-      if (!this.stillOpen(cycle)) return;
+    const cycle = this.ctx.cycle;
+    this.ctx.patch({ logsStatus: "loading", readError: this.ctx.readErrors("logs") });
+    return this.ctx.wrap(async () => {
+      const result = await this.ctx.api.product({ method: "logs" });
+      if (!this.ctx.stillOpen(cycle)) return;
       if (result.method !== "logs") throw wrongProduct("logs", result.method);
-      this.patch({
+      this.ctx.patch({
         logs: result.entries,
         logsError: result.logError,
         logsStatus: "ready",
-        readError: this.readErrors("logs"),
+        readError: this.ctx.readErrors("logs"),
       });
     }, (message) => {
-      if (!this.stillOpen(cycle)) return;
-      this.patch({ logsStatus: "error", readError: this.readErrors("logs", message) });
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.ctx.patch({ logsStatus: "error", readError: this.ctx.readErrors("logs", message) });
     });
   };
 
   copyWorkbenchLog = (): string => {
-    return this.ui.logs
+    return this.ctx.ui.logs
       .map((entry) => [entry.at, entry.level, entry.area, entry.event, entry.code, entry.message].filter(Boolean).join(" "))
       .join("\n");
   };
 
-  protected lastLocalLog = "";
+  private lastLocalLog = "";
 
-  protected persistLocalLog(message: string): void {
+  persistLocalLog(message: string): void {
     if (!message || message === this.lastLocalLog) return;
     this.lastLocalLog = message;
     const entry: WorkbenchLogEntry = {
@@ -236,74 +243,74 @@ export abstract class ProductPart extends JobPart {
       event: "request",
       message,
     };
-    void this.api.product({ method: "log.record", level: "error", area: "client", event: "request", message }).then(
+    void this.ctx.api.product({ method: "log.record", level: "error", area: "client", event: "request", message }).then(
       (result) => {
-        if (!this.running || result.method !== "logs") return;
-        this.patch({ logs: result.entries, logsError: result.logError, logsStatus: "ready" });
+        if (!this.ctx.running || result.method !== "logs") return;
+        this.ctx.patch({ logs: result.entries, logsError: result.logError, logsStatus: "ready" });
       },
       () => {
-        if (!this.running) return;
-        this.patch({ logs: [...this.ui.logs, entry].slice(-400) });
+        if (!this.ctx.running) return;
+        this.ctx.patch({ logs: [...this.ctx.ui.logs, entry].slice(-400) });
       },
     );
   };
 
   loadTemplates = (): Promise<void> => {
-    const cycle = this.cycle;
-    this.patch({ templatesStatus: "loading", readError: this.readErrors("templates") });
-    return this.wrap(async () => {
-      const result = await this.api.product({ method: "templates" });
-      if (!this.stillOpen(cycle)) return;
+    const cycle = this.ctx.cycle;
+    this.ctx.patch({ templatesStatus: "loading", readError: this.ctx.readErrors("templates") });
+    return this.ctx.wrap(async () => {
+      const result = await this.ctx.api.product({ method: "templates" });
+      if (!this.ctx.stillOpen(cycle)) return;
       if (result.method !== "templates") {
         throw wrongProduct("templates", result.method);
       }
       const templates = result.templates;
-      const templateId = this.ui.templateId && templates.some((row) => row.id === this.ui.templateId)
-        ? this.ui.templateId
+      const templateId = this.ctx.ui.templateId && templates.some((row) => row.id === this.ctx.ui.templateId)
+        ? this.ctx.ui.templateId
         : templates[0]?.id ?? "";
-      const workspaces = this.workspaceSpaces();
+      const workspaces = this.parts.navigation.workspaceSpaces();
       const templateSpaceId =
-        this.ui.templateSpaceId && workspaces.some((space) => space.id === this.ui.templateSpaceId)
-          ? this.ui.templateSpaceId
+        this.ctx.ui.templateSpaceId && workspaces.some((space) => space.id === this.ctx.ui.templateSpaceId)
+          ? this.ctx.ui.templateSpaceId
           : workspaces[0]?.id ?? "";
       const shareSpaceId =
-        this.ui.shareSpaceId && workspaces.some((space) => space.id === this.ui.shareSpaceId)
-          ? this.ui.shareSpaceId
+        this.ctx.ui.shareSpaceId && workspaces.some((space) => space.id === this.ctx.ui.shareSpaceId)
+          ? this.ctx.ui.shareSpaceId
           : workspaces[0]?.id ?? "";
-      this.patch({
+      this.ctx.patch({
         templates,
         templatesStatus: "ready",
         templateId,
         templateSpaceId,
         shareSpaceId,
-        readError: this.readErrors("templates"),
+        readError: this.ctx.readErrors("templates"),
       });
     }, (message) => {
-      if (!this.stillOpen(cycle)) return;
-      this.patch({ templatesStatus: "error", readError: this.readErrors("templates", message) });
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.ctx.patch({ templatesStatus: "error", readError: this.ctx.readErrors("templates", message) });
     });
   };
 
-  setTemplateId = (templateId: string): void => this.patch({ templateId });
+  setTemplateId = (templateId: string): void => this.ctx.patch({ templateId });
 
-  setTemplateName = (templateName: string): void => this.patch({ templateName });
+  setTemplateName = (templateName: string): void => this.ctx.patch({ templateName });
 
-  setTemplateDisplayName = (templateDisplayName: string): void => this.patch({ templateDisplayName });
+  setTemplateDisplayName = (templateDisplayName: string): void => this.ctx.patch({ templateDisplayName });
 
-  setTemplateSpaceId = (templateSpaceId: string): void => this.patch({ templateSpaceId });
+  setTemplateSpaceId = (templateSpaceId: string): void => this.ctx.patch({ templateSpaceId });
 
-  setTemplateIncludeConfig = (templateIncludeConfig: boolean): void => this.patch({ templateIncludeConfig });
+  setTemplateIncludeConfig = (templateIncludeConfig: boolean): void => this.ctx.patch({ templateIncludeConfig });
 
-  setShareSpaceId = (shareSpaceId: string): void => this.patch({ shareSpaceId });
+  setShareSpaceId = (shareSpaceId: string): void => this.ctx.patch({ shareSpaceId });
 
-  setShareIncludeConfig = (shareIncludeConfig: boolean): void => this.patch({ shareIncludeConfig });
+  setShareIncludeConfig = (shareIncludeConfig: boolean): void => this.ctx.patch({ shareIncludeConfig });
 
-  setImportName = (importName: string): void => this.patch({ importName });
+  setImportName = (importName: string): void => this.ctx.patch({ importName });
 
-  setImportDisplayName = (importDisplayName: string): void => this.patch({ importDisplayName });
+  setImportDisplayName = (importDisplayName: string): void => this.ctx.patch({ importDisplayName });
 
   copyDiagnostics = (): string => {
-    const diag = this.ui.diagnostics;
+    const diag = this.ctx.ui.diagnostics;
     const lines = [
       diag?.lastError,
       ...(diag?.logs ?? []).map((entry) => `${entry.at} ${entry.channel} ${entry.text}`),
@@ -313,17 +320,17 @@ export abstract class ProductPart extends JobPart {
   };
 
   loadDetail = (spaceId: string): Promise<void> => {
-    const cycle = this.cycle;
-    const cleared = this.readErrors("detail");
+    const cycle = this.ctx.cycle;
+    const cleared = this.ctx.readErrors("detail");
     delete cleared.diagnostics;
-    this.patch({ detailStatus: "loading", diagnosticsStatus: "loading", diagnostics: null, readError: cleared });
-    return this.wrap(async () => {
+    this.ctx.patch({ detailStatus: "loading", diagnosticsStatus: "loading", diagnostics: null, readError: cleared });
+    return this.ctx.wrap(async () => {
       const [detailResult, backupsResult, diagResult] = await Promise.allSettled([
-        this.api.detail(spaceId),
-        this.api.backups(spaceId),
-        this.api.product({ method: "diagnostics", spaceId }),
+        this.ctx.api.detail(spaceId),
+        this.ctx.api.backups(spaceId),
+        this.ctx.api.product({ method: "diagnostics", spaceId }),
       ]);
-      if (!this.stillOpen(cycle)) return;
+      if (!this.ctx.stillOpen(cycle)) return;
       const backups = backupsResult.status === "fulfilled" && Array.isArray(backupsResult.value)
         ? backupsResult.value
         : [];
@@ -334,23 +341,23 @@ export abstract class ProductPart extends JobPart {
         diagnostics = diagResult.value.diagnostics;
         diagnosticsStatus = "ready";
       } else if (diagResult.status === "rejected") {
-        diagnosticsMessage = localizeError(this.ui.locale, errorCode(diagResult.reason));
+        diagnosticsMessage = localizeError(this.ctx.ui.locale, errorCode(diagResult.reason));
       } else if (diagResult.status === "fulfilled") {
-        diagnosticsMessage = localizeError(this.ui.locale, errorCode(wrongProduct("diagnostics", diagResult.value.method)));
+        diagnosticsMessage = localizeError(this.ctx.ui.locale, errorCode(wrongProduct("diagnostics", diagResult.value.method)));
       }
       const detailParts: string[] = [];
       if (detailResult.status !== "fulfilled") {
-        detailParts.push(localizeError(this.ui.locale, errorCode(detailResult.reason)));
+        detailParts.push(localizeError(this.ctx.ui.locale, errorCode(detailResult.reason)));
       }
       if (backupsResult.status === "rejected") {
-        detailParts.push(localizeError(this.ui.locale, errorCode(backupsResult.reason)));
+        detailParts.push(localizeError(this.ctx.ui.locale, errorCode(backupsResult.reason)));
       }
-      const readError = { ...this.ui.readError };
+      const readError = { ...this.ctx.ui.readError };
       delete readError.detail;
       delete readError.diagnostics;
       if (diagnosticsMessage) readError.diagnostics = diagnosticsMessage;
       if (detailParts.length > 0) readError.detail = detailParts.join("\n");
-      this.patch({
+      this.ctx.patch({
         detail: detailResult.status === "fulfilled" ? detailResult.value : null,
         backups,
         diagnostics,
@@ -359,8 +366,8 @@ export abstract class ProductPart extends JobPart {
         readError,
       });
     }, (message) => {
-      if (!this.stillOpen(cycle)) return;
-      this.patch({ detailStatus: "error", readError: this.readErrors("detail", message) });
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.ctx.patch({ detailStatus: "error", readError: this.ctx.readErrors("detail", message) });
     });
   };
 }

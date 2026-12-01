@@ -17,6 +17,7 @@ import {
   writeComponentPayloadManifest,
   writeViewBridgeArchive,
 } from "../../src/adapters/node/payload/component-payload.ts";
+import staticAssets from "../../src/shared/static-assets.json";
 import {
   bindSupervisorComponentPayload,
   preflightSupervisorComponentPayload,
@@ -74,6 +75,8 @@ function writeCheckoutPayload(root: string): string {
     ["lib/supervisor/index.js", "export {};\n"],
     ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],
     ["lib/supervisor/workbench-app.js", "export {};\n"],
+    ...staticAssets.files.map((file) => [`lib/assets/${file}`, "asset\n"] as [string, string]),
+    ...staticAssets.files.map((file) => [`lib/supervisor/assets/${file}`, "asset\n"] as [string, string]),
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"])],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/lib/index.js", "export {};\n"],

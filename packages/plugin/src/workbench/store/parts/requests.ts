@@ -14,36 +14,42 @@ import { workbenchRequestOrigin } from "../origin";
 import { WorkbenchRemoteError } from "../../http-api";
 import { pollDelayMs } from "../polling";
 import type { SubmitOptions } from "../types";
-import { CommandPart } from "./commands";
+import type { WorkbenchContext, WorkbenchParts } from "../context";
 
-export abstract class RequestPart extends CommandPart {
+export class Requests {
+  private readonly intentInflight = new Set<string>();
+  private stateEventsController: AbortController | null = null;
+  private stateEventsWatchdog: unknown = null;
+
+  constructor(private readonly ctx: WorkbenchContext, private readonly parts: WorkbenchParts) {}
+
   preview = (request: WorkbenchPlanRequest): void => {
-    if (!this.canMutate()) {
-      this.rejectReadonly();
+    if (!this.parts.state.canMutate()) {
+      this.ctx.rejectReadonly();
       return;
     }
-    if (request.kind === "space.delete" && this.isManagerId(request.spaceId)) {
-      this.patch({ planError: this.msg("app.managerProtected"), pendingPlan: null });
+    if (request.kind === "space.delete" && this.parts.navigation.isManagerId(request.spaceId)) {
+      this.ctx.patch({ planError: this.ctx.msg("app.managerProtected"), pendingPlan: null });
       return;
     }
     if (
       (request.kind === "plugin.install" || request.kind === "plugin.toggle") &&
       this.touchesManagerPlugins(request)
     ) {
-      this.patch({ planError: this.msg("app.managerProtected"), pendingPlan: null });
+      this.ctx.patch({ planError: this.ctx.msg("app.managerProtected"), pendingPlan: null });
       return;
     }
     void this.runPreview(request);
   };
 
   confirmPlan = (): void => {
-    const pending = this.ui.pendingPlan;
+    const pending = this.ctx.ui.pendingPlan;
     if (!pending) {
-      this.patch({ planError: this.msg("app.noPlan"), requestOrigin: null });
+      this.ctx.patch({ planError: this.ctx.msg("app.noPlan"), requestOrigin: null });
       return;
     }
     // The plan takes the stage, so the failure of its execution is global.
-    this.patch({ pendingPlan: null, overlay: null, requestOrigin: null });
+    this.ctx.patch({ pendingPlan: null, overlay: null, requestOrigin: null });
     if (pending.request.kind === "service.shutdown") {
       void this.submitShutdown(pending.plan.id);
       return;
@@ -52,113 +58,113 @@ export abstract class RequestPart extends CommandPart {
   };
 
   cancelJob = (id: string): void => {
-    const job = this.ui.state?.jobs.find((item) => item.id === id);
+    const job = this.ctx.ui.state?.jobs.find((item) => item.id === id);
     if (!job?.canCancel) return;
-    const cycle = this.cycle;
-    void this.wrap(async () => {
-      const next = await this.api.cancel(id);
-      if (!this.stillOpen(cycle)) return;
-      this.mergeJob(next);
+    const cycle = this.ctx.cycle;
+    void this.ctx.wrap(async () => {
+      const next = await this.ctx.api.cancel(id);
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.parts.jobs.mergeJob(next);
     });
   };
 
   poll = async (): Promise<void> => {
-    if (this.shutdownRequested || this.stateReadFailed) return;
-    const cycle = this.cycle;
-    const generation = ++this.stateGeneration;
+    if (this.ctx.shutdownRequested || this.ctx.stateReadFailed) return;
+    const cycle = this.ctx.cycle;
+    const generation = ++this.ctx.stateGeneration;
     try {
-      const state = await this.api.state();
-      if (this.stateReadFailed || this.shutdownRequested || !this.stillOpen(cycle) || generation !== this.stateGeneration) return;
-      this.applyState(state);
+      const state = await this.ctx.api.state();
+      if (this.ctx.stateReadFailed || this.ctx.shutdownRequested || !this.ctx.stillOpen(cycle) || generation !== this.ctx.stateGeneration) return;
+      this.parts.state.applyState(state);
     } catch (error) {
-      if (!this.stillOpen(cycle) || generation !== this.stateGeneration) return;
-      this.failStateRead(error);
+      if (!this.ctx.stillOpen(cycle) || generation !== this.ctx.stateGeneration) return;
+      this.ctx.failStateRead(error);
     }
   };
 
   private async runPreview(request: WorkbenchPlanRequest): Promise<void> {
     const context = this.mutationContext();
-    const origin = workbenchRequestOrigin(this.ui, request);
+    const origin = workbenchRequestOrigin(this.ctx.ui, request);
     if (!context) {
-      this.patch({
+      this.ctx.patch({
         pendingPlan: null,
-        planError: localizeError(this.ui.locale, "workbench/unsupported"),
-        commandPending: this.wrapDepth > 0,
+        planError: localizeError(this.ctx.ui.locale, "workbench/unsupported"),
+        commandPending: this.ctx.wrapDepth > 0,
         requestOrigin: origin,
       });
       return;
     }
-    const cycle = this.cycle;
+    const cycle = this.ctx.cycle;
     // A preview holds a busy slot in the same accounting as wrap(): a read
     // that finishes while the preview is still in flight must not clear it.
-    this.wrapDepth += 1;
-    this.patch({ planError: null, pendingPlan: null, commandPending: true, requestOrigin: origin });
+    this.ctx.wrapDepth += 1;
+    this.ctx.patch({ planError: null, pendingPlan: null, commandPending: true, requestOrigin: origin });
     try {
-      const plan = await this.api.preview(request, context);
-      if (!this.stillOpen(cycle)) return;
+      const plan = await this.ctx.api.preview(request, context);
+      if (!this.ctx.stillOpen(cycle)) return;
       // D1: a non-destructive stop or restart runs from its preview. Every
       // other kind, and every destructive plan, still asks for a confirmation.
       if (AUTO_CONFIRM_KINDS.has(request.kind) && !plan.destructive && plan.taskActivity === "idle") {
         // The plan takes the stage, so the failure of its execution is global.
-        this.patch({ pendingPlan: null, planError: null, commandPending: this.wrapDepth - 1 > 0, overlay: null, requestOrigin: null });
+        this.ctx.patch({ pendingPlan: null, planError: null, commandPending: this.ctx.wrapDepth - 1 > 0, overlay: null, requestOrigin: null });
         void this.submit({ kind: "plan.execute", planId: plan.id }, { origin: null });
         return;
       }
-      this.patch({ pendingPlan: { request, plan }, planError: null, commandPending: this.wrapDepth - 1 > 0, overlay: null, requestOrigin: null });
+      this.ctx.patch({ pendingPlan: { request, plan }, planError: null, commandPending: this.ctx.wrapDepth - 1 > 0, overlay: null, requestOrigin: null });
     } catch (error) {
-      if (!this.stillOpen(cycle)) return;
+      if (!this.ctx.stillOpen(cycle)) return;
       // The surface that started the preview stays open, so the reason of the
       // failed preview stays next to the control that caused it.
-      this.patch({
+      this.ctx.patch({
         pendingPlan: null,
-        planError: localizeError(this.ui.locale, errorCode(error)),
-        commandPending: this.wrapDepth - 1 > 0,
+        planError: localizeError(this.ctx.ui.locale, errorCode(error)),
+        commandPending: this.ctx.wrapDepth - 1 > 0,
       });
     } finally {
-      this.wrapDepth = Math.max(0, this.wrapDepth - 1);
+      this.ctx.wrapDepth = Math.max(0, this.ctx.wrapDepth - 1);
     }
   }
 
   /** The surface that owns the failure of a rename or an icon change. */
-  protected updateOrigin(spaceId: string): string | null {
-    if (this.ui.overlay?.type === "rename") return "rename";
-    if (this.ui.overlay?.type === "icon") return "icon";
-    return workbenchRequestOrigin(this.ui, { kind: "space.update", spaceId });
+  updateOrigin(spaceId: string): string | null {
+    if (this.ctx.ui.overlay?.type === "rename") return "rename";
+    if (this.ctx.ui.overlay?.type === "icon") return "icon";
+    return workbenchRequestOrigin(this.ctx.ui, { kind: "space.update", spaceId });
   }
 
-  protected async submit(command: WorkbenchCommand, options: SubmitOptions = {}): Promise<void> {
-    if (!this.canMutate()) {
-      this.rejectReadonly();
+  async submit(command: WorkbenchCommand, options: SubmitOptions = {}): Promise<void> {
+    if (!this.parts.state.canMutate()) {
+      this.ctx.rejectReadonly();
       return;
     }
     const context = options.context ?? this.mutationContext();
-    const origin = options.origin === undefined ? workbenchRequestOrigin(this.ui, command) : options.origin;
+    const origin = options.origin === undefined ? workbenchRequestOrigin(this.ctx.ui, command) : options.origin;
     if (!context) {
-      this.patch({ commandError: localizeError(this.ui.locale, "workbench/unsupported"), requestOrigin: origin });
+      this.ctx.patch({ commandError: localizeError(this.ctx.ui.locale, "workbench/unsupported"), requestOrigin: origin });
       return;
     }
     const key = intentKey(command);
     if (this.intentInflight.has(key)) return;
-    const requestId = this.intentRequestIds.get(key) ?? this.env.uuid();
-    this.intentRequestIds.set(key, requestId);
+    const requestId = this.ctx.intentRequestIds.get(key) ?? this.ctx.env.uuid();
+    this.ctx.intentRequestIds.set(key, requestId);
     this.intentInflight.add(key);
     if (command.kind === "space.create") {
-      this.submittedCreates.set(requestId, {
+      this.ctx.submittedCreates.set(requestId, {
         spaceId: command.input.name,
-        intent: this.navigationIntent,
+        intent: this.ctx.navigationIntent,
         autoEnter: options.autoEnter !== false,
       });
     }
-    const cycle = this.cycle;
-    this.patch({ requestOrigin: origin });
+    const cycle = this.ctx.cycle;
+    this.ctx.patch({ requestOrigin: origin });
     try {
-      await this.wrap(async () => {
-        const job = await this.api.submit(command, requestId, context);
-        if (!this.stillOpen(cycle)) return;
-        this.mergeJob(job);
-        this.noteCreated(job);
-        this.onProductJob(job);
-        if (!ACTIVE_JOB.has(job.status)) this.intentRequestIds.delete(key);
+      await this.ctx.wrap(async () => {
+        const job = await this.ctx.api.submit(command, requestId, context);
+        if (!this.ctx.stillOpen(cycle)) return;
+        this.parts.jobs.mergeJob(job);
+        this.parts.jobs.noteCreated(job);
+        this.parts.jobs.onProductJob(job);
+        if (!ACTIVE_JOB.has(job.status)) this.ctx.intentRequestIds.delete(key);
         options.onJob?.(job);
         await this.poll();
       });
@@ -169,35 +175,35 @@ export abstract class RequestPart extends CommandPart {
 
   private async submitShutdown(planId: string): Promise<void> {
     const context = this.mutationContext();
-    if (!context || !this.canMutate()) { this.rejectReadonly(); return; }
-    const requestId = this.env.uuid(), cycle = this.cycle;
-    this.shutdownRequested = true;
-    this.stateGeneration++;
+    if (!context || !this.parts.state.canMutate()) { this.ctx.rejectReadonly(); return; }
+    const requestId = this.ctx.env.uuid(), cycle = this.ctx.cycle;
+    this.ctx.shutdownRequested = true;
+    this.ctx.stateGeneration++;
     this.abortStateObservation();
-    const unconfirmed = t(this.ui.locale, "app.shutdownUnconfirmed");
-    this.patch({ commandPending: true, commandError: unconfirmed, error: null, requestOrigin: null });
+    const unconfirmed = t(this.ctx.ui.locale, "app.shutdownUnconfirmed");
+    this.ctx.patch({ commandPending: true, commandError: unconfirmed, error: null, requestOrigin: null });
     try {
-      const job = await this.api.submit({ kind: "plan.execute", planId }, requestId, context);
-      if (!this.stillOpen(cycle)) return;
-      this.mergeJob(job);
+      const job = await this.ctx.api.submit({ kind: "plan.execute", planId }, requestId, context);
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.parts.jobs.mergeJob(job);
       if (job.status === "failed" || job.status === "cancelled") {
-        this.shutdownRequested = false;
-        this.patch({ commandError: localizeError(this.ui.locale, job.error ?? { code: "workbench/failed" }) });
+        this.ctx.shutdownRequested = false;
+        this.ctx.patch({ commandError: localizeError(this.ctx.ui.locale, job.error ?? { code: "workbench/failed" }) });
         this.observeState();
       } else if (job.status === "succeeded") {
-        this.patch({ commandError: null });
+        this.ctx.patch({ commandError: null });
       } else {
         await this.watchShutdownJob(job.id, cycle);
       }
     } catch (error) {
-      if (!this.stillOpen(cycle)) return;
+      if (!this.ctx.stillOpen(cycle)) return;
       if (errorCode(error).code) {
-        this.shutdownRequested = false;
-        this.patch({ commandError: localizeError(this.ui.locale, errorCode(error)) });
+        this.ctx.shutdownRequested = false;
+        this.ctx.patch({ commandError: localizeError(this.ctx.ui.locale, errorCode(error)) });
         this.observeState();
       }
     } finally {
-      if (this.stillOpen(cycle)) this.patch({ commandPending: false });
+      if (this.ctx.stillOpen(cycle)) this.ctx.patch({ commandPending: false });
     }
   }
 
@@ -208,25 +214,25 @@ export abstract class RequestPart extends CommandPart {
    * state-read error page would misreport the outcome.
    */
   private async watchShutdownJob(jobId: string, cycle: number): Promise<void> {
-    while (this.stillOpen(cycle) && this.shutdownRequested) {
+    while (this.ctx.stillOpen(cycle) && this.ctx.shutdownRequested) {
       await new Promise<void>((resolve) => {
-        this.env.setTimeout(resolve, pollDelayMs(true, this.env.hidden()));
+        this.ctx.env.setTimeout(resolve, pollDelayMs(true, this.ctx.env.hidden()));
       });
-      if (!this.stillOpen(cycle) || !this.shutdownRequested) return;
+      if (!this.ctx.stillOpen(cycle) || !this.ctx.shutdownRequested) return;
       let job: WorkbenchJob;
       try {
-        job = await this.api.job(jobId);
+        job = await this.ctx.api.job(jobId);
       } catch {
         return;
       }
-      if (!this.stillOpen(cycle)) return;
-      this.mergeJob(job);
+      if (!this.ctx.stillOpen(cycle)) return;
+      this.parts.jobs.mergeJob(job);
       if (!ACTIVE_JOB.has(job.status)) {
         if (job.status === "succeeded") {
-          this.patch({ commandError: null });
+          this.ctx.patch({ commandError: null });
         } else {
-          this.shutdownRequested = false;
-          this.patch({ commandError: localizeError(this.ui.locale, job.error ?? { code: "workbench/failed" }) });
+          this.ctx.shutdownRequested = false;
+          this.ctx.patch({ commandError: localizeError(this.ctx.ui.locale, job.error ?? { code: "workbench/failed" }) });
           this.observeState();
         }
         return;
@@ -235,7 +241,7 @@ export abstract class RequestPart extends CommandPart {
   }
 
   private mutationContext(): WorkbenchMutationContext | null {
-    const state = this.ui.state;
+    const state = this.ctx.ui.state;
     if (!state || state.protocolVersion !== 2) return null;
     if (!state.serviceEpoch || !state.revision) return null;
     return { serviceEpoch: state.serviceEpoch, expectedRevision: state.revision };
@@ -243,22 +249,22 @@ export abstract class RequestPart extends CommandPart {
 
   private touchesManagerPlugins(request: WorkbenchPlanRequest): boolean {
     if (request.kind === "plugin.install") {
-      return request.spaceIds.some((id) => this.isManagerId(id));
+      return request.spaceIds.some((id) => this.parts.navigation.isManagerId(id));
     }
-    if (request.kind === "plugin.toggle") return this.isManagerId(request.spaceId);
+    if (request.kind === "plugin.toggle") return this.parts.navigation.isManagerId(request.spaceId);
     return false;
   }
 
   /** Open the single state stream whenever this client is allowed to observe. */
-  protected observeState(): void {
-    if (!this.running || this.shutdownRequested || this.stateReadFailed || this.env.hidden() || this.stateEventsController) return;
+  observeState(): void {
+    if (!this.ctx.running || this.ctx.shutdownRequested || this.ctx.stateReadFailed || this.ctx.env.hidden() || this.stateEventsController) return;
     const controller = new AbortController();
     this.stateEventsController = controller;
     this.armStateEventsWatchdog(controller);
     void this.consumeStateEvents(controller);
   }
 
-  protected abortStateObservation(): void {
+  abortStateObservation(): void {
     const controller = this.stateEventsController;
     this.stateEventsController = null;
     this.clearStateEventsWatchdog();
@@ -270,15 +276,15 @@ export abstract class RequestPart extends CommandPart {
   }
 
   private clearStateEventsWatchdog(): void {
-    if (this.stateEventsWatchdog !== null) this.env.clearTimeout(this.stateEventsWatchdog);
+    if (this.stateEventsWatchdog !== null) this.ctx.env.clearTimeout(this.stateEventsWatchdog);
     this.stateEventsWatchdog = null;
   }
 
   private armStateEventsWatchdog(controller: AbortController): void {
     this.clearStateEventsWatchdog();
-    this.stateEventsWatchdog = this.env.setTimeout(() => {
+    this.stateEventsWatchdog = this.ctx.env.setTimeout(() => {
       if (!this.stateEventsCurrent(controller)) return;
-      this.failStateRead(new WorkbenchRemoteError(null, "The Spaces service stopped sending state updates.", {
+      this.ctx.failStateRead(new WorkbenchRemoteError(null, "The Spaces service stopped sending state updates.", {
         endpoint: "/api/workbench/events",
         failureKind: "rpc-transport",
       }));
@@ -286,23 +292,23 @@ export abstract class RequestPart extends CommandPart {
   }
 
   private async consumeStateEvents(controller: AbortController): Promise<void> {
-    const cycle = this.cycle;
+    const cycle = this.ctx.cycle;
     try {
-      for await (const item of this.api.stateEvents(controller.signal)) {
-        if (!this.stateEventsCurrent(controller) || !this.stillOpen(cycle)) return;
+      for await (const item of this.ctx.api.stateEvents(controller.signal)) {
+        if (!this.stateEventsCurrent(controller) || !this.ctx.stillOpen(cycle)) return;
         this.armStateEventsWatchdog(controller);
         if (item.type !== "state") continue;
-        ++this.stateGeneration;
-        this.applyState(item.state);
+        ++this.ctx.stateGeneration;
+        this.parts.state.applyState(item.state);
       }
-      if (this.stateEventsCurrent(controller) && this.stillOpen(cycle)) {
-        this.failStateRead(new WorkbenchRemoteError(null, "The Spaces service state stream ended.", {
+      if (this.stateEventsCurrent(controller) && this.ctx.stillOpen(cycle)) {
+        this.ctx.failStateRead(new WorkbenchRemoteError(null, "The Spaces service state stream ended.", {
           endpoint: "/api/workbench/events",
           failureKind: "rpc-transport",
         }));
       }
     } catch (error) {
-      if (this.stateEventsCurrent(controller) && this.stillOpen(cycle)) this.failStateRead(error);
+      if (this.stateEventsCurrent(controller) && this.ctx.stillOpen(cycle)) this.ctx.failStateRead(error);
     } finally {
       if (this.stateEventsController === controller) {
         this.stateEventsController = null;

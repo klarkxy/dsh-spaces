@@ -35,6 +35,7 @@ import {
   writeEndpointFile,
 } from "../../packages/plugin/src/host/supervisor-bootstrap.ts";
 import { writeComponentPayloadManifest, validateComponentPayload, writeViewBridgeArchive, COMPONENT_PAYLOAD_PACKAGES } from "../../src/adapters/node/payload/component-payload.ts";
+import staticAssets from "../../src/shared/static-assets.json";
 import {
   readSelectedComponentPayload,
   selectComponentPayload,
@@ -71,6 +72,7 @@ import viewBridgeHostPlugin, { apply as applyViewHost, handleViewEntryRequest, p
 import { VIEW_ENTRY_PATH as SHARED_VIEW_ENTRY_PATH } from "../../src/shared/space-host.ts";
 import viewBridgeClientPlugin, { startViewBridge, type BootWatch } from "../../packages/view-bridge/src/client.ts";
 import { PARENT_PING_SOURCE, acceptParentMessage, postViewState } from "../../packages/view-bridge/src/handshake.ts";
+import "../support/static-assets";
 
 const temps: string[] = [];
 const contexts: Context[] = [];
@@ -161,6 +163,8 @@ function writePayload(pluginRoot: string, marker = "payload"): string {
     ["lib/supervisor/index.js", "export {};\n"],
     ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],
     ["lib/supervisor/workbench-app.js", "export {};\n"],
+    ...staticAssets.files.map((file) => [`lib/assets/${file}`, "asset\n"] as [string, string]),
+    ...staticAssets.files.map((file) => [`lib/supervisor/assets/${file}`, "asset\n"] as [string, string]),
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"])],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/lib/index.js", "export {};\n"],
@@ -307,6 +311,22 @@ function pluginContext(): Context {
   return ctx;
 }
 
+function captureResponse() {
+  const captured: { status: number; headers: Record<string, string>; body: string } = { status: 0, headers: {}, body: "" };
+  const res = {
+    writeHead(status: number, headers: Record<string, string>) {
+      captured.status = status;
+      captured.headers = headers;
+      return res;
+    },
+    end(body?: string) {
+      captured.body = body ?? "";
+      return res;
+    },
+  };
+  return { captured, res };
+}
+
 test("roleOf uses the current profile id: manager, workspace, uninitialized, corrupt", () => {
   const home = tempDir("dsh-wb-roles-");
   writeProfile(home, "web");
@@ -345,6 +365,100 @@ test("ordinary and corrupt profiles register only the guide Remote", () => {
   const plugin = new SpacesPlugin(ctx, {}, runtime);
   assert.deepEqual(methodsOf(plugin.guide), ["previewServiceRestart", "previewServiceStop", "stopService", "restartService", "role", "hostActivity", "spaceAction", "spaceActivity", "presentationSnapshot", "observePresentation", "bootstrap", "returnTarget", "portalTarget", "initialize", "beginDesktopLaunch", "desktopLaunchState", "reportClientFailure"]);
   assert.equal(plugin.guide.typertRemote.namespace, "workbenchGuide");
+});
+
+test("handoff route admits a DSH browser session before minting a bootstrap URL", async () => {
+  const home = tempDir("dsh-wb-handoff-auth-");
+  writeProfile(home, "notes");
+  const origin = "http://127.0.0.1:3333";
+  const path = `/bootstrap/${"a".repeat(32)}`;
+  type HandoffReq = { method?: string; headers?: Record<string, string> };
+  type HandoffRes = { writeHead: (status: number, headers: Record<string, string>) => unknown; end: (body?: string) => unknown };
+  type HandoffRoute = {
+    kind: string;
+    path: string;
+    auth?: string;
+    handler: (req: HandoffReq, res: HandoffRes) => void | Promise<void>;
+  };
+  const install = (options: { rejection: 401 | 403 | undefined | "missing"; available?: boolean }) => {
+    const routes: HandoffRoute[] = [];
+    const seen: unknown[] = [];
+    let returnTargetCalls = 0;
+    const ctx = new Context();
+    contexts.push(ctx);
+    ctx.provide("webServer", {
+      tapIndex() { return () => undefined; },
+      register(route: HandoffRoute) {
+        routes.push(route);
+        return () => undefined;
+      },
+    });
+    if (options.rejection !== "missing") {
+      ctx.provide("connection", {
+        requestRejection(req: unknown) {
+          seen.push(req);
+          return options.rejection;
+        },
+      });
+    }
+    const runtime = new WorkbenchHostRuntime(identityInput(home, "notes"));
+    runtime.returnTarget = async () => {
+      returnTargetCalls += 1;
+      if (options.available === false) {
+        return { available: false, origin: null, path: null, unavailable: true, reasons: [] };
+      }
+      return { available: true, origin, path, unavailable: false, reasons: [] };
+    };
+    new SpacesPlugin(ctx, {}, runtime);
+    const route = routes.find((row) => row.path === "/dsh-spaces/handoff");
+    assert.ok(route);
+    assert.equal(route.kind, "exact");
+    assert.equal(route.auth, "required");
+    return { route, seen, returnTargetCalls: () => returnTargetCalls };
+  };
+
+  const invoke = async (route: HandoffRoute, method: string) => {
+    const { captured, res } = captureResponse();
+    const req = { method, headers: {} };
+    await route.handler(req, res);
+    return { captured, req };
+  };
+
+  const unauthenticated = install({ rejection: 401 });
+  const deniedGet = await invoke(unauthenticated.route, "GET");
+  assert.equal(deniedGet.captured.status, 401);
+  assert.match(deniedGet.captured.body, /authentication required/i);
+  assert.equal(deniedGet.captured.headers["cache-control"], "no-store");
+  assert.equal("location" in deniedGet.captured.headers, false);
+  assert.equal(unauthenticated.returnTargetCalls(), 0);
+  assert.equal(unauthenticated.seen[0], deniedGet.req);
+
+  const deniedHead = await invoke(unauthenticated.route, "HEAD");
+  assert.equal(deniedHead.captured.status, 401);
+  assert.equal(deniedHead.captured.body, "");
+  assert.equal(unauthenticated.returnTargetCalls(), 0);
+
+  const missing = install({ rejection: "missing" });
+  const missingGet = await invoke(missing.route, "GET");
+  assert.equal(missingGet.captured.status, 401);
+  assert.match(missingGet.captured.body, /authentication required/i);
+  assert.equal(missing.returnTargetCalls(), 0);
+
+  const admitted = install({ rejection: undefined });
+  const allowed = await invoke(admitted.route, "GET");
+  assert.equal(allowed.captured.status, 303);
+  assert.equal(allowed.captured.headers.location, `${origin}${path}`);
+  assert.equal(allowed.captured.headers["cache-control"], "no-store");
+  assert.equal(allowed.captured.headers["referrer-policy"], "no-referrer");
+  assert.equal(admitted.returnTargetCalls(), 1);
+  assert.equal(admitted.seen[0], allowed.req);
+
+  const unavailable = install({ rejection: undefined, available: false });
+  const unavailableGet = await invoke(unavailable.route, "GET");
+  assert.equal(unavailableGet.captured.status, 503);
+  assert.equal(unavailableGet.captured.body, "The workbench entry is not available.");
+  assert.equal("location" in unavailableGet.captured.headers, false);
+  assert.equal(unavailable.returnTargetCalls(), 1);
 });
 
 test("a legacy manager profile registers only the guide Remote and never bootstraps", async () => {

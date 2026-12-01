@@ -6,7 +6,7 @@ export const DSH_RUNTIME_PACKAGE = "@deepseek-ai/dsh";
  * (engines.dsh / @deepseek-ai/dsh-* peer ranges). Not an install target —
  * Spaces never installs a DSH CLI on demand.
  */
-export const DSH_DEFAULT_VERSION = "0.2.2-rc.1";
+export const DSH_DEFAULT_VERSION = "0.2.2-rc.5";
 /** Official stable channel used when browsing the runtime catalog. */
 export const DSH_DEFAULT_CHANNEL = "latest";
 /** Oldest DSH runtime a space may be pinned to and still start. */

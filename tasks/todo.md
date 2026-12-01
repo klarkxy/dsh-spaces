@@ -13,7 +13,7 @@
 - [x] A：#24 永久自锁与停机账本，加 #28 Creator 失败缓存（`d3f845e`）。
 - [x] B：#25 移除 Blueprint、Browser base 与在线快照（保留 xp-compatibility、message-bus 与单空间配置备份；快照 worker 改名为 runtime-install-worker）；#26 头像与品牌图改为 WebP，24MB 原图移出仓库，分发构建压缩 client。文档已对齐，`docs/blueprint.md` 归档。test:workbench 中 startup-observation 的 700ms 墙钟用例在满载下偶发超时，单独运行通过，归入已跟踪的计时敏感用例。
 - [x] C：#27 spaces_ui_* / Playwright 已移除（`efe13cb`）；spaces-hub 进程裁撤、工作台由 Supervisor 同源托管、遗留 bootstrap 标记归档与旧 profile 保留已完成。最终 `check:all` 15/15 通过（含 28 项浏览器用例、包预检和发布检查）；真实 Desktop/Web 仍待实机验收。
-- [ ] D：#28 控制面合并、#29 侧边栏/SSE/i18n、#30 Node 版本区间与源码门禁。
+- [x] D：#28 控制面合并、#29 侧边栏/SSE/i18n、#30 Node 版本区间与源码门禁。#28 的“控制面代码量减少 50%”经用户决定不再追求（实测相关文件 243.6 KB → 213.9 KB，单一执行链已达成）。
   - [x] D1d：#28 维持 Home 单主宿主独占，不做多主宿主共存；`creator/conflict` 指明占用宿主 profile 与处理方式，补跨宿主（web 占用、desktop 拒绝）与宿主侧接入失败测试。
   - [x] D3a：#29 Supervisor `/api/workbench/events` SSE 替代工作台与门户的 state 轮询；流断或 45 秒无帧即终态失败，隐藏时关流、可见后新建。
   - [x] D3b：#29 Desktop 原生侧栏改为宿主 bearer 订阅 Supervisor SSE、经 typert 流转给渲染层，替代 presentationSnapshot 轮询；流断或 45 秒无帧即终态失败，隐藏时关流、可见后新建。真实 Desktop 待验。
@@ -23,7 +23,10 @@
   - [x] D3f：#29 侧栏与宿主控制器合并为 `HostShellCore` + 传输/启动策略（Desktop：`NativeGuestTransport`/`DesktopLaunchPolicy`；Web：`WebPortalSurface`）与共用 `SpacesRail`/`HostShellView`；Web 门户改用系统界面与 `@settings`/意图消息；Web 主宿主可点击启动、右键启停（`capabilities.spaceActions`），整服务启停仍只限 Desktop。真实 Desktop/Web 待验。
   - [x] D2a：支持区间降为 Node 24.9+（24.x）或 26.x，对齐官方宿主下限；CI 改为 24.9.0/26.10.0。
   - [x] D2b-1：源码字符串门禁改为运行时行为断言或删除（已有行为覆盖）；保留 core 依赖边界、web 写路径与 `--dsw-*` token 三处静态 lint，包预检仍检查制品默认日志级别。
-  - [x] D2b-2：维护服务六层继承改为组合，`WorkbenchMaintenance` 公有 API 与执行语义不变；维护用例与 recovery 通过，满载目标命令中三例网络夹具/端口分配计时敏感失败单独运行通过。客户端 `WorkbenchController`（工作台 store）九层单线链仍在，#29 的宿主内核合并未涉及它；待改为组合（`WorkbenchContext` + 各 part 协作者 + facade），是 #30 剩余的验收项。
+  - [x] D2b-2：维护服务六层继承改为组合，`WorkbenchMaintenance` 公有 API 与执行语义不变；维护用例与 recovery 通过，满载目标命令中三例网络夹具/端口分配计时敏感失败单独运行通过。
+  - [x] D2f：#30 客户端 `WorkbenchController`（工作台 store）九层单线链改为组合（`WorkbenchContext` + 八个协作者 + facade），公有 API 不变。
+  - [x] D4：#26 余项与宿主升级（用户决定）：主插件要求宿主 DSH ≥0.2.2-rc.5，默认新空间运行时同为 rc.5（子空间最低仍 0.2.0-rc.2）；host client 改用宿主共享的 zod，头像与品牌图改为内容哈希命名的静态文件，由宿主包资源路由与 Supervisor `/assets/` 以 immutable 缓存提供，空间 icon 仍存 data URL。顺带修复安装 worker 线程内 Windows 环境变量大小写敏感导致 ZIP 解压找不到 `SystemRoot`。真实 Desktop 待验。
+  - [x] #27 Supervisor 冷启动实测（分发构建、隔离 Home、Windows/Node 26.10）：启动到管理端点就绪 380–460 ms，其中 Node 自身启动约 85 ms。
   - [x] D2c：view-bridge 归档改由构建期确定性生成并随组件组校验/分发，冷启动不再运行 `npm pack` 或下载私有 Node。
   - [x] D2d：诊断日志仍同步写入，但目录校验与归档修剪降为首次/轮换/失败后，减少逐行 syscall。
   - [x] D2e：CI pnpm store 改为稳定路径并缓存；保留根私有 wrapper、packages/plugin 与 hoisted 拓扑，因为 Git 根安装依赖根包 prepare/files 白名单且测试/官方 profile 布局依赖扁平 node_modules。
