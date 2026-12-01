@@ -1,5 +1,5 @@
 import { lstatSync } from "../../../shared/node/filesystem";
-/** Job records never persist local paths, credentials, blueprint content or raw config. Transient blueprint product responses are not jobs. */
+/** Job records never persist local paths, credentials or raw config. Transient product responses are not jobs. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";

@@ -300,7 +300,7 @@ export async function extractArchiveAsync(archive: string, dest: string): Promis
 export async function ensureNode(onLine?: (line: string) => void): Promise<string> {
   const existing = nodeExecutable();
   if (existing) {
-    if (!await supportsCliEntry(existing)) throw new Error("The managed runtime is unavailable or unsupported. DSH Spaces requires Node.js 24.21+ (24.x) or 26.x.");
+    if (!await supportsCliEntry(existing)) throw new Error("The managed runtime is unavailable or unsupported. DSH Spaces requires Node.js 24.9+ (24.x) or 26.x.");
     return existing;
   }
   const source = currentPackageSource();

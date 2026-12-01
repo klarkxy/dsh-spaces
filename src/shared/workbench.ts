@@ -1,4 +1,4 @@
-/** Browser-safe workbench contracts. Jobs and durable records never carry file paths, cookies or child launch tokens. Transient blueprint product responses may include receiver-local input values. */
+/** Browser-safe workbench contracts. Jobs and durable records never carry file paths, cookies or child launch tokens. */
 import type { CreateSpaceInput, SpaceDetail, SpaceSummary, SpacesMode } from './spaces-control';
 import type { PluginSourceSpec } from './plugin-source';
 import type {
@@ -147,7 +147,6 @@ export interface WorkbenchJobStep {
 
 export type WorkbenchJobResult = {
   spaceId?: string;
-  snapshotId?: string;
   runtimeVersion?: string;
   dshVersion?: string;
   view?: WorkbenchView;
@@ -155,6 +154,8 @@ export type WorkbenchJobResult = {
   pluginApplication?: 'applied' | 'restart-required';
   restartRequiredSpaceIds?: string[];
   steps?: WorkbenchJobStep[];
+  /** Non-secret final model-sync cleanup and retention; absent on old jobs. */
+  modelsSync?: ModelSyncSummary;
 };
 
 export interface WorkbenchJob {
@@ -174,7 +175,7 @@ export interface WorkbenchJob {
 }
 
 export type WorkbenchCommand =
-  | { kind: 'space.create'; input: CreateSpaceInput & { icon?: string; modelSource?: 'main'|'local'; browser?: boolean; base?: 'web'|'browser'; baseVersion?: string } }
+  | { kind: 'space.create'; input: CreateSpaceInput & { icon?: string; modelSource?: 'main'|'local'; baseVersion?: string } }
   | { kind: 'space.update'; spaceId: string; displayName?: string; icon?: string; startWithDesktop?: boolean }
   | { kind: 'space.reorder'; spaceIds: string[] }
   | { kind: 'space.start'; spaceId: string }
@@ -206,6 +207,24 @@ export type WorkbenchCommand =
     }
   | WorkbenchProductCommand;
 
+export type ModelSyncRetentionReason = 'changed' | 'referenced' | 'live-value-unverifiable' | 'unsupported';
+
+export interface ModelSyncRetainedItem {
+  name: string;
+  reason: ModelSyncRetentionReason;
+}
+
+/** Planned, ledger-proven cleanup. Old fixtures omit it; that never means cleanup already ran. */
+export interface ModelSyncCleanupSummary {
+  removedRoutes: string[];
+  removedCredentials: string[];
+  removedDefaults: string[];
+  retainedRoutes: ModelSyncRetainedItem[];
+  retainedCredentials: ModelSyncRetainedItem[];
+  retainedDefaults: ModelSyncRetainedItem[];
+  unsupportedRecords: string[];
+}
+
 /** Names and counts only. A plan can carry this summary, never credential values. */
 export interface ModelSyncSummary {
   mainProfile: string;
@@ -216,6 +235,7 @@ export interface ModelSyncSummary {
   credentials: string[];
   skipped: Array<{ route: string; reason: 'login-grant' | 'expression' | 'unsupported' }>;
   missingCredentials: string[];
+  cleanup?: ModelSyncCleanupSummary;
 }
 
 export type WorkbenchPlanRequest =
@@ -253,8 +273,6 @@ export type WorkbenchPlanRequest =
   | { kind: 'plugin.live.update'; spaceId: string; packageName: string; version: string }
   | { kind: 'plugin.live.entry'; spaceId: string; entryId: string; enabled: boolean }
   | { kind: 'plugin.live.remove'; spaceId: string; packageName: string }
-  | { kind: 'snapshot.create' }
-  | { kind: 'snapshot.delete'; snapshotId: string }
   | { kind: 'space.runtime.set'; spaceId: string; version: string }
   | {
       /**
@@ -293,16 +311,6 @@ export interface WorkbenchPlugin {
   version: string | null;
   installedIn: string[];
   protected: boolean;
-}
-
-export interface WorkbenchSnapshot {
-  id: string;
-  createdAt: string;
-  reason?: string;
-  runtimeVersion: string;
-  spaceIds: string[];
-  bytes: number;
-  restorable: boolean;
 }
 
 export interface WorkbenchRuntime {
@@ -376,14 +384,6 @@ export const WORKBENCH_API = {
   plugins: {
     args: [{ name: "query", value: undefined as unknown as string }] as const,
     result: undefined as unknown as WorkbenchPlugin[],
-  },
-  snapshots: {
-    args: [] as const,
-    result: undefined as unknown as WorkbenchSnapshot[],
-  },
-  snapshot: {
-    args: [{ name: "id", value: undefined as unknown as string }] as const,
-    result: undefined as unknown as WorkbenchSnapshot,
   },
   runtimes: {
     args: [] as const,

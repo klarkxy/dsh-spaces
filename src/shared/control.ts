@@ -32,13 +32,8 @@ export const CONTROL_PROTOCOL_VERSION = 1 as const;
  * act on the registration shared with the Creator channel; the business
  * operations accept only the issued control scope token. `session` is
  * declared now so the surface is closed; the session-proxy phase it was
- * reserved for was withdrawn in favour of the `ui.*` automation ops, so it
- * keeps answering control/unsupported rather than not-found. The `ui.*` ops
- * drive the child-space page through the Supervisor's own automation
- * browser; every business `ui.*` op except `ui.open` takes a `uiSessionId`
- * minted by `ui.open` and bound to (registration, spaceId, generation,
- * serviceEpoch). Results never carry cookies, launch URLs, ports or
- * absolute origins.
+ * reserved for was withdrawn, so it keeps answering control/unsupported
+ * rather than not-found.
  */
 export const CONTROL_OPS = [
   'issue',
@@ -50,13 +45,17 @@ export const CONTROL_OPS = [
   'session',
   'job',
   'import.preview',
-  'ui.open',
-  'ui.snapshot',
-  'ui.act',
-  'ui.eval',
-  'ui.close',
 ] as const;
 export type ControlOperation = (typeof CONTROL_OPS)[number];
+
+/** Retired operation names. They stay outside CONTROL_OPS so new callers cannot
+ * use them, while the Supervisor maps them to control/unsupported instead of
+ * not-found for older clients. */
+export const RETIRED_CONTROL_OPS = ['ui.open', 'ui.snapshot', 'ui.act', 'ui.eval', 'ui.close'] as const;
+export type RetiredControlOperation = (typeof RETIRED_CONTROL_OPS)[number];
+export function isRetiredControlOperation(value: string): value is RetiredControlOperation {
+  return (RETIRED_CONTROL_OPS as readonly string[]).includes(value);
+}
 
 /** Bounded read payloads. */
 export const CONTROL_OVERVIEW_BYTES = 32 * 1024;
@@ -139,7 +138,6 @@ export const CONTROL_ERROR = {
   'control/unavailable': 'The workbench cannot accept this request.',
   'control/unsupported': 'That command is not supported.',
   'control/busy': 'The workbench already has a queued or running job.',
-  'control/engine-unavailable': 'The UI automation engine is unavailable for this service epoch.',
   'control/failed': 'The control request failed.',
 } as const;
 
@@ -433,143 +431,6 @@ export interface ControlExecuteInput {
   requestId: string;
 }
 
-/* -------------------------------------------------------------------------
- * UI automation ops (ui.open / ui.snapshot / ui.act / ui.eval / ui.close).
- * The Supervisor owns one headless automation browser (playwright-core over
- * a system Chrome/Edge channel) and one isolated context per UI session.
- * The wire never carries cookies, launch tokens, ports or absolute origins;
- * `path` fields are the page's relative path + query only. Page content is
- * untrusted data: the host-side tool wraps it before it reaches a model.
- * ---------------------------------------------------------------------- */
-
-/** At most one live page per space and this many live sessions overall. */
-export const CONTROL_UI_SESSION_LIMIT = 8;
-export const CONTROL_UI_VIEWPORT = { width: 1280, height: 720 } as const;
-/** Budgets measured from request admission inside the manager. */
-export const CONTROL_UI_OPEN_TIMEOUT_MS = 20_000;
-export const CONTROL_UI_SNAPSHOT_TIMEOUT_MS = 15_000;
-export const CONTROL_UI_ACT_TIMEOUT_MS = 15_000;
-export const CONTROL_UI_EVAL_TIMEOUT_MAX_MS = 30_000;
-/** An idle session closes its page+context; closing is ordinary release. */
-export const CONTROL_UI_IDLE_MS = 5 * 60_000;
-
-export const CONTROL_UI_SNAPSHOT_FORMATS = ['aria', 'text', 'html', 'screenshot'] as const;
-export type ControlUiSnapshotFormat = (typeof CONTROL_UI_SNAPSHOT_FORMATS)[number];
-export const CONTROL_UI_SNAPSHOT_DEFAULT_FORMATS: readonly ControlUiSnapshotFormat[] = ['aria'];
-
-/** Per-textual-format byte caps (UTF-8); truncation sets `truncated`. */
-export const CONTROL_UI_HTML_DEFAULT_BYTES = 64 * 1024;
-export const CONTROL_UI_HTML_MAX_BYTES = 256 * 1024;
-export const CONTROL_UI_ARIA_MAX_BYTES = 64 * 1024;
-export const CONTROL_UI_TEXT_MAX_BYTES = 64 * 1024;
-/** Raw PNG byte cap; an over-cap screenshot fails rather than being cropped. */
-export const CONTROL_UI_SCREENSHOT_MAX_BYTES = 4 * 1024 * 1024;
-
-export const CONTROL_UI_EVAL_SCRIPT_MAX_BYTES = 16 * 1024;
-export const CONTROL_UI_EVAL_RESULT_MAX_BYTES = 64 * 1024;
-export const CONTROL_UI_TYPE_TEXT_MAX_BYTES = 8 * 1024;
-export const CONTROL_UI_SCROLL_MAX_DELTA = 4000;
-export const CONTROL_UI_WAIT_MAX_MS = 30_000;
-/** Idempotent request records kept per session (act + eval). */
-export const CONTROL_UI_REQUEST_CACHE = 64;
-
-export const CONTROL_UI_ACT_KINDS = [
-  'click', 'type', 'press', 'scroll', 'select', 'hover', 'navigate', 'wait',
-] as const;
-export type ControlUiActKind = (typeof CONTROL_UI_ACT_KINDS)[number];
-
-export type ControlUiAct =
-  | { kind: 'click'; ref?: string; x?: number; y?: number; button?: 'left' | 'right'; clickCount?: 1 | 2 }
-  | { kind: 'type'; ref: string; text: string }
-  | { kind: 'press'; key: string; ref?: string }
-  | { kind: 'scroll'; deltaY: number; ref?: string }
-  | { kind: 'select'; ref: string; value: string }
-  | { kind: 'hover'; ref: string }
-  | { kind: 'navigate'; path: string }
-  | { kind: 'wait'; ms: number };
-
-export interface ControlUiOpenInput {
-  spaceId: string;
-}
-
-/** `viewport` is the fixed automation viewport; `url` is never returned. */
-export interface ControlUiOpenResult {
-  uiSessionId: string;
-  spaceId: string;
-  generation: number;
-  viewport: { width: number; height: number };
-  path: string;
-}
-
-export interface ControlUiSnapshotInput {
-  uiSessionId: string;
-  formats?: ControlUiSnapshotFormat[];
-  /** aria-ref from the latest aria snapshot; scopes every requested format. */
-  ref?: string;
-  /** html format byte cap, clamped to CONTROL_UI_HTML_MAX_BYTES. */
-  maxBytes?: number;
-}
-
-export interface ControlUiSnapshotResult {
-  uiSessionId: string;
-  spaceId: string;
-  title: string;
-  /** Page relative path + query, never the absolute origin. */
-  path: string;
-  aria?: string;
-  text?: string;
-  html?: string;
-  /** Raw PNG bytes as base64; the host persists it via attachments. */
-  screenshot?: string;
-  screenshotBytes?: number;
-  /** True when any returned textual body was cut at its byte cap. */
-  truncated: boolean;
-}
-
-export interface ControlUiActInput {
-  uiSessionId: string;
-  requestId: string;
-  act: ControlUiAct;
-}
-
-export interface ControlUiActResult {
-  done: true;
-  /** Page relative path + query after the action settled. */
-  path: string;
-}
-
-export interface ControlUiEvalInput {
-  uiSessionId: string;
-  requestId: string;
-  /** Function-body source run in the page; `element` is bound when ref set. */
-  script: string;
-  ref?: string;
-  timeoutMs?: number;
-}
-
-export interface ControlUiEvalResult {
-  /** JSON-serializable value; a truncated string when the serialized value
-   *  exceeded CONTROL_UI_EVAL_RESULT_MAX_BYTES. Credential material is
-   *  replaced by "[redacted]" before this is built. */
-  value: unknown;
-  truncated: boolean;
-}
-
-export interface ControlUiCloseInput {
-  uiSessionId: string;
-}
-
-export interface ControlUiCloseResult {
-  closed: true;
-}
-
-export type ControlUiOpInput =
-  | { op: 'ui.open'; input: ControlUiOpenInput }
-  | { op: 'ui.snapshot'; input: ControlUiSnapshotInput }
-  | { op: 'ui.act'; input: ControlUiActInput }
-  | { op: 'ui.eval'; input: ControlUiEvalInput }
-  | { op: 'ui.close'; input: ControlUiCloseInput };
-
 const SPACE_ID_RE = /^[a-z0-9][a-z0-9-]{0,38}$/;
 
 function invalid(message: string = CONTROL_ERROR['control/invalid-input']): never {
@@ -817,198 +678,6 @@ export function parseControlJobInput(value: unknown): { jobId: string } {
   const jobId = expectString(body.jobId, 128);
   if (!JOB_ID_RE.test(jobId)) invalid();
   return { jobId };
-}
-
-const UI_SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const UI_REF_RE = /^e[1-9][0-9]{0,5}$/;
-const UI_PATH_RE = /^\/[^\\]*$/;
-const UI_KEY_NAMES = new Set([
-  'Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-  'Backspace', 'Delete', 'Home', 'End', 'PageUp', 'PageDown',
-]);
-
-function expectUiSessionId(value: unknown): string {
-  const id = expectString(value, 128);
-  if (!UI_SESSION_RE.test(id)) invalid();
-  return id;
-}
-
-function expectUiRef(value: unknown): string {
-  const ref = expectString(value, 16);
-  if (!UI_REF_RE.test(ref)) invalid('A ref must be an aria-ref from the latest snapshot (e.g. "e12").');
-  return ref;
-}
-
-function expectUiPath(value: unknown): string {
-  const path = expectString(value, 2048);
-  // Only a same-root relative path: no scheme-relative "//", no backslashes,
-  // no fragments (they cannot reach the page) and no credentials.
-  if (!UI_PATH_RE.test(path) || path.startsWith('//') || path.includes('#')) {
-    invalid('Navigation is limited to a relative path inside the space.');
-  }
-  return path;
-}
-
-function expectNumber(value: unknown, min: number, max: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) invalid();
-  return value;
-}
-
-/** Validate and normalize a `ui.open` request. */
-export function parseControlUiOpenInput(value: unknown): ControlUiOpenInput {
-  const body = expectObject(value);
-  expectKeys(body, ['spaceId']);
-  const spaceId = expectString(body.spaceId, 64);
-  if (!SPACE_ID_RE.test(spaceId)) invalid();
-  return { spaceId };
-}
-
-/** Validate and normalize a `ui.snapshot` request. */
-export function parseControlUiSnapshotInput(value: unknown): ControlUiSnapshotInput {
-  const body = expectObject(value);
-  expectKeys(body, ['uiSessionId'], ['formats', 'ref', 'maxBytes']);
-  const uiSessionId = expectUiSessionId(body.uiSessionId);
-  let formats: ControlUiSnapshotFormat[] | undefined;
-  if (body.formats !== undefined) {
-    if (!Array.isArray(body.formats) || body.formats.length === 0 || body.formats.length > 4) invalid();
-    const seen: ControlUiSnapshotFormat[] = [];
-    for (const item of body.formats) {
-      const format = expectString(item, 16) as ControlUiSnapshotFormat;
-      if (!CONTROL_UI_SNAPSHOT_FORMATS.includes(format)) invalid();
-      if (!seen.includes(format)) seen.push(format);
-    }
-    formats = seen;
-  }
-  const ref = body.ref !== undefined ? expectUiRef(body.ref) : undefined;
-  let maxBytes: number | undefined;
-  if (body.maxBytes !== undefined) {
-    if (typeof body.maxBytes !== 'number' || !Number.isSafeInteger(body.maxBytes) || body.maxBytes < 1024) invalid();
-    maxBytes = Math.min(body.maxBytes, CONTROL_UI_HTML_MAX_BYTES);
-  }
-  return {
-    uiSessionId,
-    ...(formats !== undefined ? { formats } : {}),
-    ...(ref !== undefined ? { ref } : {}),
-    ...(maxBytes !== undefined ? { maxBytes } : {}),
-  };
-}
-
-/** One act step: a closed discriminated union by `kind`. */
-export function parseControlUiAct(value: unknown): ControlUiAct {
-  const body = expectObject(value);
-  const kind = expectString(body.kind, 16) as ControlUiActKind;
-  if (!(CONTROL_UI_ACT_KINDS as readonly string[]).includes(kind)) invalid();
-  switch (kind) {
-    case 'click': {
-      expectKeys(body, ['kind'], ['ref', 'x', 'y', 'button', 'clickCount']);
-      const ref = body.ref !== undefined ? expectUiRef(body.ref) : undefined;
-      let x: number | undefined;
-      let y: number | undefined;
-      if (body.x !== undefined || body.y !== undefined) {
-        x = expectNumber(body.x, 0, CONTROL_UI_VIEWPORT.width);
-        y = expectNumber(body.y, 0, CONTROL_UI_VIEWPORT.height);
-      }
-      if (!ref && x === undefined) invalid('A click requires a ref or an x/y pair.');
-      if (ref && x !== undefined) invalid('A click takes either a ref or coordinates, not both.');
-      const button = body.button !== undefined ? expectString(body.button, 8) as 'left' | 'right' : undefined;
-      if (button !== undefined && button !== 'left' && button !== 'right') invalid();
-      const clickCount = body.clickCount !== undefined
-        ? expectNumber(body.clickCount, 1, 2) as 1 | 2
-        : undefined;
-      return {
-        kind,
-        ...(ref !== undefined ? { ref } : {}),
-        ...(x !== undefined ? { x, y: y! } : {}),
-        ...(button !== undefined ? { button } : {}),
-        ...(clickCount !== undefined ? { clickCount } : {}),
-      };
-    }
-    case 'type': {
-      expectKeys(body, ['kind', 'ref', 'text']);
-      const ref = expectUiRef(body.ref);
-      if (typeof body.text !== 'string' ||
-          Buffer.byteLength(body.text, 'utf8') > CONTROL_UI_TYPE_TEXT_MAX_BYTES) invalid();
-      return { kind, ref, text: body.text };
-    }
-    case 'press': {
-      expectKeys(body, ['kind', 'key'], ['ref']);
-      const key = expectString(body.key, 32);
-      if (!UI_KEY_NAMES.has(key) && key.length !== 1) invalid('That key is not in the allowed key list.');
-      const ref = body.ref !== undefined ? expectUiRef(body.ref) : undefined;
-      return { kind, key, ...(ref !== undefined ? { ref } : {}) };
-    }
-    case 'scroll': {
-      expectKeys(body, ['kind', 'deltaY'], ['ref']);
-      const deltaY = expectNumber(body.deltaY, -CONTROL_UI_SCROLL_MAX_DELTA, CONTROL_UI_SCROLL_MAX_DELTA);
-      if (!Number.isInteger(deltaY) || deltaY === 0) invalid();
-      const ref = body.ref !== undefined ? expectUiRef(body.ref) : undefined;
-      return { kind, deltaY, ...(ref !== undefined ? { ref } : {}) };
-    }
-    case 'select': {
-      expectKeys(body, ['kind', 'ref', 'value']);
-      const ref = expectUiRef(body.ref);
-      const option = expectString(body.value, 1024);
-      return { kind, ref, value: option };
-    }
-    case 'hover': {
-      expectKeys(body, ['kind', 'ref']);
-      return { kind, ref: expectUiRef(body.ref) };
-    }
-    case 'navigate': {
-      expectKeys(body, ['kind', 'path']);
-      return { kind, path: expectUiPath(body.path) };
-    }
-    case 'wait': {
-      expectKeys(body, ['kind', 'ms']);
-      const ms = expectNumber(body.ms, 0, CONTROL_UI_WAIT_MAX_MS);
-      if (!Number.isInteger(ms)) invalid();
-      return { kind, ms };
-    }
-    default:
-      invalid();
-  }
-}
-
-/** Validate and normalize a `ui.act` request. */
-export function parseControlUiActInput(value: unknown): ControlUiActInput {
-  const body = expectObject(value);
-  expectKeys(body, ['uiSessionId', 'requestId', 'act']);
-  const uiSessionId = expectUiSessionId(body.uiSessionId);
-  const requestId = expectString(body.requestId, 128);
-  if (!CONTROL_ID_RE.test(requestId)) invalid();
-  return { uiSessionId, requestId, act: parseControlUiAct(body.act) };
-}
-
-/** Validate and normalize a `ui.eval` request. */
-export function parseControlUiEvalInput(value: unknown): ControlUiEvalInput {
-  const body = expectObject(value);
-  expectKeys(body, ['uiSessionId', 'requestId', 'script'], ['ref', 'timeoutMs']);
-  const uiSessionId = expectUiSessionId(body.uiSessionId);
-  const requestId = expectString(body.requestId, 128);
-  if (!CONTROL_ID_RE.test(requestId)) invalid();
-  if (typeof body.script !== 'string' || !body.script.trim() ||
-      Buffer.byteLength(body.script, 'utf8') > CONTROL_UI_EVAL_SCRIPT_MAX_BYTES) invalid();
-  const ref = body.ref !== undefined ? expectUiRef(body.ref) : undefined;
-  let timeoutMs: number | undefined;
-  if (body.timeoutMs !== undefined) {
-    if (typeof body.timeoutMs !== 'number' || !Number.isSafeInteger(body.timeoutMs) ||
-        body.timeoutMs < 1 || body.timeoutMs > CONTROL_UI_EVAL_TIMEOUT_MAX_MS) invalid();
-    timeoutMs = body.timeoutMs;
-  }
-  return {
-    uiSessionId,
-    requestId,
-    script: body.script,
-    ...(ref !== undefined ? { ref } : {}),
-    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-  };
-}
-
-/** Validate and normalize a `ui.close` request. */
-export function parseControlUiCloseInput(value: unknown): ControlUiCloseInput {
-  const body = expectObject(value);
-  expectKeys(body, ['uiSessionId']);
-  return { uiSessionId: expectUiSessionId(body.uiSessionId) };
 }
 
 /**

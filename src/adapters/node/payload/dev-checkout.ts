@@ -5,12 +5,10 @@ import { join, resolve } from "node:path";
 import { samePath } from "../home/home-guard";
 import { SPACES_COMPONENT_PACKAGES } from "../../../shared/plugin-spec";
 
-export type SpacesComponent = "plugin" | "view-bridge" | "browser";
+export type SpacesComponent = "view-bridge";
 
 export const DEV_COMPONENT_DIRS: Record<SpacesComponent, string> = {
-  plugin: "packages/plugin",
   "view-bridge": "packages/view-bridge",
-  browser: "packages/browser",
 };
 
 /**

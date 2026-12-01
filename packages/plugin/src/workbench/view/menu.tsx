@@ -7,7 +7,6 @@
 
 import React, { useRef, type ReactElement } from "react";
 import { VisibleScale } from "../../../../../src/shared/ui/motion";
-import { SPACES_BLUEPRINT_SEALED } from "../../../../../src/shared/blueprint-sealed";
 import { t } from "../i18n";
 import { useMenuKeyboard } from "../use-menu-keyboard";
 import type { WorkbenchViewProps } from "./shared";
@@ -142,19 +141,6 @@ export function SpaceMenu({
         >
           {t(locale, "templates.save")}
         </button>
-        {!SPACES_BLUEPRINT_SEALED ? (
-          <button
-            type="button"
-            role="menuitem"
-            disabled={exportBlocked}
-            onClick={() => {
-              controller.closeOverlay();
-              controller.openBlueprintGenerate(spaceId);
-            }}
-          >
-            {t(locale, "blueprints.generate")}
-          </button>
-        ) : null}
         <button
           type="button"
           role="menuitem"

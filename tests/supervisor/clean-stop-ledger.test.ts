@@ -3,7 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { consumeCleanStopSpaces, writeCleanStopSpaces, CLEAN_STOP_SPACES_FILE, type CleanStopSpacesRecord } from "../../src/adapters/node/supervisor/clean-stop-ledger.ts";
+import {
+  CLEAN_STOP_SPACES_FILE,
+  deleteCleanStopSpaces,
+  readCleanStopSpaces,
+  writeCleanStopSpaces,
+  type CleanStopSpacesRecord,
+} from "../../src/adapters/node/supervisor/clean-stop-ledger.ts";
 
 function root(): { home: string; controlDir: string; cleanup: () => void } {
   const home = mkdtempSync(join(tmpdir(), "dsh-clean-stop-ledger-"));
@@ -22,19 +28,29 @@ function record(ids: string[] = ["space-alpha"]): CleanStopSpacesRecord {
   };
 }
 
-test("write and consume return the record and delete the ledger", () => {
+test("write and read return the record without deleting the ledger", () => {
   const { controlDir, cleanup } = root();
   try {
     writeCleanStopSpaces(controlDir, record(["space-alpha", "space-beta"]));
-    assert.deepEqual(consumeCleanStopSpaces(controlDir), record(["space-alpha", "space-beta"]));
-    assert.equal(existsSync(join(controlDir, CLEAN_STOP_SPACES_FILE)), false);
+    assert.deepEqual(readCleanStopSpaces(controlDir), record(["space-alpha", "space-beta"]));
+    assert.equal(existsSync(join(controlDir, CLEAN_STOP_SPACES_FILE)), true);
   } finally { cleanup(); }
 });
 
-test("consume returns null when the ledger is missing", () => {
+test("delete removes a readable ledger and treats a missing ledger as deleted", () => {
   const { controlDir, cleanup } = root();
   try {
-    assert.equal(consumeCleanStopSpaces(controlDir), null);
+    writeCleanStopSpaces(controlDir, record());
+    deleteCleanStopSpaces(controlDir);
+    assert.equal(existsSync(join(controlDir, CLEAN_STOP_SPACES_FILE)), false);
+    assert.doesNotThrow(() => deleteCleanStopSpaces(controlDir));
+  } finally { cleanup(); }
+});
+
+test("read returns null when the ledger is missing", () => {
+  const { controlDir, cleanup } = root();
+  try {
+    assert.equal(readCleanStopSpaces(controlDir), null);
   } finally { cleanup(); }
 });
 
@@ -43,7 +59,7 @@ test("invalid JSON is rejected and left unchanged", () => {
   try {
     const path = join(controlDir, CLEAN_STOP_SPACES_FILE);
     writeFileSync(path, "{not json");
-    assert.throws(() => consumeCleanStopSpaces(controlDir), /JSON is invalid/);
+    assert.throws(() => readCleanStopSpaces(controlDir), /JSON is invalid/);
     assert.equal(readFileSync(path, "utf8"), "{not json");
   } finally { cleanup(); }
 });
@@ -53,7 +69,7 @@ test("an invalid schema is rejected and left unchanged", () => {
   try {
     const path = join(controlDir, CLEAN_STOP_SPACES_FILE);
     writeFileSync(path, JSON.stringify({ ...record(), runningSpaceIds: ["not-a-space-id"] }));
-    assert.throws(() => consumeCleanStopSpaces(controlDir), /schema is invalid/);
+    assert.throws(() => readCleanStopSpaces(controlDir), /schema is invalid/);
     assert.equal(existsSync(path), true);
   } finally { cleanup(); }
 });
@@ -65,7 +81,7 @@ test("a ledger path alias is rejected and left unchanged", () => {
     mkdirSync(target);
     const path = join(controlDir, CLEAN_STOP_SPACES_FILE);
     symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
-    assert.throws(() => consumeCleanStopSpaces(controlDir), /not a regular file/);
+    assert.throws(() => readCleanStopSpaces(controlDir), /not a regular file/);
     assert.equal(existsSync(path), true);
   } finally { cleanup(); }
 });

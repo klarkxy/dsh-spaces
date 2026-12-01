@@ -9,8 +9,9 @@ import type {
   WorkbenchView,
 } from "../../../src/shared/workbench";
 import type { WorkbenchProductRequest, WorkbenchProductResult } from "../../../src/shared/workbench-product";
+import type { WorkbenchClientApi } from "../../../packages/plugin/src/workbench/http-api";
+import { stateEventsFromState } from "../../helpers/workbench-state-events";
 import type { SpaceSharePreview } from "../../../src/shared/space-share";
-import type { Blueprint } from "@klarkxy/dsh-blueprint/v1/types";
 import { WorkbenchApp } from "../../../packages/plugin/src/workbench/app";
 import { WorkbenchView as WorkbenchRoot } from "../../../packages/plugin/src/workbench/components";
 import { WorkbenchController } from "../../../packages/plugin/src/workbench/store";
@@ -172,73 +173,6 @@ function productResult(request: WorkbenchProductRequest): WorkbenchProductResult
       observation: OBSERVATION,
     };
   }
-  const emptyBlueprint: Blueprint = {
-    kind: "dsh-blueprint",
-    formatVersion: 1,
-    metadata: { name: "空白 Web 工作台", version: "1.0.0" },
-    packages: [],
-    profile: { base: "web", bundles: [], patch: [], settings: {} },
-    inputs: [],
-    bindings: [],
-    relations: [],
-  };
-  if (request.method === "blueprint.inspect") {
-    return { method: "blueprint.inspect", blueprint: emptyBlueprint, diagnostics: [], observation: OBSERVATION };
-  }
-  if (request.method === "blueprint.preview") {
-    return {
-      method: "blueprint.preview",
-      blueprint: emptyBlueprint,
-      packages: [],
-      inputs: [],
-      host: {
-        dsh: "0.1.5-rc.2",
-        spaces: "0.3.1",
-        node: "22.0.0",
-        os: "win32",
-        arch: "x64",
-        base: "0.1.5-rc.2",
-        webApp: "0.1.5-rc.2",
-      },
-      planId: "plan-blueprint-1",
-      expiresAt: "2099-01-01T00:00:00.000Z",
-      diagnostics: [],
-      missingInputs: [],
-      observation: OBSERVATION,
-    };
-  }
-  if (request.method === "blueprint.source") {
-    return {
-      method: "blueprint.source",
-      spaceId: request.spaceId,
-      packages: [],
-      bundles: [],
-      patch: { exists: false, shareable: false },
-      settingsNamespaces: [],
-      localObservations: [],
-      host: {
-        dsh: "0.1.5-rc.2",
-        spaces: "0.3.1",
-        node: "22.0.0",
-        os: "win32",
-        arch: "x64",
-        base: "0.1.5-rc.2",
-        webApp: "0.1.5-rc.2",
-      },
-      observation: OBSERVATION,
-    };
-  }
-  if (request.method === "blueprint.generate") {
-    return {
-      method: "blueprint.generate",
-      fileName: "demo.dsh-blueprint.json",
-      json: JSON.stringify(emptyBlueprint),
-      shareCode: "DSHBP1:J:e30",
-      blueprint: emptyBlueprint,
-      diagnostics: [],
-      observation: OBSERVATION,
-    };
-  }
   return {
     method: "share.previewImport",
     importId: "imp-1",
@@ -248,7 +182,7 @@ function productResult(request: WorkbenchProductRequest): WorkbenchProductResult
   };
 }
 
-function makeApi(supervisor: string, child: string): WorkbenchApi {
+function makeApi(supervisor: string, child: string): WorkbenchClientApi {
   const spaces: WorkbenchSpace[] = window.__WB?.emptySpaces
     ? [
       {
@@ -323,6 +257,7 @@ function makeApi(supervisor: string, child: string): WorkbenchApi {
   const calls = (window.__WB_CALLS ??= []);
   return {
     state: async () => state,
+    stateEvents: stateEventsFromState(async () => state),
     startupStatus: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", phase: "ready" as const, reasons: [], failure: null }),
     detail: async (spaceId) => ({
       space: {
@@ -385,15 +320,6 @@ function makeApi(supervisor: string, child: string): WorkbenchApi {
           protected: false,
         },
       ],
-    snapshots: async () => [],
-    snapshot: async (id) => ({
-      id,
-      createdAt: new Date().toISOString(),
-      runtimeVersion: "0",
-      spaceIds: [],
-      bytes: 0,
-      restorable: false,
-    }),
     runtimes: async () => window.__WB?.runtimeControls
       ? new Promise<WorkbenchRuntime[]>((resolve) => {
           window.__WB_RESOLVE_RUNTIMES = (runtimes) => {
@@ -410,7 +336,7 @@ function makeApi(supervisor: string, child: string): WorkbenchApi {
   };
 }
 
-function RuntimeTestHost({ api }: { api: WorkbenchApi }): React.ReactElement {
+function RuntimeTestHost({ api }: { api: WorkbenchClientApi }): React.ReactElement {
   const controller = useMemo(() => new WorkbenchController(api), [api]);
   const ui = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   useEffect(() => {

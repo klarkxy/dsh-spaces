@@ -21,7 +21,13 @@ import type { SupervisorLifecycle } from "./lifecycle";
 import type { SpaceRunRegistry } from "./space-runs";
 import type { StoredPlan, WorkbenchMaintenance, WorkbenchSupervisorOptions } from "./types";
 import type { DiagnosticLogger } from "../diagnostics/rotating-log";
-import { assertModelSyncPreview, describeModelSync, type ModelSyncSummary, type PreparedMainModelSync } from "../llm/main-model-sync";
+import {
+  assertModelSyncLiveCapable,
+  assertModelSyncPreview,
+  describeModelSync,
+  type ModelSyncSummary,
+  type PreparedMainModelSync,
+} from "../llm/main-model-sync";
 
 const PLAN_TTL_MS = 5 * 60_000;
 
@@ -47,7 +53,7 @@ export interface SupervisorPlansHost {
   statusOf: (id: string) => ProfileStatus;
   ownedSpaceIds: () => string[];
   stopOwned: (spaceId: string) => Promise<void>;
-  stopOwnedAll: () => Promise<void>;
+  stopOwnedAll: () => Promise<{ terminated: string[] }>;
   captureCleanStop: () => string[];
   writeCleanStop: (reason: "service-shutdown", runningSpaceIds: string[]) => void;
   startSpace: (spaceId: string, ctx: WorkbenchJobContext) => Promise<WorkbenchJob["result"]>;
@@ -55,11 +61,14 @@ export interface SupervisorPlansHost {
   mainProfile: () => string;
   /** Read the main space afresh; its snapshot stays in Supervisor memory. */
   prepareModelSync: (spaceId: string) => Promise<PreparedMainModelSync>;
+  /** Read-only live settings/ledger preflight, shared by preview and execution. */
+  modelLivePreview?: (prepared: PreparedMainModelSync, spaceId: string) => Promise<ModelSyncSummary>;
   /** Write through the running child, or undefined when no live surface exists. */
   modelLive?: (
     prepared: PreparedMainModelSync,
     spaceId: string,
     ctx: WorkbenchJobContext,
+    expected: ModelSyncSummary | undefined,
   ) => Promise<WorkbenchJob["result"]>;
   /**
    * Run one `plugin.live.*` request through the child's own pluginManager
@@ -80,6 +89,8 @@ export class SupervisorPlans {
   readonly plans = new Map<string, StoredPlan>();
   private stoppedShutdownJobId: string | null = null;
   private pendingCleanStopIds: string[] | null = null;
+  private pendingCleanStopTerminated: string[] | null = null;
+  private shutdownStopFailure: unknown;
 
   constructor(private readonly host: SupervisorPlansHost) {}
 
@@ -101,11 +112,17 @@ export class SupervisorPlans {
         throw new WorkbenchPublicError("workbench/conflict", `The space ${id} is ${status}; model sync accepts running, stopped, or crashed spaces. Wait for the current transition to finish and preview again.`);
       }
       // Main-space reads and their failures happen before any write.
-      modelsSync = (await this.host.prepareModelSync(id)).summary;
+      const prepared = await this.host.prepareModelSync(id);
+      modelsSync = status === "running"
+        ? await this.prepareLivePreview(prepared, id)
+        : prepared.summary;
       policyChanges = [
         `Copy the model settings of the main space (${modelsSync.mainProfile}) into ${id}: model routes, DeepSeek settings, the default model and the credentials they use.`,
-        "Routes this space added itself stay. Sign-in based routes (OAuth) are not copied.",
-        "This copies once. Later changes in the main space reach this space only when you sync again.",
+        modelsSync.cleanup?.removedRoutes.length || modelsSync.cleanup?.removedCredentials.length || modelsSync.cleanup?.removedDefaults.length
+          ? `Only unchanged items from the previous sync ledger that disappeared from the main space are removed: ${modelsSync.cleanup.removedRoutes.length} routes, ${modelsSync.cleanup.removedCredentials.length} credentials, ${modelsSync.cleanup.removedDefaults.length} defaults/DeepSeek fields.`
+          : modelsSync.cleanup ? "No ledger-proven old sync items will be removed. First syncs never delete by name." : "No prior cleanup record is available; no old items are treated as removed.",
+        "Routes and keys added or changed by this space stay. Referenced keys and settings without an official running deletion surface are retained and reported.",
+        "Sign-in based routes (OAuth) are not copied. This copies once; later main-space changes require another explicit sync.",
       ];
     }
     if (request.kind === "plugin.live.install" || request.kind === "plugin.live.update" ||
@@ -178,6 +195,8 @@ export class SupervisorPlans {
         this.host.lifecycle.relinquishJobId = this.host.lifecycle.activeJobId;
         this.stoppedShutdownJobId = null;
         this.pendingCleanStopIds = null;
+        this.pendingCleanStopTerminated = null;
+        this.shutdownStopFailure = undefined;
       }
       return this.executeLocal(stored, ctx);
     }
@@ -263,7 +282,6 @@ export class SupervisorPlans {
         ctx.phase("prepare");
         ctx.message("Reading the main space model settings before writing.");
         const prepared = await this.host.prepareModelSync(id);
-        assertModelSyncPreview(prepared, stored.plan.modelsSync);
         const status = this.host.statusOf(id);
         if (status !== "running" && status !== "stopped" && status !== "crashed") {
           throw new WorkbenchPublicError("workbench/conflict", `The space ${id} is ${status}; model sync was not written. Wait for the current transition to finish and preview again.`);
@@ -274,15 +292,16 @@ export class SupervisorPlans {
           if (!this.host.modelLive) throw new WorkbenchPublicError("workbench/unavailable", "The running space settings surface is unavailable; no model settings were written.");
           // The child applies volatile settings itself; its process stays running.
           this.host.diagnosticLog.info("models.live.started", "Live model sync started.", { space: id, routes: prepared.summary.routes.length, credentials: prepared.summary.credentials.length });
-          const result = await this.host.modelLive(prepared, id, ctx);
+          const result = await this.host.modelLive(prepared, id, ctx, stored.plan.modelsSync);
           this.host.diagnosticLog.info("models.live.completed", "Live model sync completed.", { space: id });
           return result;
         }
         // Stopped/crashed is the only supervisor-side file-write path.
+        assertModelSyncPreview(prepared, stored.plan.modelsSync);
         const summary = await this.host.lock.run("space.models.sync", () => prepared.apply(id));
         this.host.diagnosticLog.info("models.files.completed", "Stopped-space model files were written and verified.", { space: id });
         ctx.message(describeModelSync(summary));
-        return { spaceId: id, steps: [{ step: "models-sync", status: "done", detail: describeModelSync(summary) }] };
+        return { spaceId: id, modelsSync: summary, steps: [{ step: "models-sync", status: "done", detail: describeModelSync(summary) }] };
       }
       case "plugin.live.install":
       case "plugin.live.update":
@@ -312,10 +331,9 @@ export class SupervisorPlans {
         let cleanStopIds: string[] = [];
         try {
           cleanStopIds = this.host.captureCleanStop();
-          await this.host.stopOwnedAll();
+          this.pendingCleanStopTerminated = (await this.host.stopOwnedAll()).terminated;
         } catch (error) {
-          this.host.lifecycle.sealing = false;
-          this.host.lifecycle.endRelinquish();
+          this.shutdownStopFailure = error;
           this.host.lifecycle.maintenanceBlocked = true;
           throw error;
         }
@@ -327,6 +345,16 @@ export class SupervisorPlans {
       default:
         throw new WorkbenchPublicError("workbench/invalid-input");
     }
+  }
+
+  private async prepareLivePreview(prepared: PreparedMainModelSync, spaceId: string): Promise<ModelSyncSummary> {
+    // Known snapshot limits refuse before even a Remote read. Any required
+    // cleanup namespaces are checked by the shared read-only preview below.
+    assertModelSyncLiveCapable(prepared.snapshot);
+    if (!this.host.modelLivePreview) {
+      throw new WorkbenchPublicError("workbench/unavailable", "The running space model settings preview is unavailable; no model settings were written.");
+    }
+    return this.host.modelLivePreview(prepared, spaceId);
   }
 
   private fingerprint(request: WorkbenchPlanRequest): string {
@@ -354,8 +382,14 @@ export class SupervisorPlans {
     this.host.lifecycle.endRelinquish();
     this.host.messageBus.close();
     if (kind === "service.shutdown") {
-      this.host.writeCleanStop("service-shutdown", this.pendingCleanStopIds ?? []);
+      const terminated = this.pendingCleanStopTerminated ?? [];
+      if (terminated.length) {
+        this.host.diagnosticLog.info("clean-stop.skipped", "The clean-stop ledger was not written because an owned process tree was terminated.", { spaces: terminated.join(",") });
+      } else {
+        this.host.writeCleanStop("service-shutdown", this.pendingCleanStopIds ?? []);
+      }
       this.pendingCleanStopIds = null;
+      this.pendingCleanStopTerminated = null;
     }
     this.host.dropWritable();
     if (kind === "service.shutdown") {
@@ -373,13 +407,48 @@ export class SupervisorPlans {
         this.host.lifecycle.maintenanceBlocked = true;
         this.host.lifecycle.blocked = true;
         const stopped = this.stoppedShutdownJobId === jobId;
-        this.host.lifecycle.shutdownFailure = stopped ? "final-save" : "before-stop";
-        this.host.lifecycle.reasons.push(stopped
-          ? "Shutdown completion could not be saved. Owned processes stopped; run rights were kept."
-          : "Shutdown failed before owned-process stopping began; run rights were kept.");
+        const stopFailed = this.shutdownStopFailure !== undefined;
+        const stage = stopFailed ? "stop" : stopped ? "final-save" : "before-stop";
+        this.host.lifecycle.shutdownFailure = stage;
+        const reason = stopFailed
+          ? "Owned processes could not be stopped. Shutdown failed; the supervisor exits."
+          : stopped
+            ? "Shutdown completion could not be saved. Owned processes stopped; the supervisor exits."
+            : "Shutdown failed before owned-process stopping began; the supervisor exits.";
+        this.host.lifecycle.reasons.push(reason);
+        const error = stopFailed ? this.shutdownStopFailure : this.jobError(jobId) ?? new Error(reason);
+        this.host.diagnosticLog.fault(
+          "supervisor.shutdown-failed",
+          "Supervisor shutdown failed; the process exits non-zero without releasing run rights.",
+          error,
+          { stage },
+        );
+        this.invokeFatalExit(error);
         return;
       }
       await this.finishRelinquish();
+    }
+  }
+
+  private invokeFatalExit(error: unknown): void {
+    try {
+      const result = this.host.options.onFatalExit?.(error);
+      if (result) {
+        Promise.resolve(result).catch((cause: unknown) => {
+          this.host.diagnosticLog.error("supervisor.fatal-exit-failed", "The fatal-exit hook itself failed.", cause);
+        });
+      }
+    } catch (cause) {
+      this.host.diagnosticLog.error("supervisor.fatal-exit-failed", "The fatal-exit hook itself failed.", cause);
+    }
+  }
+
+  private jobError(jobId: string): Error | undefined {
+    try {
+      const error = this.host.jobs()?.job(jobId).error;
+      return error ? new Error(error.message) : undefined;
+    } catch {
+      return undefined;
     }
   }
 

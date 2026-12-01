@@ -1,4 +1,4 @@
-import type { SnapshotRuntime } from "../../../shared/snapshots";
+import type { RuntimeLayout } from "../../../shared/runtime";
 import type { ProfileStatus } from "../../../shared/types";
 import type { WorkbenchDiagnostics, WorkbenchHomeSettings } from "../../../shared/workbench-product";
 import type { WorkbenchJob, WorkbenchSpace } from "../../../shared/workbench";
@@ -18,8 +18,7 @@ import type { ProfileRegistry } from "../profile/profile-registry";
 import { isCompatibleDshCliVersion, type NodeSpacesService } from "../products/spaces-service";
 import type { ProcessManager } from "../runtime/process-manager";
 import { RuntimeStore } from "../runtime/runtime-store";
-import { SnapshotExecutor } from "../snapshots/snapshot-executor";
-import { defaultSnapshotWorkerFile } from "./payload";
+import { defaultRuntimeInstallWorkerFile } from "./payload";
 import { silentJobContext } from "./job-context";
 import type { SupervisorLifecycle } from "./lifecycle";
 import type { BoundCli, WorkbenchMaintenance, WorkbenchSupervisorOptions } from "./types";
@@ -39,7 +38,6 @@ export interface SupervisorMaintenanceGateHost {
   setRuntimeStore: (store: RuntimeStore) => void;
   diagnostics: () => DiagnosticsService | undefined;
   setDiagnostics: (diagnostics: DiagnosticsService) => void;
-  snapshotRoot: () => string;
   runtimeRoot: () => string;
   readHomeSettings: () => WorkbenchHomeSettings;
   workbenchLog: () => WorkbenchLog;
@@ -51,20 +49,19 @@ export interface SupervisorMaintenanceGateHost {
   generationOf: (spaceId: string) => number;
   ownedSpaceIds: () => string[];
   stopOwned: (spaceId: string) => Promise<void>;
-  stopOwnedAll: () => Promise<void>;
+  stopOwnedAll: () => Promise<{ terminated: string[] }>;
   startSpace: (spaceId: string, ctx: WorkbenchJobContext) => Promise<WorkbenchJob["result"]>;
   pluginLive?: (
     input: MaintenanceLivePluginInput,
     ctx: WorkbenchJobContext,
     options?: MaintenanceLivePluginOptions,
   ) => Promise<MaintenanceLivePluginResult>;
-  currentRuntime: () => SnapshotRuntime;
-  reinitializeManager: () => Promise<void>;
+  currentRuntime: () => RuntimeLayout;
   productObservation: () => { serviceEpoch: string; expectedRevision: string };
 }
 
 /**
- * Maintenance composition: the snapshot/runtime/diagnostics ports the
+ * Maintenance composition: the runtime/diagnostics ports the
  * maintenance service runs on, and the evidence that gates new maintenance.
  */
 export class SupervisorMaintenanceGate {
@@ -72,22 +69,15 @@ export class SupervisorMaintenanceGate {
 
   createMaintenance(): WorkbenchMaintenance | null {
     if (!this.host.processes()) return null;
-    const snapshotRoot = this.host.snapshotRoot();
-    const worker = this.host.options.snapshotWorkerFile ?? defaultSnapshotWorkerFile();
-    const snapshots = new SnapshotExecutor({
-      home: this.host.home,
-      root: snapshotRoot,
-      workerFile: worker,
-    });
+    const worker = this.host.options.runtimeInstallWorkerFile ?? defaultRuntimeInstallWorkerFile();
     const runtimes = new RuntimeStore({
       installWorker: { file: worker, home: this.host.home },
       root: this.host.runtimeRoot(),
-      snapshotRoot,
       source: () => this.host.readHomeSettings().packageSource,
     });
     this.host.setRuntimeStore(runtimes);
     const diagnostics = this.ensureDiagnostics();
-    const ports = this.maintenancePorts(snapshots, runtimes, diagnostics);
+    const ports = this.maintenancePorts(runtimes, diagnostics);
     const create = this.host.options.createMaintenance ?? ((next) => new WorkbenchMaintenanceService(next, {
       packageSource: () => this.host.readHomeSettings().packageSource,
       log: (operation, error) => {
@@ -111,7 +101,6 @@ export class SupervisorMaintenanceGate {
   }
 
   maintenancePorts(
-    snapshots: SnapshotExecutor,
     runtimes: RuntimeStore,
     diagnostics: DiagnosticsService,
   ): WorkbenchMaintenancePorts {
@@ -119,7 +108,6 @@ export class SupervisorMaintenanceGate {
       home: this.host.home,
       registry: this.host.registry,
       lock: this.host.lock,
-      snapshots,
       runtimes,
       diagnostics,
       managerId: () => this.host.managerId(),
@@ -131,7 +119,7 @@ export class SupervisorMaintenanceGate {
       generationOf: (spaceId) => this.host.generationOf(spaceId),
       ownedSpaceIds: () => this.host.ownedSpaceIds(),
       stopSpace: (spaceId) => this.host.stopOwned(spaceId),
-      stopAll: () => this.host.stopOwnedAll(),
+      stopAll: async () => { await this.host.stopOwnedAll(); },
       startSpace: async (spaceId) => { await this.host.startSpace(spaceId, silentJobContext()); },
       pluginLive: this.host.pluginLive ? (input, ctx, options) => this.host.pluginLive!(input, ctx, options) : undefined,
       currentRuntime: () => this.host.currentRuntime(),
@@ -139,7 +127,6 @@ export class SupervisorMaintenanceGate {
         const cli = this.host.cli();
         return cli ? { bin: cli.bin, version: cli.version } : null;
       },
-      reinitializeManager: () => this.host.reinitializeManager(),
       setMaintenance: (active) => {
         if (active && !this.host.lifecycle.maintenanceFlag) {
           this.host.lifecycle.maintenanceInventory = {
@@ -183,6 +170,6 @@ export class SupervisorMaintenanceGate {
   }
 
   hasMaintenanceEvidence(): boolean {
-    return hasUnfinishedMaintenance(this.host.home, this.host.snapshotRoot());
+    return hasUnfinishedMaintenance(this.host.home);
   }
 }

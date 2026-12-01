@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
-import { COMPONENT_PAYLOAD_PACKAGES, writeComponentPayloadManifest } from "../../src/adapters/node/payload/component-payload.ts";
+import { COMPONENT_PAYLOAD_PACKAGES, writeComponentPayloadManifest, writeViewBridgeArchive } from "../../src/adapters/node/payload/component-payload.ts";
 import {
   coldStartLockLabel,
   ComponentSelectionError,
@@ -52,7 +52,8 @@ function dummyPayload(): { root: string; lib: string } {
     ["lib/supervisor/package.json", `${JSON.stringify({ name: COMPONENT_PAYLOAD_PACKAGES.supervisor, version: "2.0.0" })}\n`],
     ["lib/supervisor/index.js", "export const supervisor = 1;\n"],
     ["lib/supervisor/LICENSE", "supervisor-license\n"],
-    ["lib/supervisor/snapshot-worker.mjs", "export const worker = 1;\n"],
+    ["lib/supervisor/runtime-install-worker.mjs", "export const worker = 1;\n"],
+    ["lib/supervisor/workbench-app.js", "export const workbench = 1;\n"],
     ["lib/view-bridge/package.json", `${JSON.stringify({ name: COMPONENT_PAYLOAD_PACKAGES["view-bridge"], version: "3.0.0" })}\n`],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/LICENSE", "view-license\n"],
@@ -60,18 +61,10 @@ function dummyPayload(): { root: string; lib: string } {
     ["lib/view-bridge/lib/client.js", "export const viewClient = 1;\n"],
     ["lib/view-bridge/lib/settings.js", "export const viewSettings = 1;\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
-    ["lib/browser/package.json", `${JSON.stringify({ name: COMPONENT_PAYLOAD_PACKAGES.browser, version: "3.0.0" })}\n`],
-    ["lib/browser/cordis.patch.yml", "browser: dummy\n"],
-    ["lib/browser/LICENSE", "browser-license\n"],
-    ["lib/browser/lib/index.js", "export const browser = 1;\n"],
-    ["lib/browser/lib/client.js", "export const browserClient = 1;\n"],
-    ["lib/browser/lib/typert.host.js", "export const browserHost = 1;\n"],
     ["lib/space-control.js", "export const control = 1;\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/package.json", `${JSON.stringify({ name: "playwright-core", version: "1.62.1" })}\n`],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs", "export {};\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.js", "module.exports = {};\n"],
   ];
   for (const [rel, content] of files) writeRel(root, rel, content);
+  writeViewBridgeArchive(join(root, "lib"));
   return { root, lib: join(root, "lib") };
 }
 
@@ -103,7 +96,8 @@ test("stage reads a validated payload from profiles/web inside the target Home",
     ["lib/supervisor/package.json", `${JSON.stringify({ name: COMPONENT_PAYLOAD_PACKAGES.supervisor, version: "2.0.0" })}\n`],
     ["lib/supervisor/index.js", "export const supervisor = 1;\n"],
     ["lib/supervisor/LICENSE", "supervisor-license\n"],
-    ["lib/supervisor/snapshot-worker.mjs", "export const worker = 1;\n"],
+    ["lib/supervisor/runtime-install-worker.mjs", "export const worker = 1;\n"],
+    ["lib/supervisor/workbench-app.js", "export const workbench = 1;\n"],
     ["lib/view-bridge/package.json", `${JSON.stringify({ name: COMPONENT_PAYLOAD_PACKAGES["view-bridge"], version: "3.0.0" })}\n`],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/LICENSE", "view-license\n"],
@@ -111,19 +105,11 @@ test("stage reads a validated payload from profiles/web inside the target Home",
     ["lib/view-bridge/lib/client.js", "export const viewClient = 1;\n"],
     ["lib/view-bridge/lib/settings.js", "export const viewSettings = 1;\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
-    ["lib/browser/package.json", `${JSON.stringify({ name: COMPONENT_PAYLOAD_PACKAGES.browser, version: "3.0.0" })}\n`],
-    ["lib/browser/cordis.patch.yml", "browser: dummy\n"],
-    ["lib/browser/LICENSE", "browser-license\n"],
-    ["lib/browser/lib/index.js", "export const browser = 1;\n"],
-    ["lib/browser/lib/client.js", "export const browserClient = 1;\n"],
-    ["lib/browser/lib/typert.host.js", "export const browserHost = 1;\n"],
     ["lib/space-control.js", "export const control = 1;\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/package.json", `${JSON.stringify({ name: "playwright-core", version: "1.62.1" })}\n`],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs", "export {};\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.js", "module.exports = {};\n"],
   ];
   for (const [rel, content] of files) writeRel(pluginRoot, rel, content);
   const lib = join(pluginRoot, "lib");
+  writeViewBridgeArchive(lib);
   const source = writeComponentPayloadManifest(lib);
   const staged = stageComponentPayload(home, tools, lib);
   assert.equal(staged.digest, source.digest);

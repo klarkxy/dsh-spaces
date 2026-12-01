@@ -130,6 +130,7 @@ function makeFixture(home: string): Fixture {
     home, registry, lifecycle, runs,
     processes: () => processes,
     managerId: () => "spaces-hub",
+    workbenchSurfaceReady: () => true,
   });
   const creator = new SupervisorCreator({
     home,
@@ -230,7 +231,6 @@ function makeFixture(home: string): Fixture {
     observeChildWork: (action) => action(),
     setActiveJob: () => undefined,
     afterPlanJobSettled: () => undefined,
-    uiAutomation: () => undefined,
   };
   fixture.control = new SupervisorControl(controlPorts);
   fixture.jobs = jobs;

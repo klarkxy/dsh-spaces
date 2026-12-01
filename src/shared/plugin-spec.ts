@@ -6,7 +6,6 @@ export const FULL_SPACES_PACKAGES = [FULL_SPACES_PACKAGE, LEGACY_SPACES_PACKAGE]
 export const SPACES_COMPONENT_PACKAGES = {
   plugin: FULL_SPACES_PACKAGE,
   "view-bridge": "@dsh-spaces/view-bridge",
-  browser: "@dsh-spaces/browser",
 } as const;
 
 export function isFullSpacesManagerSpec(spec: string): boolean {

@@ -1,42 +1,27 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Script } from "node:vm";
-import { createNavDiag, navDiagPortalPrelude, parseNavDiag } from "../../src/shared/nav-diag.ts";
+import { createNavDiag, navDiagPortalPrelude, parseNavDiag, type NavDiagRecord } from "../../src/shared/nav-diag.ts";
 
-function collect(run: (lines: string[]) => void) {
-  const lines: string[] = [];
-  const prior = console.log;
-  console.log = ((first: unknown, ...rest: unknown[]) => {
-    if (typeof first === "string" && first.startsWith("dsh-spaces-nav-diag ")) lines.push(first);
-    else prior(first, ...rest);
-  }) as typeof console.log;
-  try { run(lines); }
-  finally { console.log = prior; }
-  return lines;
-}
-function parsed(lines: string[]) {
-  return lines.map(line => {
-    const row = parseNavDiag(line);
-    assert.ok(row, line);
-    return row;
-  });
+function emitter(source: string, rows: NavDiagRecord[]) {
+  return createNavDiag(source, row => rows.push(row));
 }
 
 test("nav diagnosis drops raw urls, tokens, channels and non-whitelist fields", () => {
-  const [line] = collect(out => {
-    createNavDiag("controller")("user-select", {
-      url: "http://user:secret-token@evil.example/path?channel=channel-secret#hash-secret",
-      channel: "channel-secret", epoch: "e".repeat(64), lease: "lease-secret", spaceName: "private-space",
-      message: "Bearer token", stack: "Error: secret-stack", token: "raw-token", hash: "#select/1/@settings",
-      reason: "constructor", route: "toString", code: "workbench/not-a-code",
-    });
-    assert.equal(out.length, 1);
+  const rows: NavDiagRecord[] = [];
+  emitter("controller", rows)("user-select", {
+    url: "http://user:secret-token@evil.example/path?channel=channel-secret#hash-secret",
+    channel: "channel-secret", epoch: "e".repeat(64), lease: "lease-secret", spaceName: "private-space",
+    message: "Bearer token", stack: "Error: secret-stack", token: "raw-token", hash: "#select/1/@settings",
+    reason: "constructor", route: "toString", code: "workbench/not-a-code",
   });
+  assert.equal(rows.length, 1);
+  const text = JSON.stringify(rows[0]);
   for (const secret of ["secret-token", "channel-secret", "lease-secret", "private-space", "Bearer", "secret-stack",
     "hash-secret", "raw-token", "constructor", "toString", "evil.example", "not-a-code"]) {
-    assert.equal(line!.includes(secret), false, secret);
+    assert.equal(text.includes(secret), false, secret);
   }
-  const row = parseNavDiag(line!)!;
+  const row = rows[0]!;
   assert.equal(row.ev, "user-select");
   assert.equal(row.src, "controller");
   assert.equal(row.route, "other");
@@ -45,16 +30,32 @@ test("nav diagnosis drops raw urls, tokens, channels and non-whitelist fields", 
   assert.equal(row.code, undefined);
 });
 
+test("nav diagnosis never writes to console", () => {
+  const rows: NavDiagRecord[] = [];
+  const prior = console.log;
+  let calls = 0;
+  console.log = (() => { calls++; }) as typeof console.log;
+  try {
+    const emit = emitter("portal", rows);
+    emit("document-start");
+    emit.end();
+    emit("ready");
+  } finally { console.log = prior; }
+  assert.equal(calls, 0);
+  assert.deepEqual(rows.map(row => row.ev), ["document-start"]);
+});
+
 test("nav diagnosis ignores inherited whitelist fields", () => {
   const extra = Object.create({ reason: "state-request", route: "bootstrap", targetKind: "settings", code: "workbench/failed" });
   extra.url = "http://127.0.0.1:3333/native/" + "ab".repeat(16);
-  const [line] = collect(lines => { createNavDiag("controller")("user-select", extra); assert.equal(lines.length, 1); });
-  const row = parseNavDiag(line!)!;
+  const rows: NavDiagRecord[] = [];
+  emitter("controller", rows)("user-select", extra);
+  const row = rows[0]!;
   assert.equal(row.route, "native-portal");
   assert.equal(row.reason, undefined);
   assert.equal(row.targetKind, undefined);
   assert.equal(row.code, undefined);
-  assert.equal(line!.includes("state-request"), false);
+  assert.equal(JSON.stringify(row).includes("state-request"), false);
 });
 
 test("a throwing diagnostic getter does not escape and keeps the other whitelist fields", () => {
@@ -62,28 +63,20 @@ test("a throwing diagnostic getter does not escape and keeps the other whitelist
   const extra = Object.defineProperty({ targetKind: "settings" }, "url", {
     get() { blew = true; throw new Error("diagnostic probe"); },
   });
-  const [line] = collect(lines => {
-    const emit = createNavDiag("controller");
-    assert.doesNotThrow(() => emit("user-select", extra));
-    assert.equal(lines.length, 1);
-  });
+  const rows: NavDiagRecord[] = [];
+  const emit = emitter("controller", rows);
+  assert.doesNotThrow(() => emit("user-select", extra));
   assert.equal(blew, true);
-  const row = parseNavDiag(line!)!;
-  assert.equal(row.ev, "user-select");
-  assert.equal(row.targetKind, "settings");
-  assert.equal(row.route, undefined);
-  assert.equal(line!.includes("diagnostic probe"), false);
+  assert.equal(rows[0]!.targetKind, "settings");
+  assert.equal(rows[0]!.route, undefined);
+  assert.equal(JSON.stringify(rows[0]).includes("diagnostic probe"), false);
 });
 
-test("a throwing console sink does not escape from emit or end", () => {
-  const prior = console.log;
-  console.log = () => { throw new Error("disk full"); };
-  try {
-    const emit = createNavDiag("portal");
-    assert.doesNotThrow(() => emit("document-start"));
-    assert.doesNotThrow(() => emit.end());
-    assert.doesNotThrow(() => emit("ready"));
-  } finally { console.log = prior; }
+test("a throwing diagnostic sink does not escape from emit or end", () => {
+  const emit = createNavDiag("portal", () => { throw new Error("disk full"); });
+  assert.doesNotThrow(() => emit("document-start"));
+  assert.doesNotThrow(() => emit.end());
+  assert.doesNotThrow(() => emit("ready"));
 });
 
 test("elapsed time stays non-negative and monotonic from zero through a clock fault", () => {
@@ -93,21 +86,19 @@ test("elapsed time stays non-negative and monotonic from zero through a clock fa
   const priorNow = Date.now;
   globalThis.performance = { now: () => marks[Math.min(index++, marks.length - 1)]! } as Performance;
   try {
-    const lines = collect(out => {
-      const emit = createNavDiag("controller");
-      for (let n = 0; n < marks.length; n++) emit("user-select");
-      assert.deepEqual(parsed(out).map(row => row.t), [0, 0, 12, 12, 40]);
-      index = 0;
-      globalThis.performance = { now: () => { throw new Error("performance down"); } } as unknown as Performance;
-      Date.now = () => { throw new Error("date down"); };
-      assert.doesNotThrow(() => emit("bridge-acquired"));
-      const fault = parsed(out).at(-1)!;
-      assert.equal(fault.ev, "bridge-acquired");
-      assert.ok(fault.t >= 40);
-      assert.equal(out.join("\n").includes("performance down"), false);
-      assert.equal(out.join("\n").includes("date down"), false);
-    });
-    assert.equal(parsed(lines).at(-1)!.t >= 40, true);
+    const rows: NavDiagRecord[] = [];
+    const emit = emitter("controller", rows);
+    for (let n = 0; n < marks.length; n++) emit("user-select");
+    assert.deepEqual(rows.map(row => row.t), [0, 0, 12, 12, 40]);
+    index = 0;
+    globalThis.performance = { now: () => { throw new Error("performance down"); } } as unknown as Performance;
+    Date.now = () => { throw new Error("date down"); };
+    assert.doesNotThrow(() => emit("bridge-acquired"));
+    const fault = rows.at(-1)!;
+    assert.equal(fault.ev, "bridge-acquired");
+    assert.ok(fault.t >= 40);
+    assert.equal(JSON.stringify(rows).includes("performance down"), false);
+    assert.equal(JSON.stringify(rows).includes("date down"), false);
   } finally {
     globalThis.performance = priorPerformance;
     Date.now = priorNow;
@@ -115,15 +106,12 @@ test("elapsed time stays non-negative and monotonic from zero through a clock fa
 });
 
 test("navigation diagnosis keeps 96 records including truncation and then stays silent", () => {
-  const lines = collect(out => {
-    const emit = createNavDiag("bootstrap");
-    for (let n = 0; n < 200; n++) emit("script-run");
-    assert.equal(out.length, 96);
-    emit("replace-call");
-    emit.end();
-    emit("ready");
-  });
-  const rows = parsed(lines);
+  const rows: NavDiagRecord[] = [];
+  const emit = emitter("bootstrap", rows);
+  for (let n = 0; n < 200; n++) emit("script-run");
+  emit("replace-call");
+  emit.end();
+  emit("ready");
   assert.equal(rows.length, 96);
   assert.equal(rows[94]!.ev, "script-run");
   assert.equal(rows[95]!.ev, "truncated");
@@ -131,51 +119,73 @@ test("navigation diagnosis keeps 96 records including truncation and then stays 
 });
 
 test("end stops later navigation diagnosis", () => {
-  const lines = collect(out => {
-    const emit = createNavDiag("controller");
-    emit("guest-created");
-    emit.end();
-    emit("guest-dom-ready");
-    emit("ready");
-    emit.end();
-    assert.equal(out.length, 1);
-  });
-  assert.equal(parseNavDiag(lines[0]!)!.ev, "guest-created");
+  const rows: NavDiagRecord[] = [];
+  const emit = emitter("controller", rows);
+  emit("guest-created");
+  emit.end();
+  emit("guest-dom-ready");
+  emit("ready");
+  emit.end();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]!.ev, "guest-created");
 });
 
-test("parseNavDiag rejects unknown keys and accepts a closed record", () => {
-  const [line] = collect(out => { createNavDiag("controller")("ready", { stage: "selection" }); assert.equal(out.length, 1); });
-  const row = parseNavDiag(line!)!;
-  assert.equal(row.ev, "ready");
+test("parseNavDiag accepts objects and JSON strings but rejects unknown keys", () => {
+  const rows: NavDiagRecord[] = [];
+  emitter("controller", rows)("ready", { stage: "selection" });
+  const row = rows[0]!;
+  assert.deepEqual(parseNavDiag(row), row);
+  assert.deepEqual(parseNavDiag(JSON.stringify(row)), row);
   assert.equal(row.stage, "selection");
   for (const value of [
-    'dsh-spaces-nav-diag {"v":1,"src":"controller","seq":1,"t":0,"ev":"ready","url":"http://secret"}',
-    'dsh-spaces-nav-diag {"v":1,"src":"controller","seq":1,"t":0,"ev":"ready","token":"x"}',
-    'dsh-spaces-nav-diag {"v":1,"src":"controller","seq":1,"t":0,"ev":"ready","channel":"abc"}',
-    '{"v":1,"src":"controller","seq":1,"t":0,"ev":"ready","hash":"#select/1/@settings"}',
-  ]) assert.equal(parseNavDiag(value), null, value);
+    { ...row, url: "http://secret" },
+    { ...row, token: "x" },
+    { ...row, channel: "abc" },
+    { ...row, hash: "#select/1/@settings" },
+    'dsh-spaces-nav-diag {"v":1,"src":"controller","seq":1,"t":0,"ev":"ready"}',
+  ]) assert.equal(parseNavDiag(value), null, JSON.stringify(value));
 });
 
-test("the portal prelude runs in a standard VM without a global __name", () => {
-  const captured: string[] = [];
-  const context: { console: { log(value: string): void }; performance: { now(): number }; URL: typeof URL; Date: typeof Date; __name?: unknown } = {
-    console: { log: value => captured.push(value) },
+test("the portal prelude posts its first row without console or a global __name", () => {
+  const posts: Array<{ url: string; options: Record<string, unknown> }> = [];
+  const timers: Array<{ fn: () => void; ms: number }> = [];
+  let consoleCalls = 0;
+  const context = {
+    console: { log: () => { consoleCalls++; } },
     performance: { now: () => 1 },
-    URL, Date,
+    URL, Date, JSON,
+    setTimeout: (fn: () => void, ms: number) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout: () => undefined,
+    fetch: (url: string, options: Record<string, unknown>) => {
+      posts.push({ url, options });
+      return Promise.resolve({ ok: true });
+    },
   };
-  assert.doesNotThrow(() => new Script(navDiagPortalPrelude()).runInNewContext(context));
+  assert.doesNotThrow(() => new Script(navDiagPortalPrelude("b".repeat(32))).runInNewContext(context));
   assert.equal(Object.hasOwn(context, "__name"), false);
-  const row = parseNavDiag(captured[0]!)!;
-  assert.equal(row.src, "portal");
-  assert.equal(row.ev, "document-start");
-  const shadowed: string[] = [];
+  assert.equal(consoleCalls, 0);
+  assert.equal(posts.length, 0);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0]!.ms, 500);
+  timers[0]!.fn();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0]!.url, "/api/workbench/nav-diag");
+  assert.equal(posts[0]!.options.method, "POST");
+  assert.equal(posts[0]!.options.credentials, "include");
+  assert.equal(posts[0]!.options.keepalive, true);
+  const body = JSON.parse(String(posts[0]!.options.body));
+  assert.equal(body.channel, "b".repeat(32));
+  assert.equal(body.records.length, 1);
+  assert.equal(body.records[0].src, "portal");
+  assert.equal(body.records[0].ev, "document-start");
+
+  const hostilePosts: unknown[] = [];
   const hostile = {
-    console: { log: (value: string) => shadowed.push(value) },
-    performance: { now: () => 1 },
-    URL, Date,
+    ...context,
+    setTimeout: () => 1,
+    fetch: (...args: unknown[]) => { hostilePosts.push(args); return Promise.resolve({}); },
     __name: () => { throw new Error("global __name"); },
   };
-  assert.doesNotThrow(() => new Script(navDiagPortalPrelude()).runInNewContext(hostile));
-  assert.equal(parseNavDiag(shadowed[0]!)!.ev, "document-start");
-  assert.equal(shadowed.join("\n").includes("global __name"), false);
+  assert.doesNotThrow(() => new Script(navDiagPortalPrelude("b".repeat(32))).runInNewContext(hostile));
+  assert.equal(JSON.stringify(hostilePosts).includes("global __name"), false);
 });

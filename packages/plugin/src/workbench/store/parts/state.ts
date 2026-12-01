@@ -3,7 +3,6 @@
  *
  * This part owns the transition from one observed state to the next: what the
  * state does to the view session, to the selection and to the tracked jobs.
- * The code moves unchanged from `workbench/store.ts`.
  */
 
 import type { WorkbenchSpace, WorkbenchState } from "../../../../../../src/shared/workbench";
@@ -71,7 +70,6 @@ export abstract class StatePart extends WorkbenchCore {
       viewError: this.views.viewError,
     });
     if (selectedWasRemoved) this.writePersist();
-    if (epochChanged) this.blueprint.onServiceEpoch(state.serviceEpoch);
     const priming = !this.primedProductJobs;
     if (priming) {
       this.primedProductJobs = true;

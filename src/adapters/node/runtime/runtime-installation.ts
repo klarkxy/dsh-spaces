@@ -11,7 +11,6 @@ export interface RuntimeInstallationInput {
   runtimeRoot: string;
   version: string;
   packageSource: PackageSource;
-  snapshotRoot?: string;
   toolchainRoot?: string;
   /** Tests inject npm/CLI IO. Production worker omits this and uses the toolchain. */
   run?: RunProcessFn;
@@ -24,7 +23,6 @@ export async function runRuntimeInstallation(input: RuntimeInstallationInput): P
   if (input.toolchainRoot) setToolchainRoot(input.toolchainRoot);
   const runtimes = new RuntimeStore({
     root: input.runtimeRoot,
-    snapshotRoot: input.snapshotRoot,
     source: () => input.packageSource,
     run: input.run,
   });

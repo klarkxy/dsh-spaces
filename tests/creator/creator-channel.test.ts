@@ -11,7 +11,9 @@ import {
   type CreatorPlan,
 } from "../../src/shared/creator.ts";
 import { parseInstallSpec } from "@deepseek-ai/dsh-plugin-manager";
+import { Context } from "@deepseek-ai/cordis";
 import { SupervisorCreator, type SupervisorCreatorPorts } from "../../src/adapters/node/supervisor/creator.ts";
+import { MainSpaceCreatorService } from "../../packages/plugin/src/host/main-space-creator.ts";
 import { SupervisorLifecycle } from "../../src/adapters/node/supervisor/lifecycle.ts";
 import { SupervisorSpaces } from "../../src/adapters/node/supervisor/spaces.ts";
 import { SpaceRunRegistry } from "../../src/adapters/node/supervisor/space-runs.ts";
@@ -129,6 +131,9 @@ function makePorts(home: string, options: {
   revision?: () => string;
   hasComponent?: SupervisorCreatorPorts["hasComponent"];
   startSpace?: SupervisorCreatorPorts["startSpace"];
+  bases?: SpaceBaseCreation;
+  ensureViewBridge?: SupervisorCreatorPorts["ensureViewBridge"];
+  syncMainModels?: SupervisorCreatorPorts["syncMainModels"];
 } = {}): PortsFixture {
   const lifecycle = new SupervisorLifecycle(() => {});
   let ownerAlive = true;
@@ -155,6 +160,7 @@ function makePorts(home: string, options: {
     home, registry, lifecycle, runs,
     processes: () => undefined,
     managerId: () => "hub",
+    workbenchSurfaceReady: () => true,
   });
   const pluginAdd = options.pluginAdd ?? (async (addedHome: string, profile: string, spec: string) => {
     installCalls.push(`${profile} <- ${spec}`);
@@ -181,7 +187,7 @@ function makePorts(home: string, options: {
     }
     throw new Error(`unsupported spec ${spec}`);
   });
-  const bases = {
+  const bases = options.bases ?? {
     prepare: async (_base: string, _requested: string | undefined, onInstall?: (v: string) => void) => ({
       base: "web",
       baseVersion: "0.2.0-rc.2",
@@ -223,8 +229,8 @@ function makePorts(home: string, options: {
     registeredSpaceIds: () => inventory.listSpaces().map((row) => row.id),
     maintenance: () => false,
     hasComponent: options.hasComponent ?? (() => false),
-    ensureViewBridge: async () => undefined,
-    syncMainModels: async () => ({ mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }),
+    ensureViewBridge: options.ensureViewBridge ?? (async () => undefined),
+    syncMainModels: options.syncMainModels ?? (async () => ({ mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] })),
     installedRuntimeBin: () => join(home, "cli", "lib", "bin.js"),
     startSpace: options.startSpace ?? (async (spaceId) => { started.push(spaceId); return { spaceId }; }),
     pluginAdd,
@@ -396,6 +402,7 @@ test("issue requires the host bearer and mints a scope that gates business ops",
   });
   assert.equal(second.body.ok, false);
   assert.equal(second.body.error?.code, "creator/conflict");
+  assert.match(second.body.error?.message ?? "", /already in use by the "web" main host/);
 
   const context = await call(fx, "context", scope, {});
   assert.equal(context.body.ok, true, JSON.stringify(context.body));
@@ -594,6 +601,73 @@ test("a component that disappears between preview and execute fails the job at p
   ]);
   assert.deepEqual(fx.created, [], "no profile was created");
   assert.equal(existsSync(join(home, "hub", "space-fading", "llm-policy.json")), false);
+});
+
+test("Creator stops before frozen plugins and start when models sync fails, preserving partial results", async () => {
+  const home = tempHome();
+  writeProfile(home, "web");
+  const calls: string[] = [];
+  const bases = {
+    prepare: async () => {
+      calls.push("prepare");
+      return {
+        base: "web",
+        baseVersion: "0.2.0-rc.2",
+        runtimeVersion: "0.2.0-rc.2",
+        runCli: async () => ({ code: 0, stdout: "", stderr: "" }),
+      };
+    },
+  } as unknown as SpaceBaseCreation;
+  const fx = makePorts(home, {
+    bases,
+    hasComponent: () => true,
+    ensureViewBridge: async (spaceId) => { calls.push(`view-bridge:${spaceId}`); },
+    syncMainModels: async () => {
+      calls.push("models-sync");
+      throw new Error("main model export failed exactly");
+    },
+    pluginAdd: async () => {
+      calls.push("plugin");
+      throw new Error("the frozen plugin must not run after models-sync fails");
+    },
+    startSpace: async () => {
+      calls.push("start");
+      throw new Error("start must not run after models-sync fails");
+    },
+  });
+  await serve(fx);
+  const listener = await startIdentityServer({ home, profile: "web" });
+  const issued = await issue(fx, listener);
+  const scope = issued.scopes.creator!;
+  const preview = await call(fx, "createPreview", scope, {
+    input: {
+      name: "partial-models",
+      modelSource: "main",
+      startAfterCreate: true,
+      plugins: [{ npm: { packageName: "dsh-plugin-a", version: "1.2.3" } }],
+    },
+  });
+  assert.equal(preview.body.ok, true, JSON.stringify(preview.body));
+  const plan = preview.body.value as CreatorPlan;
+  const execution = await call(fx, "createExecute", scope, { planId: plan.id, requestId: "req-partial-models" });
+  assert.equal(execution.body.ok, true, JSON.stringify(execution.body));
+  const finished = await jobSettled(fx, scope, (execution.body.value as WorkbenchJob).id);
+  assert.equal(finished.status, "failed");
+  assert.equal(finished.phase, "models-sync");
+  assert.equal(finished.result?.spaceId, "space-partial-models");
+  assert.deepEqual(finished.result?.steps?.map((row) => [row.step, row.status, row.packageName]), [
+    ["prepare", "done", undefined],
+    ["create", "done", undefined],
+    ["view-bridge", "done", undefined],
+    ["models-sync", "failed", undefined],
+    ["plugin", "not-run", "dsh-plugin-a"],
+    ["start", "not-run", undefined],
+    ["result", "not-run", undefined],
+  ]);
+  assert.deepEqual(calls, ["prepare", "view-bridge:space-partial-models", "models-sync"]);
+  assert.deepEqual(fx.created, ["space-partial-models"]);
+  assert.deepEqual(fx.installCalls, []);
+  assert.deepEqual(fx.started, []);
 });
 
 test("expired, stale-revision and foreign plans are refused; failures record partial progress", async () => {
@@ -956,6 +1030,64 @@ test("a live previous identity listener keeps the registration conflict", async 
     profile: "web",
   });
   assert.equal(denied.body.error?.code, "creator/conflict");
+  assert.match(denied.body.error?.message ?? "", /already in use by the "web" main host/);
+});
+
+test("a desktop main host is refused while the web host holds the Home", async () => {
+  const home = tempHome();
+  writeProfile(home, "web");
+  writeProfile(home, "desktop");
+  const fx = makePorts(home);
+  await serve(fx);
+  const webListener = await startIdentityServer({ home, profile: "web" });
+  const issued = await issue(fx, webListener, "web");
+  const desktopListener = await startIdentityServer({ home, profile: "desktop" });
+  const denied = await call(fx, "issue", HOST_BEARER, {
+    origin: desktopListener.origin,
+    bearer: desktopListener.bearer,
+    home: fx.home,
+    profile: "desktop",
+  });
+  assert.equal(denied.body.error?.code, "creator/conflict");
+  assert.match(denied.body.error?.message ?? "", /already in use by the "web" main host/);
+
+  const context = await call(fx, "context", issued.scopes.creator!, {});
+  assert.equal(context.body.ok, true, JSON.stringify(context.body));
+});
+
+test("a desktop host attach is refused while the web host holds the Home", async () => {
+  const home = tempHome();
+  writeProfile(home, "web");
+  writeProfile(home, "desktop");
+  const fx = makePorts(home);
+  await serve(fx);
+  const endpoint = {
+    origin: fx.ports.origin(),
+    bearer: HOST_BEARER,
+    protocolVersion: 2 as const,
+    homeId: "h".repeat(64),
+    serviceEpoch: fx.ports.currentServiceEpoch(),
+  };
+  const webCtx = new Context();
+  const desktopCtx = new Context();
+  webCtx.provide("profileContext", { home, name: "web" });
+  desktopCtx.provide("profileContext", { home, name: "desktop" });
+  const web = new MainSpaceCreatorService(webCtx);
+  const desktop = new MainSpaceCreatorService(desktopCtx);
+  try {
+    await web.attach(endpoint);
+    await assert.rejects(
+      () => desktop.attach(endpoint),
+      /creator\/conflict: This Home is already in use by the "web" main host/,
+    );
+    const context = await web.context();
+    assert.equal(context.serviceEpoch, endpoint.serviceEpoch);
+  } finally {
+    await desktop.close();
+    await web.close();
+    await desktopCtx.fiber.dispose();
+    await webCtx.fiber.dispose();
+  }
 });
 
 test("a previous origin that rejects the old bearer is reclaimed as dead", async () => {
@@ -990,6 +1122,7 @@ test("a hanging previous identity probe remains a conflict", async () => {
     profile: "web",
   });
   assert.equal(denied.body.error?.code, "creator/conflict");
+  assert.match(denied.body.error?.message ?? "", /"web" main host, which did not answer the liveness check/);
   assert.ok(Date.now() - started >= 1_400, "the hung probe must wait for its bounded timeout");
 });
 
@@ -1053,4 +1186,5 @@ test("a previous identity server error remains a conflict instead of a reclaim",
     profile: "web",
   });
   assert.equal(denied.body.error?.code, "creator/conflict");
+  assert.match(denied.body.error?.message ?? "", /"web" main host, which did not answer the liveness check/);
 });

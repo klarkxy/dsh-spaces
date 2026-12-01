@@ -12,16 +12,19 @@ import { parseNativeSpaceHash, nativePortalFailureHash, parseNativePortalFailure
 import { renderPortalPage } from "../../src/adapters/node/server/workbench-portal.ts";
 import { bindDshCli, invocationProfile } from "../../src/adapters/node/products/spaces-service.ts";
 import { NATIVE_SELECTION_DEADLINE_MS, NativeHostController } from "../../packages/plugin/src/client/ui/native-controller.ts";
+import { NativeGuestTransport } from "../../packages/plugin/src/client/ui/native-guest-transport.ts";
 import { apply as applyClient } from "../../packages/plugin/src/client/index.tsx";
 import { WorkbenchRemoteError } from "../../packages/plugin/src/client/workbench-remote.ts";
-import { nativeTexts } from "../../packages/plugin/src/client/ui/native-texts.ts";
-import { NativeBrowserHost } from "../../packages/plugin/src/client/native-browser-host.ts";
+import { hostTexts } from "../../packages/plugin/src/client/ui/host-texts.ts";
 import type { ClientFailureReport, DesktopLaunchState } from "../../packages/plugin/src/types.ts";
-import { BROWSER_RELAY, BROWSER_RESULT, nativeBrowserFragment, parseNativeBrowserFragment, browserProtocolScript,
-  type BrowserRelay } from "../../src/shared/browser-guest.ts";
-import { parseNavDiag } from "../../src/shared/nav-diag.ts";
+import { parseNavDiag, type NavDiagRecord } from "../../src/shared/nav-diag.ts";
+import { controlledPresentationStream, presentationStreamFromRead } from "../helpers/presentation-stream.ts";
 
-const browserIdentity = { spaceId: "browser", generation: 1, serviceEpoch: "a".repeat(64), origin: "http://127.0.0.1:3335", channel: "child-channel" };
+function guestTransport(controller: NativeHostController) {
+  return (controller as unknown as { transport: object }).transport as unknown as {
+    opening?: Promise<void>; nativeUrl?: string; guest?: unknown; lease?: string; channel: string; observe(url?: string): void;
+  };
+}
 
 /** Ready host record for one fixture. Epoch and manager come from that fixture, not a hidden fallback. */
 function readyLaunchRecord(serviceEpoch: string, managerId: string | null): DesktopLaunchState {
@@ -33,110 +36,17 @@ function readyLaunchApi(serviceEpoch: string, managerId: string | null, calls?: 
     desktopLaunchState: async () => readyLaunchRecord(serviceEpoch, managerId),
   };
 }
-const browserPresent = (tabId = "tab-a"): Extract<BrowserRelay, { kind: "present" }> => ({ source: BROWSER_RELAY,
-  requestId: "request-" + tabId, kind: "present", identity: browserIdentity, tabId, url: "https://example.com/",
-  viewport: { x: 10, y: 80, width: 700, height: 500 } });
 
-test("native Browser fragments reject extra commands, credentials, noncanonical data and oversized payloads", () => {
-  const request = browserPresent();
-  assert.deepEqual(parseNativeBrowserFragment(nativeBrowserFragment("browser", request)!, "browser"), request);
-  for (const value of [{ ...request, execute: "private" }, { ...request, url: "file:///private" },
-    { ...request, url: "https://user:secret@example.com/" }, { ...request, viewport: { ...request.viewport, width: Infinity } },
-    { ...request, identity: { ...browserIdentity, serviceEpoch: "different" } }]) assert.equal(nativeBrowserFragment("browser", value), null);
-  for (const hash of ["#browser/%", "#browser/" + "x".repeat(131073), "#browser/" + encodeURIComponent(JSON.stringify(request, null, 1)),
-    "#browser/" + encodeURIComponent(JSON.stringify(request).replace('"kind":"present"', '"kind":"hide","kind":"present"'))]) {
-    assert.equal(parseNativeBrowserFragment(hash, "browser"), null);
-  }
-  const context = { URL, TextEncoder, result: null };
-  new Script(browserProtocolScript() + '\nresult = parseNativeBrowserFragment(' + JSON.stringify(nativeBrowserFragment("browser", request)) + ', "browser");').runInNewContext(context);
-  assert.deepEqual(JSON.parse(JSON.stringify(context.result)), request);
-});
-
-test("official Browser leases retain live tab navigation, clip bounds, expire and never reacquire a failed tab", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  class Guest extends EventTarget {
-    style = {}; hidden = true; url = "about:blank"; title = ""; attributes = new Map<string, string>(); removed = false;
-    setAttribute(k: string, v: string) { this.attributes.set(k, v); }
-    loadURL(url: string) { this.url = url; this.title = "loaded"; return Promise.resolve(); }
-    getURL() { return this.url; } getTitle() { return this.title; } remove() { this.removed = true; }
-  }
-  const elements: Guest[] = [], acquired: string[] = [], released: string[] = [];
-  Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => new Guest() } });
-  t.after(() => Reflect.deleteProperty(globalThis, "document"));
-  const bridge = { acquire: async (workspace: string) => { acquired.push(workspace); return { lease: "lease-" + acquired.length, partition: "partition-" + workspace }; },
-    release: async (id: string) => { released.push(id); } };
-  const host = new NativeBrowserHost(bridge, { hidden: false, getBoundingClientRect: () => ({ width: 800, height: 600 }),
-    append: (el: Guest) => { elements.push(el); queueMicrotask(() => el.dispatchEvent(new Event("dom-ready"))); } } as unknown as HTMLElement);
-  t.after(() => host.stop());
-  assert.equal((await host.present(browserPresent())).ok, true);
-  elements[0]!.url = "https://example.com/linked";
-  elements[0]!.title = "live page";
-  assert.equal((await host.present(browserPresent("tab-b"))).ok, true);
-  const back = await host.present(browserPresent());
-  assert(back.ok); assert.equal(back.observations[0]!.url, "https://example.com/linked");
-  assert.equal(acquired.length, 2); assert.equal(acquired[0], acquired[1]);
-  assert.equal(elements[1]!.hidden, true); assert.equal(elements[0]!.hidden, false);
-  assert.deepEqual(elements[0]!.style, { left: "10px", top: "80px", width: "700px", height: "500px" });
-  elements[0]!.dispatchEvent(new Event("render-process-gone"));
-  assert.equal((await host.present(browserPresent("tab-b"))).ok, true);
-  assert.equal(elements[1]!.hidden, false);
-  assert.equal((await host.present(browserPresent())).ok, false);
-  assert.equal(elements[1]!.hidden, true, "a failed selection cannot leave the previous tab visible");
-  host.hide(); assert.equal(elements[1]!.hidden, true);
-  t.mock.timers.tick(2501); await tick();
-  assert.equal(elements.every(el => el.removed), true); assert.equal(released.length, 2);
-  assert.equal((await host.present(browserPresent())).ok, false); assert.equal(acquired.length, 2);
-  assert.equal((await host.present(browserPresent("tab-c"))).ok, true);
-  assert.notEqual(acquired[2], acquired[0]);
-});
-
-test("native portal admits Browser requests only from its registered manager and correlates results", () => {
-  const listeners = new Map<string, (event?: unknown) => void>(), writes: string[] = [], replies: unknown[] = [];
-  const managerWindow = { postMessage: (data: unknown, origin: string) => replies.push({ data, origin }) };
-  const location = { origin: "http://127.0.0.1:3333", hash: "#selected/1/@settings", replace(hash: string) { writes.push(hash); this.hash = hash; } };
-  const script = renderPortalPage({ parentOrigin: location.origin, channel: "b".repeat(32) }, "http://127.0.0.1:3334", true)
-    .split("<script>")[1].split("</script>")[0];
-  new Script(script + `\nframe=managerFrame;managerReady=true;snapshot=${JSON.stringify({ serviceEpoch: browserIdentity.serviceEpoch, managerId: "hub",
-    spaces: [{ id: "browser", generation: 1, status: "running" }] })};`).runInNewContext({
-    location, URL, TextEncoder, TextDecoder, AbortController, AbortSignal,
-    managerFrame: { contentWindow: managerWindow, getBoundingClientRect: () => ({ width: 800, height: 600 }) },
-    fetch: () => new Promise(() => {}), setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
-    window: { addEventListener: (name: string, fn: (event?: unknown) => void) => listeners.set(name, fn) },
-  });
-  const receive = listeners.get("message")!, request = browserPresent();
-  for (const event of [
-    { source: {}, origin: "http://127.0.0.1:3334", data: request },
-    { source: managerWindow, origin: "http://foreign.example", data: request },
-    { source: managerWindow, origin: "http://127.0.0.1:3334", data: { ...request, identity: { ...browserIdentity, generation: 2 } } },
-    { source: managerWindow, origin: "http://127.0.0.1:3334", data: { ...request, viewport: { ...request.viewport, width: 900 } } },
-  ]) receive(event);
-  assert.deepEqual(writes, []);
-  receive({ source: managerWindow, origin: "http://127.0.0.1:3334", data: request });
-  assert.equal(writes.length, 1);
-  const latest = browserPresent("tab-b");
-  receive({ source: managerWindow, origin: "http://127.0.0.1:3334", data: latest });
-  assert.equal(writes.length, 2);
-  const result = { source: BROWSER_RESULT, requestId: "wrong-request", ok: true, mode: "native", tabId: "tab-a", observations: [] };
-  location.hash = nativeBrowserFragment("browser-result", result)!; listeners.get("hashchange")!();
-  assert.equal(replies.length, 0);
-  result.requestId = request.requestId;
-  location.hash = nativeBrowserFragment("browser-result", result)!; listeners.get("hashchange")!();
-  assert.equal(replies.length, 0);
-  result.requestId = latest.requestId;
-  location.hash = nativeBrowserFragment("browser-result", result)!; listeners.get("hashchange")!();
-  assert.deepEqual(JSON.parse(JSON.stringify(replies)), [{ data: result, origin: "http://127.0.0.1:3334" }]);
-  listeners.get("hashchange")!(); assert.equal(replies.length, 1);
-});
-
-test("pending Browser acquisition is released when its presenter is disposed", async () => {
-  let acquired!: (value: { lease: string; partition: string }) => void;
-  const released: string[] = [];
-  const host = new NativeBrowserHost({ acquire: () => new Promise(resolve => { acquired = resolve; }),
-    release: async lease => { released.push(lease); } }, {} as HTMLElement);
-  const pending = host.present(browserPresent());
-  host.stop(); acquired({ lease: "late-browser", partition: "isolated" });
-  assert.equal((await pending).ok, false); assert.deepEqual(released, ["late-browser"]);
-});
+/** Native test controllers receive the ordinary directory stream while keeping one-shot presentationSnapshot available for reload checks. */
+function nativeController(
+  api: ConstructorParameters<typeof NativeHostController>[0],
+  bridge: ConstructorParameters<typeof NativeHostController>[1],
+  options?: ConstructorParameters<typeof NativeHostController>[2],
+): NativeHostController {
+  const guide = { ...api };
+  if (!guide.observePresentation && api.presentationSnapshot) guide.observePresentation = presentationStreamFromRead(api.presentationSnapshot.bind(api));
+  return new NativeHostController(guide, bridge, options);
+}
 
 test("native navigation has closed variants, separate system IDs and bounded request IDs", () => {
   assert.deepEqual(parseNativeSpaceHash("#select/7/@settings"), { kind: "select", requestId: 7, target: "@settings" });
@@ -148,7 +58,7 @@ test("native navigation has closed variants, separate system IDs and bounded req
 });
 test("both portal scripts remain valid JS; native is a bounded mode of existing manager chain", () => {
   for (const native of [false, true]) {
-    const html = renderPortalPage({ parentOrigin: "http://127.0.0.1:3333", channel: "a".repeat(32) }, "http://127.0.0.1:3334", native);
+    const html = renderPortalPage({ parentOrigin: "http://127.0.0.1:3333", channel: "a".repeat(32) }, native);
     new Script(html.split("<script>")[1].split("</script>")[0]);
     assert.ok(!html.includes("executeJavaScript"));
   }
@@ -170,8 +80,8 @@ test("official Desktop binds only its own exact sibling CLI version and actual i
 test("late native lease is released on plugin disposal; discovery never initializes", async () => {
   let acquire!: (value: { lease: string; partition: string }) => void;
   const released: string[] = [], calls: string[] = [];
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi("a".repeat(64), "hub"),
     presentationSnapshot: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [] }),
     portalTarget: async () => ({ available: false, unavailable: false, origin: null, path: null, reasons: [] }),
@@ -185,8 +95,8 @@ test("late native lease is released on plugin disposal; discovery never initiali
 
 test("rail click after a failed native start shows the recorded failure again and never reconnects", async () => {
   let roleCalls = 0, acquires = 0;
-  const controller = new NativeHostController({
-    role: async () => { roleCalls++; return { role: "workspace", profileId: "desktop", unavailable: true, reasons: ["manager-stopped"] }; },
+  const controller = nativeController({
+    role: async () => { roleCalls++; return { role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, unavailable: true, reasons: ["manager-stopped"] }; },
     ...readyLaunchApi("a".repeat(64), "hub"),
     presentationSnapshot: async () => { throw Error("must not read after failure"); },
   } as never, { acquire: async () => { acquires++; throw Error("must not acquire"); }, release: async () => {} });
@@ -201,19 +111,16 @@ test("rail click after a failed native start shows the recorded failure again an
   assert.equal(shown.pending, null); assert.equal(roleCalls, 1); assert.equal(acquires, 0);
 });
 
-test("opening with no live supervisor launches it once; a later failure never relaunches", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("opening with no live supervisor launches it once; a later stream failure never relaunches", async t => {
   const calls: string[] = [];
-  let dies = false;
   const epoch = "a".repeat(64);
-  const controller = new NativeHostController({
-    role: async () => { calls.push("role"); return { role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }; },
+  const directory = { serviceEpoch: epoch, managerId: "hub", spaces: [] };
+  const stream = controlledPresentationStream(() => directory);
+  const controller = nativeController({
+    role: async () => { calls.push("role"); return { role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }; },
     ...readyLaunchApi(epoch, "hub", calls),
-    presentationSnapshot: async () => {
-      calls.push("directory");
-      if (dies) throw Error("The workbench entry is not available yet.");
-      return { serviceEpoch: epoch, managerId: "hub", spaces: [] };
-    },
+    presentationSnapshot: async () => directory,
+    observePresentation: (signal: AbortSignal) => { calls.push("directory"); return stream.observe(signal); },
     initialize: async () => { calls.push("initialize"); throw Error("must not initialize"); },
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await controller.start({} as HTMLElement);
@@ -221,10 +128,10 @@ test("opening with no live supervisor launches it once; a later failure never re
   assert.equal(controller.getSnapshot().phase, "ready");
   assert.equal(controller.getSnapshot().selected, "current");
   assert.equal(controller.getSnapshot().guide, false);
-  dies = true;
-  t.mock.timers.tick(1500); await tick();
+  stream.fail(Error("The workbench entry is not available yet."));
+  await tick();
   assert.equal(controller.getSnapshot().phase, "failed");
-  assert.equal(controller.getSnapshot().guide, false, "background polling must leave main visible");
+  assert.equal(controller.getSnapshot().guide, false, "background stream failure must leave main visible");
   assert.equal(calls.filter(call => call === "begin").length, 1);
   assert.equal(calls.filter(call => call === "initialize").length, 0);
   const settled = calls.length;
@@ -241,8 +148,8 @@ test("registration 404 preserves main unless the user has opened Spaces; failure
     let reject!: (error: Error) => void;
     let reads = 0, begins = 0;
     const epoch = "a".repeat(64);
-    const controller = new NativeHostController({
-      role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+    const controller = nativeController({
+      role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
       ...readyLaunchApi(epoch, "hub"),
       beginDesktopLaunch: async () => { begins++; return readyLaunchRecord(epoch, "hub"); },
       presentationSnapshot: () => { reads++; return new Promise((_resolve, fail) => { reject = fail; }); },
@@ -273,8 +180,8 @@ test("registration 404 preserves main unless the user has opened Spaces; failure
 
 test("a failed launch on open is reported and not retried", async () => {
   let begins = 0, initializes = 0, reads = 0;
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     beginDesktopLaunch: async () => {
       begins++;
       return { operationId: "launch-one", phase: "failed", serviceEpoch: null, managerId: "hub", reasons: ["The supervisor process could not be started."], failure: null };
@@ -299,8 +206,8 @@ test("a failed launch on open is reported and not retried", async () => {
 test("other first-read failures stay terminal and never offer a launch", async () => {
   let begins = 0, initializes = 0;
   const epoch = "a".repeat(64);
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi(epoch, "hub"),
     beginDesktopLaunch: async () => { begins++; return readyLaunchRecord(epoch, "hub"); },
     presentationSnapshot: async () => { throw Error("Maintenance has stopped the manager. The owning service remains blocked."); },
@@ -322,13 +229,13 @@ test("other first-read failures stay terminal and never offer a launch", async (
 test("superseded native navigation rejection does not close the latest selection", async () => {
   let rejectFirst!: (error: Error) => void;
   let calls = 0;
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi("a".repeat(64), "hub"),
     presentationSnapshot: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [{ id: "alpha", displayName: "Alpha", status: "running", generation: 1 }] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: "http://127.0.0.1:3333/native/" + "a".repeat(32),
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: "http://127.0.0.1:3333/native/" + "a".repeat(32),
     guest: { loadURL: () => ++calls === 1 ? new Promise<void>((_resolve, reject) => { rejectFirst = reject; }) : Promise.resolve(), remove() {} } });
   // The dashboard target is gone: it is not a native space target any more, so the rail cannot select it.
   controller.select("@dashboard"); await tick();
@@ -342,13 +249,13 @@ test("superseded native navigation rejection does not close the latest selection
 });
 
 test("current native navigation failure terminates its connection", async () => {
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi("a".repeat(64), "hub"),
     presentationSnapshot: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: "http://127.0.0.1:3333/native/" + "a".repeat(32),
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: "http://127.0.0.1:3333/native/" + "a".repeat(32),
     guest: { loadURL: async () => { throw Error("navigation failed"); }, remove() {} } });
   controller.select("@settings"); await tick();
   assert.equal(controller.getSnapshot().phase, "failed");
@@ -360,8 +267,8 @@ test("Desktop clicking a stopped child starts once, ignores stale status and res
   let complete!: (value: typeof snapshot) => void, requests = 0;
   const loaded: string[] = [];
   const url = "http://127.0.0.1:3333/native/" + "a".repeat(32);
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi(snapshot.serviceEpoch, snapshot.managerId),
     presentationSnapshot: async () => structuredClone(snapshot),
     spaceAction: async request => { requests++; assert.equal(request.action, "open"); return new Promise(resolve => { complete = resolve; }); },
@@ -372,7 +279,7 @@ test("Desktop clicking a stopped child starts once, ignores stale status and res
   } as import("../../packages/plugin/src/types.ts").WorkbenchGuideApi, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   t.after(() => controller.stop());
   await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: url,
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: url,
     guest: { loadURL: async (value: string) => { loaded.push(value); }, focus() {}, remove() {} } });
   controller.select("coding"); controller.select("coding");
   assert.equal(requests, 1); assert.equal(controller.getSnapshot().operation?.spaceId, "coding");
@@ -392,14 +299,14 @@ test("running Desktop selections skip lifecycle reads and carry the observed gen
   ] };
   let reads = 0, actions = 0;
   const loaded: string[] = [];
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi(inventory.serviceEpoch, inventory.managerId),
     presentationSnapshot: async () => { reads++; return inventory; },
     spaceAction: async () => { actions++; throw Error("must not run lifecycle action"); },
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   t.after(() => controller.stop()); await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: "http://127.0.0.1:3333/native/" + "a".repeat(32),
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: "http://127.0.0.1:3333/native/" + "a".repeat(32),
     guest: { loadURL: async (url: string) => { loaded.push(url); }, focus() {}, remove() {} } });
   controller.select("coding"); await tick();
   controller.select("other"); await tick();
@@ -411,8 +318,8 @@ test("running Desktop selections skip lifecycle reads and carry the observed gen
 
 test("a failed Desktop child action reports its original failure without disabling main or retrying", async t => {
   let requests = 0;
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi("a".repeat(64), "hub"),
     presentationSnapshot: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [{ id: "coding", displayName: "Coding", status: "stopped", generation: 0 }] }),
     spaceAction: async () => { requests++; throw Error("original launch failure"); },
@@ -425,7 +332,7 @@ test("a failed Desktop child action reports its original failure without disabli
 });
 
 test("late native acknowledgement cannot overwrite a newer hash request", () => {
-  const source = renderPortalPage({ parentOrigin: "http://127.0.0.1:3333", channel: "a".repeat(32) }, "http://127.0.0.1:3334", true)
+  const source = renderPortalPage({ parentOrigin: "http://127.0.0.1:3333", channel: "a".repeat(32) }, true)
     .split("<script>")[1].split("</script>")[0];
   const writes: string[] = [];
   const location = { hash: "#select/2/native-b", replace(value: string) { writes.push(value); this.hash = value; } };
@@ -441,13 +348,13 @@ test("late native acknowledgement cannot overwrite a newer hash request", () => 
 
 test("Electron loadURL rejection after exact page acknowledgement remains successful", async () => {
   const url = "http://127.0.0.1:3333/native/" + "a".repeat(32);
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi("a".repeat(64), "hub"),
     presentationSnapshot: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: url,
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: url,
     guest: { loadURL: async () => { throw Error("ERR_FAILED (-2)"); }, getURL: () => url + "#selected/1/@settings", focus() {}, remove() {} } });
   controller.select("@settings"); await tick();
   assert.equal(controller.getSnapshot().phase, "ready");
@@ -459,19 +366,19 @@ test("Electron loadURL rejection after exact page acknowledgement remains succes
 test("committed native request still awaits its acknowledgement when Electron rejects loadURL", async () => {
   const url = "http://127.0.0.1:3333/native/" + "a".repeat(32);
   let actual = url + "#select/1/@settings";
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi("a".repeat(64), "hub"),
     presentationSnapshot: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: url,
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: url,
     guest: { loadURL: async () => { throw Error("ERR_FAILED (-2)"); }, getURL: () => actual, focus() {}, remove() {} } });
   controller.select("@settings"); await tick();
   assert.equal(controller.getSnapshot().phase, "ready");
   assert.equal(controller.getSnapshot().pending, "@settings");
   actual = url + "#selected/1/@settings";
-  (controller as unknown as { observed(): void }).observed();
+  guestTransport(controller).observe();
   assert.equal(controller.getSnapshot().selected, "@settings");
   assert.equal(controller.getSnapshot().pending, null);
   controller.stop();
@@ -481,19 +388,19 @@ test("the desktop rail opens the settings page and hands over a create intent fo
   const url = "http://127.0.0.1:3333/native/" + "a".repeat(32);
   const loaded: string[] = [];
   let actual = url;
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi("a".repeat(64), "hub"),
     presentationSnapshot: async () => ({ serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await controller.start({} as HTMLElement);
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl: url,
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl: url,
     guest: { loadURL: async (value: string) => { loaded.push(value); actual = value; }, getURL: () => actual, focus() {}, remove() {} } });
   // A plain settings selection carries no create intent.
   controller.select("@settings"); await tick();
   assert.deepEqual(loaded, [url + "#select/1/@settings"]);
   actual = url + "#selected/1/@settings";
-  (controller as unknown as { observed(): void }).observed();
+  guestTransport(controller).observe();
   assert.deepEqual(loaded, [url + "#select/1/@settings"], "the plain selection does not write an intent");
   // The create button opens the settings page of the guest and then asks it
   // for the create dialog.
@@ -501,7 +408,7 @@ test("the desktop rail opens the settings page and hands over a create intent fo
   assert.equal(controller.getSnapshot().pending, "@settings", "the create opens the settings page of the guest");
   assert.deepEqual(loaded, [url + "#select/1/@settings", url + "#select/2/@settings"]);
   actual = url + "#selected/2/@settings";
-  (controller as unknown as { observed(): void }).observed();
+  guestTransport(controller).observe();
   assert.equal(controller.getSnapshot().selected, "@settings");
   assert.deepEqual(loaded, [url + "#select/1/@settings", url + "#select/2/@settings", url + "#intent/create/1"]);
   assert.equal(parseNativeCreateIntent(loaded[2]!.slice(url.length)), 1, "the shell writes the fragment the portal parses");
@@ -509,15 +416,15 @@ test("the desktop rail opens the settings page and hands over a create intent fo
 });
 
 test("the native portal forwards a create intent only after a completed settings selection", () => {
-  const managerOrigin = "http://127.0.0.1:3334";
+  const managerOrigin = "http://127.0.0.1:3333";
   const epoch = "a".repeat(64);
-  const view = { serviceEpoch: epoch, spaceId: "hub", generation: 1, channel: "manager-channel" };
+  const view = { serviceEpoch: epoch, spaceId: "hub", generation: 1, channel: "b".repeat(32) };
   const portal = () => {
     const listeners = new Map<string, (event?: unknown) => void>();
     const replies: { data: unknown; origin: string }[] = [];
     const managerWindow = { postMessage: (data: unknown, origin: string) => replies.push({ data, origin }) };
     const location = { origin: "http://127.0.0.1:3333", hash: "", replace(hash: string) { this.hash = hash; } };
-    const script = renderPortalPage({ parentOrigin: location.origin, channel: "b".repeat(32) }, managerOrigin, true)
+    const script = renderPortalPage({ parentOrigin: location.origin, channel: "b".repeat(32) }, true)
       .split("<script>")[1].split("</script>")[0];
     new Script(script + `
 frame=managerFrame;managerReady=true;managerView=${JSON.stringify(view)};
@@ -552,7 +459,7 @@ snapshot=${JSON.stringify({ serviceEpoch: epoch, managerId: "hub", spaces: [] })
   ready.hash("#intent/create/1");
   assert.equal(ready.intents().length, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(ready.intents()[0])), { data: { source: "dsh-spaces-surface-parent", type: "intent",
-    intent: "create", requestId: 1, serviceEpoch: epoch, spaceId: "hub", generation: 1, channel: "manager-channel" },
+    intent: "create", requestId: 1, serviceEpoch: epoch, spaceId: "hub", generation: 1, channel: "b".repeat(32) },
     origin: managerOrigin });
   ready.hash("#intent/create/1");
   assert.equal(ready.intents().length, 1, "the same request id is never forwarded twice");
@@ -584,8 +491,8 @@ test("native guide shows sanitized launch reasons after a failed automatic begin
   t.after(() => Object.defineProperty(globalThis, "navigator", { configurable: true, value: previousNavigator }));
   let begins = 0;
   const reasons = ["manager bootstrap failed Bearer abcdef0123456789abcdef0123456789", "see C:\\Users\\x\\.dsh\\logs\\supervisor.log"];
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: null, unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: null, unavailable: false, reasons: [] }),
     presentationSnapshot: async () => { throw Error("unused"); },
     bootstrap: async () => { throw Error("unused"); },
     portalTarget: async () => ({ available: false, unavailable: false, origin: null, path: null, reasons: [] }),
@@ -612,8 +519,8 @@ test("native guide shows sanitized launch reasons after a failed automatic begin
 });
 
 test("native directory failure shows the sanitized snapshot error", async () => {
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi("a".repeat(64), "hub"),
     presentationSnapshot: async () => { throw Error("snapshot read at C:\\Users\\x\\.dsh\\hub\\spaces.json"); },
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
@@ -652,8 +559,8 @@ test("native failure fragments carry only canonical bounded closed diagnostic fi
 
 async function nativeFailureFixture() {
   const calls: string[] = [];
-  const controller = new NativeHostController({
-    role: async () => { calls.push("role"); return { role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }; },
+  const controller = nativeController({
+    role: async () => { calls.push("role"); return { role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }; },
     ...readyLaunchApi("a".repeat(64), "hub"),
     beginDesktopLaunch: async () => { calls.push("begin"); return readyLaunchRecord("a".repeat(64), "hub"); },
     presentationSnapshot: async () => { calls.push("directory"); return { serviceEpoch: "a".repeat(64), managerId: "hub",
@@ -666,12 +573,12 @@ async function nativeFailureFixture() {
   await controller.start({} as HTMLElement);
   const nativeUrl = "http://127.0.0.1:3333/native/" + "a".repeat(32);
   let actual = nativeUrl;
-  Object.assign(controller, { opening: Promise.resolve(), nativeUrl, lease: "synthetic-native-lease",
+  Object.assign(guestTransport(controller), { opening: Promise.resolve(), nativeUrl, lease: "synthetic-native-lease",
     guest: { loadURL: async (url: string) => { calls.push("loadURL"); actual = url; },
       getURL: () => actual, remove: () => calls.push("remove"), focus() {} } });
   return { controller, calls, nativeUrl, observe: (url: string) => {
     actual = url;
-    (controller as unknown as { observed(): void }).observed();
+    guestTransport(controller).observe();
   } };
 }
 
@@ -703,7 +610,7 @@ test("native failure parsing follows exact trusted native origin/path and reject
     f.observe(f.nativeUrl + suffix);
     assert.equal(f.controller.getSnapshot().phase, "failed");
     assert.equal(f.controller.getSnapshot().portalFailure, null);
-    assert.equal(f.controller.getSnapshot().detail, nativeTexts().portalFailureNoDetail);
+    assert.equal(f.controller.getSnapshot().detail, hostTexts().portalFailureNoDetail);
     assert.ok(f.controller.getSnapshot().failedAt);
     assert.deepEqual(f.calls, ["role", "begin", "directory", "remove", "release"]);
   }
@@ -716,22 +623,22 @@ test("native failure parsing follows exact trusted native origin/path and reject
     f.observe(url + fragment);
     assert.equal(f.controller.getSnapshot().phase, "failed");
     assert.equal(f.controller.getSnapshot().portalFailure, null);
-    assert.equal(f.controller.getSnapshot().detail, nativeTexts().invalidPortalAddress);
+    assert.equal(f.controller.getSnapshot().detail, hostTexts().invalidPortalAddress);
     assert.doesNotMatch(JSON.stringify(f.controller.getSnapshot()), /private|grant|user:/);
     assert.deepEqual(f.calls, ["role", "begin", "directory", "remove", "release"]);
   }
 });
 
 test("actual native portal HTTP failure emits a safe fragment consumed by the trusted guest", async () => {
-  const source = renderPortalPage({ parentOrigin: "http://127.0.0.1:3333", channel: "a".repeat(32) },
-    "http://127.0.0.1:3334", true).split("<script>")[1].split("</script>")[0];
+  const source = renderPortalPage({ parentOrigin: "http://127.0.0.1:3333", channel: "a".repeat(32) }, true).split("<script>")[1].split("</script>")[0];
   for (const status of [401, 503]) {
     const writes: string[] = [], timers = new Set<number>();
     let requests = 0;
     const location = { origin: "http://127.0.0.1:3333", hash: "", replace(hash: string) { writes.push(hash); this.hash = hash; } };
     new Script(source).runInNewContext({
       location, AbortController, AbortSignal, TextDecoder,
-      fetch: async () => {
+      fetch: async (url: string) => {
+        if (url === "/api/workbench/nav-diag") return { ok: true };
         requests++;
         return Response.json({ ok: false, error: { code: status === 401 ? "workbench/unauthorized" : "workbench/unavailable",
           message: "http://private/?token=synthetic-native-secret", grant: "synthetic-native-grant" } }, { status });
@@ -756,6 +663,7 @@ test("actual native portal HTTP failure emits a safe fragment consumed by the tr
 test("native first open prepares the portal alongside launch and only shows green after the page acknowledges", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const inventory = { serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [{ id: "coding", displayName: "Coding", status: "stopped", generation: 0 }] };
+  const stream = controlledPresentationStream(() => structuredClone(inventory));
   const loads: string[] = []; let handoffs = 0, complete!: (value: typeof inventory) => void;
   class Guest extends EventTarget {
     url = "about:blank"; className = "";
@@ -768,10 +676,11 @@ test("native first open prepares the portal alongside launch and only shows gree
   const guest = new Guest();
   Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => guest } });
   t.after(() => Reflect.deleteProperty(globalThis, "document"));
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi(inventory.serviceEpoch, inventory.managerId),
     presentationSnapshot: async () => structuredClone(inventory),
+    observePresentation: (signal: AbortSignal) => stream.observe(signal),
     portalTarget: async () => ({ available: false, unavailable: false, origin: null, path: null, reasons: [] }),
     returnTarget: async () => { handoffs++; return { available: true, unavailable: false, origin: "http://127.0.0.1:3333", path: "/bootstrap/" + "b".repeat(32), reasons: [] }; },
     spaceAction: () => new Promise(resolve => { complete = resolve; }),
@@ -793,23 +702,22 @@ test("native first open prepares the portal alongside launch and only shows gree
   guest.dispatchEvent(new Event("did-navigate-in-page"));
   assert.equal(controller.spaceStatus("coding"), "running");
   controller.showCurrent(); assert.equal(controller.spaceStatus("coding"), "running");
-  inventory.spaces[0].generation = 2; t.mock.timers.tick(1500); await tick();
+  inventory.spaces[0].generation = 2; stream.push(structuredClone(inventory)); await tick(); await tick();
+  assert.equal(controller.getSnapshot().inventory?.spaces[0]?.generation, 2);
   assert.equal(controller.spaceStatus("coding"), "unopened", "a new process lifetime has not loaded its page");
 });
 
 const navToken = "b".repeat(32);
 function captureNavLines(throwAfterRecord = false) {
   const lines: string[] = [];
-  const prior = console.log;
-  console.log = ((first: unknown, ...rest: unknown[]) => {
-    if (typeof first === "string" && first.startsWith("dsh-spaces-nav-diag ")) {
-      lines.push(first);
-      if (throwAfterRecord) throw new Error("diag sink");
-      return;
-    }
-    prior(first, ...rest);
-  }) as typeof console.log;
-  return { lines, restore: () => { console.log = prior; } };
+  const prototype = NativeGuestTransport.prototype as unknown as { recordNavDiag(row: NavDiagRecord): void };
+  const prior = prototype.recordNavDiag;
+  prototype.recordNavDiag = function(row: NavDiagRecord) {
+    lines.push(JSON.stringify(row));
+    if (throwAfterRecord) throw new Error("diag sink");
+    return prior.call(this, row);
+  };
+  return { lines, restore: () => { prototype.recordNavDiag = prior; } };
 }
 function navRecords(lines: string[]) {
   return lines.map(line => {
@@ -837,12 +745,15 @@ async function openSettingsGuest(t: import("node:test").TestContext, options?: {
   }
   const guest = new Guest();
   const epoch = "a".repeat(64);
+  const directory = { serviceEpoch: epoch, managerId: "hub", spaces: [] };
+  const stream = controlledPresentationStream(() => directory);
   Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => guest } });
   t.after(() => Reflect.deleteProperty(globalThis, "document"));
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi(epoch, "hub", options?.calls),
-    presentationSnapshot: async () => ({ serviceEpoch: epoch, managerId: "hub", spaces: [] }),
+    presentationSnapshot: async () => directory,
+    observePresentation: (signal: AbortSignal) => stream.observe(signal),
     portalTarget: async () => ({ available: false, unavailable: false, origin: null, path: null, reasons: [] }),
     returnTarget: async () => ({ available: true, unavailable: false, origin: "http://127.0.0.1:3333", path: "/bootstrap/" + navToken, reasons: [] }),
     initialize: async () => { options?.calls?.push("initialize"); throw new Error("must not relaunch"); },
@@ -856,7 +767,7 @@ async function openSettingsGuest(t: import("node:test").TestContext, options?: {
     guest.dispatchEvent(new Event("did-finish-load"));
     guest.dispatchEvent(new Event("did-stop-loading"));
   }) } as unknown as HTMLElement);
-  return { controller, guest, loads, released, epoch };
+  return { controller, guest, loads, released, epoch, stream };
 }
 
 test("first selected navigation logs once and a later selection keeps its original result when the log sink throws", async t => {
@@ -915,7 +826,7 @@ test("ignored subframe and main-frame -3 stay pending, and another main-frame co
   assert.equal(loads.length, 2);
   assert.deepEqual(released, ["diag-lease"]);
   const failed = controller.getSnapshot();
-  assert.equal(failed.detail, nativeTexts().guestLoadFailed.replace("{detail}", "-2"));
+  assert.equal(failed.detail, hostTexts().guestLoadFailed.replace("{detail}", "-2"));
   for (const hidden of ["secret-token", "channel-secret", "hash-secret", "evil.example"]) assert.equal((failed.detail ?? "").includes(hidden), false, hidden);
   assert.ok(failed.failedAt);
   assert.ok(!Number.isNaN(Date.parse(failed.failedAt!)));
@@ -932,7 +843,7 @@ test("a gone renderer reports its reason and exit code and stamps the failure ti
   await tick();
   const failed = controller.getSnapshot();
   assert.equal(failed.phase, "failed");
-  assert.equal(failed.detail, nativeTexts().guestProcessGone.replace("{detail}", "crashed, 1"));
+  assert.equal(failed.detail, hostTexts().guestProcessGone.replace("{detail}", "crashed, 1"));
   assert.ok(failed.failedAt);
   assert.deepEqual(released, ["diag-lease"]);
   assert.ok(navRecords(captured.lines).some(row => row.ev === "fail"));
@@ -942,9 +853,9 @@ test("the failed panel renders the failure time", async () => {
   const React = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { NativeHostShell } = await import("../../packages/plugin/src/client/ui/native-shell.tsx");
-  const controller = new NativeHostController({} as never, {} as never);
+  const controller = nativeController({} as never, {} as never);
   Object.assign(controller, { state: { phase: "failed", selected: "current", pending: null, guide: true,
-    error: nativeTexts().serviceUnavailable, detail: "synthetic detail", failedAt: "2026-11-22T10:15:30.000Z",
+    error: hostTexts().serviceUnavailable, detail: "synthetic detail", failedAt: "2026-11-22T10:15:30.000Z",
     cleanupDetail: null, instanceRetained: null, portalFailure: null, inventory: null,
     navigationIntent: null, createHandoff: false, operation: null, operationError: null, notice: null,
     serviceStopRequest: 0, spaceConfirmation: null, creationFailed: null } });
@@ -953,16 +864,27 @@ test("the failed panel renders the failure time", async () => {
   assert.match(html, /Failed at|失败时间/);
 });
 
+async function advanceStreamTime(t: import("node:test").TestContext, stream: { ping(): void }, ms: number) {
+  let remaining = ms;
+  while (remaining > 0) {
+    const step = Math.min(15_000, remaining);
+    t.mock.timers.tick(step);
+    stream.ping();
+    await tick();
+    remaining -= step;
+  }
+}
+
 test("the 90 second selection deadline still fails once and does not relaunch", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const captured = captureNavLines();
   t.after(captured.restore);
   const calls: string[] = [];
-  const { controller, loads } = await openSettingsGuest(t, { calls });
+  const { controller, loads, stream } = await openSettingsGuest(t, { calls });
   controller.select("@settings"); await tick();
   assert.equal(loads.length, 2);
   assert.equal(controller.getSnapshot().pending, "@settings");
-  t.mock.timers.tick(NATIVE_SELECTION_DEADLINE_MS - 1); await tick();
+  await advanceStreamTime(t, stream, NATIVE_SELECTION_DEADLINE_MS - 1);
   assert.equal(controller.getSnapshot().phase, "ready");
   assert.equal(controller.getSnapshot().pending, "@settings");
   t.mock.timers.tick(1); await tick();
@@ -975,40 +897,33 @@ test("the 90 second selection deadline still fails once and does not relaunch", 
   const began = calls.filter(call => call === "begin").length;
   controller.select("@settings");
   controller.openCreate();
-  t.mock.timers.tick(NATIVE_SELECTION_DEADLINE_MS); await tick();
+  await advanceStreamTime(t, stream, NATIVE_SELECTION_DEADLINE_MS);
   assert.equal(calls.filter(call => call === "begin").length, began);
   assert.equal(calls.includes("initialize"), false);
   assert.equal(loads.length, 2);
   assert.equal(controller.getSnapshot().phase, "failed");
 });
 
-test("portal navDiag milestones appear in selectionDeadline detail when deadline expires", async t => {
+test("selection-timeout detail lists controller stages only", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const captured = captureNavLines();
-  t.after(captured.restore);
-  const { controller, guest } = await openSettingsGuest(t);
+  const { controller, guest, stream } = await openSettingsGuest(t);
   controller.select("@settings"); await tick();
-  for (const [seq, ev] of [
-    [1, "iframe-append"],
-    [2, "view-ready"],
-    [3, "surface-ready"],
-    [4, "select-forward"],
-  ] as const) {
-    guest.dispatchEvent(Object.assign(new Event("console-message"), {
-      message: `dsh-spaces-nav-diag ${JSON.stringify({ v: 1, src: "portal", seq, t: seq * 10, ev })}`,
-    }));
-  }
-  t.mock.timers.tick(NATIVE_SELECTION_DEADLINE_MS); await tick();
+  guest.dispatchEvent(Object.assign(new Event("console-message"), {
+    message: JSON.stringify({ v: 1, src: "portal", seq: 1, t: 1, ev: "select-forward" }),
+  }));
+  await advanceStreamTime(t, stream, NATIVE_SELECTION_DEADLINE_MS);
   const failed = controller.getSnapshot();
   assert.equal(failed.phase, "failed");
   for (const expected of [
-    "portal:iframe-append",
-    "portal:view-ready",
-    "portal:surface-ready",
-    "portal:select-forward",
+    "controller:guest-load-stopped",
+    "controller:bootstrap-load-start",
+    "controller:bootstrap-load-complete",
+    "controller:select-load-start",
+    "controller:select-load-complete",
   ]) {
     assert.ok((failed.detail ?? "").includes(expected), `missing ${expected} in ${failed.detail}`);
   }
+  assert.equal((failed.detail ?? "").includes("portal:"), false);
 });
 
 test("a rejected bootstrap load is recorded once and still fails through the original path", async t => {
@@ -1061,8 +976,8 @@ test("initial about:blank must finish and stop before the first bootstrap loadUR
   const epoch = "a".repeat(64);
   Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => guest } });
   t.after(() => Reflect.deleteProperty(globalThis, "document"));
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi(epoch, "hub"),
     presentationSnapshot: async () => ({ serviceEpoch: epoch, managerId: "hub", spaces: [] }),
     portalTarget: async () => ({ available: false, unavailable: false, origin: null, path: null, reasons: [] }),
@@ -1107,10 +1022,12 @@ test("native rail shows active creations and keeps seen failed ones until dismis
   const running = { jobId: "create-1", spaceId: "made-one", displayName: "Made", status: "running" as const, phase: "install", message: "DSH 0.9.9" };
   const unseen = { jobId: "create-2", spaceId: "lost-one", displayName: "Lost", status: "failed" as const, phase: "create", message: "", error: "boom" };
   let current: unknown = { serviceEpoch: epoch, managerId: "hub", spaces: [], creating: [running, unseen] };
-  const controller = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const stream = controlledPresentationStream(() => current as never);
+  const controller = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi(epoch, "hub"),
     presentationSnapshot: async () => current,
+    observePresentation: (signal: AbortSignal) => stream.observe(signal),
     portalTarget: async () => ({ available: false, unavailable: false, origin: null, path: null, reasons: [] }),
     returnTarget: async () => ({ available: true, unavailable: false, origin: "http://127.0.0.1:3333", path: "/bootstrap/" + "b".repeat(32), reasons: [] }),
     initialize: async () => { throw Error("must not initialize"); },
@@ -1121,7 +1038,7 @@ test("native rail shows active creations and keeps seen failed ones until dismis
   // The same job failing after it was seen stays visible as a failed placeholder.
   current = { serviceEpoch: epoch, managerId: "hub", spaces: [],
     creating: [{ ...running, status: "failed", message: "", error: "install broke" }, unseen] };
-  t.mock.timers.tick(1500); await tick();
+  stream.push(current as never); await tick();
   assert.deepEqual(controller.visibleCreations().map(row => row.jobId), ["create-1"]);
   // Clicking the failed placeholder opens its dialog; dismissing removes it and closes the dialog.
   controller.openCreation(controller.visibleCreations()[0]);
@@ -1134,18 +1051,56 @@ test("native rail shows active creations and keeps seen failed ones until dismis
   assert.equal(controller.getSnapshot().creationFailed, null);
   // A running placeholder navigates to the settings surface, like the active job surface.
   current = { serviceEpoch: epoch, managerId: "hub", spaces: [], creating: [running] };
-  t.mock.timers.tick(1500); await tick();
+  stream.push(current as never); await tick();
   assert.deepEqual(controller.visibleCreations().map(row => row.jobId), ["create-1"]);
   controller.openCreation(controller.visibleCreations()[0]);
   assert.equal(controller.getSnapshot().pending, "@settings");
   controller.stop();
 });
 
+test("the native dock restores a collapsed spaces rail on first paint from storage", async () => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const map = new Map<string, string>([["dsh-spaces.native.rail", "collapsed"]]);
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => { map.set(key, value); },
+    },
+  });
+  try {
+    const React = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { NativeHostShell } = await import("../../packages/plugin/src/client/ui/native-shell.tsx");
+    const { nativeRailCollapsedFromStorage } = await import("../../packages/plugin/src/client/ui/spaces-rail.tsx");
+    assert.equal(nativeRailCollapsedFromStorage(), true);
+    const controller = nativeController({} as never, {} as never);
+    Object.assign(controller, { state: { phase: "ready", selected: "current", pending: null, error: null, guide: false,
+      navigationIntent: null, createHandoff: false, operation: null, operationError: null, notice: null,
+      serviceStopRequest: 0, spaceConfirmation: null, creationFailed: null, detail: null, failedAt: null, cleanupDetail: null,
+      instanceRetained: null, portalFailure: null, hostGlow: null,
+      inventory: { serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [] } } });
+    const collapsed = renderToStaticMarkup(React.createElement(NativeHostShell, { controller }));
+    assert.match(collapsed, /data-rail-collapsed="true"/);
+    assert.match(collapsed, /aria-expanded="false"/);
+    assert.match(collapsed, /展开空间栏|Show spaces bar/);
+    map.clear();
+    assert.equal(nativeRailCollapsedFromStorage(), false);
+    const expanded = renderToStaticMarkup(React.createElement(NativeHostShell, { controller }));
+    assert.doesNotMatch(expanded, /data-rail-collapsed/);
+    assert.match(expanded, /aria-expanded="true"/);
+    assert.match(expanded, /收起空间栏|Hide spaces bar/);
+  } finally {
+    if (prior) Object.defineProperty(globalThis, "localStorage", prior);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
+
 test("the native rail shows per-space working green and attention yellow glow without full-screen glow or replacing status dots", async () => {
   const React = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { NativeHostShell } = await import("../../packages/plugin/src/client/ui/native-shell.tsx");
-  const controller = new NativeHostController({} as never, {} as never);
+  const controller = nativeController({} as never, {} as never);
   Object.assign(controller, { state: { phase: "ready", selected: "current", pending: null, error: null, guide: false,
     navigationIntent: null, createHandoff: false, operation: null, operationError: null, notice: null,
     serviceStopRequest: 0, spaceConfirmation: null, creationFailed: null, detail: null, failedAt: null, cleanupDetail: null,
@@ -1196,13 +1151,13 @@ test("the desktop rail space menu opens settings and hands over a detail intent 
   const url = "http://127.0.0.1:3333/native/" + "a".repeat(32);
   const loaded: string[] = [];
   let actual = url;
-  const hostCtrl = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const hostCtrl = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi(epoch, "hub"),
     presentationSnapshot: async () => ({ serviceEpoch: epoch, managerId: "hub", spaces: [{ id: "alpha", displayName: "Alpha", status: "running", generation: 1 }] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await hostCtrl.start({} as HTMLElement);
-  Object.assign(hostCtrl, {
+  Object.assign(guestTransport(hostCtrl), {
     opening: Promise.resolve(),
     nativeUrl: url,
     guest: { loadURL: async (value: string) => { loaded.push(value); actual = value; }, getURL: () => actual, focus() {}, remove() {} },
@@ -1212,7 +1167,7 @@ test("the desktop rail space menu opens settings and hands over a detail intent 
   assert.equal(hostCtrl.getSnapshot().pending, "@settings");
   assert.deepEqual(loaded, [url + "#select/1/@settings"]);
   actual = url + "#selected/1/@settings";
-  (hostCtrl as unknown as { observed(): void }).observed();
+  guestTransport(hostCtrl).observe();
   assert.deepEqual(loaded, [url + "#select/1/@settings", url + "#intent/detail/1/alpha"]);
   assert.equal(hostCtrl.getSnapshot().selected, "@settings");
   hostCtrl.openSpaceSettings("alpha");
@@ -1222,14 +1177,14 @@ test("the desktop rail space menu opens settings and hands over a detail intent 
   hostCtrl.stop();
 
   // 2. Portal page forwards #intent/detail/<id>/<spaceId> only after @settings selection, and rejects replays or invalid ids.
-  const managerOrigin = "http://127.0.0.1:3334";
-  const view = { serviceEpoch: epoch, spaceId: "hub", generation: 1, channel: "manager-channel" };
+  const managerOrigin = "http://127.0.0.1:3333";
+  const view = { serviceEpoch: epoch, spaceId: "hub", generation: 1, channel: "b".repeat(32) };
   const makePortal = () => {
     const listeners = new Map<string, (event?: unknown) => void>();
     const replies: { data: unknown; origin: string }[] = [];
     const managerWindow = { postMessage: (data: unknown, origin: string) => replies.push({ data, origin }) };
     const location = { origin: "http://127.0.0.1:3333", hash: "", replace(hash: string) { this.hash = hash; } };
-    const script = renderPortalPage({ parentOrigin: location.origin, channel: "b".repeat(32) }, managerOrigin, true)
+    const script = renderPortalPage({ parentOrigin: location.origin, channel: "b".repeat(32) }, true)
       .split("<script>")[1].split("</script>")[0];
     new Script(script + `
 frame=managerFrame;managerReady=true;managerView=${JSON.stringify(view)};
@@ -1328,18 +1283,18 @@ snapshot=${JSON.stringify({ serviceEpoch: epoch, managerId: "hub", spaces: [{ id
   detach();
 });
 
-test("NativeHostController reports RPC transport failure context and guest navDiag trail", async t => {
+test("NativeHostController reports RPC context, channel, and a controller-only navDiag trail", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const reports: ClientFailureReport[] = [];
   let failDirectory = true;
   const epoch = "a".repeat(64);
-  const rpcController = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const rpcController = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi(epoch, "hub"),
     presentationSnapshot: async () => {
       if (failDirectory) {
         throw new WorkbenchRemoteError(null, "The workbench request failed.", {
-          endpoint: "workbenchGuide/presentationSnapshot",
+          endpoint: "workbenchGuide/observePresentation",
           failureKind: "rpc-transport",
           connectionState: "disconnected",
         });
@@ -1350,12 +1305,12 @@ test("NativeHostController reports RPC transport failure context and guest navDi
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await rpcController.start({} as HTMLElement);
   assert.equal(rpcController.getSnapshot().phase, "failed");
-  assert.match(rpcController.getSnapshot().detail ?? "", /workbenchGuide\/presentationSnapshot/);
+  assert.match(rpcController.getSnapshot().detail ?? "", /workbenchGuide\/observePresentation/);
   assert.match(rpcController.getSnapshot().detail ?? "", /disconnected/);
   assert.equal(reports.length, 1);
   assert.equal(reports[0]!.surface, "desktop-native");
-  assert.equal(reports[0]!.stage, "directory-poll");
-  assert.equal(reports[0]!.rpcEndpoint, "workbenchGuide/presentationSnapshot");
+  assert.equal(reports[0]!.stage, "directory-stream");
+  assert.equal(reports[0]!.rpcEndpoint, "workbenchGuide/observePresentation");
   assert.equal(reports[0]!.rpcFailureKind, "rpc-transport");
   assert.equal(reports[0]!.connectionState, "disconnected");
   assert.deepEqual(reports[0]!.visibility, { state: "visible", changedAt: null });
@@ -1404,23 +1359,21 @@ test("NativeHostController reports RPC transport failure context and guest navDi
   Object.defineProperty(globalThis, "document", { configurable: true, value: fakeDocument });
   t.after(() => previousDocument ? Object.defineProperty(globalThis, "document", previousDocument) : Reflect.deleteProperty(globalThis, "document"));
   const portalReports: ClientFailureReport[] = [];
-  const portalController = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const portalController = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi(epoch, "hub"),
     presentationSnapshot: async () => ({ serviceEpoch: epoch, managerId: "hub", spaces: [] }),
     returnTarget: async () => ({ available: true, unavailable: false, origin: "http://127.0.0.1:3333", path: "/bootstrap/" + "b".repeat(32), reasons: [] }),
     reportClientFailure: async (report: ClientFailureReport) => { portalReports.push(report); return { recorded: true }; },
   } as never, { acquire: async () => ({ lease: "lease-1", partition: "isolated" }), release: async () => {} });
-  setDocumentVisibility("hidden");
   await portalController.start({ append() {} } as unknown as HTMLElement);
+  setDocumentVisibility("hidden");
   portalController.select("@settings");
   await tick();
   guest.dispatchEvent(new Event("dom-ready"));
   guest.dispatchEvent(new Event("did-finish-load"));
   guest.dispatchEvent(new Event("did-stop-loading"));
   await tick();
-  const portalDiag = 'dsh-spaces-nav-diag {"v":1,"src":"portal","seq":1,"t":12,"ev":"fail","reason":"manager-disconnected"}';
-  guest.dispatchEvent(Object.assign(new Event("console-message"), { message: portalDiag }));
   guest.url = guest.url.split("#")[0]! + nativePortalFailureHash({ reason: "manager-disconnected" })!;
   guest.dispatchEvent(new Event("did-navigate-in-page"));
   await tick();
@@ -1436,14 +1389,16 @@ test("NativeHostController reports RPC transport failure context and guest navDi
   assert.deepEqual(portalReports[1]!.visibility, { state: "visible", changedAt: null });
   const trail = portalReports[0]!.navTrail ?? [];
   assert.ok(trail.some(row => row.src === "controller" && row.ev === "user-select"));
-  assert.ok(trail.some(row => row.src === "portal" && row.ev === "fail" && row.reason === "manager-disconnected"));
+  assert.ok(trail.every(row => row.src === "controller"));
+  assert.match(portalReports[0]!.channel ?? "", /^[a-f0-9]{32}$/);
+  assert.equal(portalReports[0]!.channel, guestTransport(portalController).channel);
 });
 
 test("NativeHostController disposedBeforeTerminal distinguishes live remount from terminal failure or stop", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const epoch = "a".repeat(64);
-  const healthy = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const healthy = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     ...readyLaunchApi(epoch, "hub"),
     presentationSnapshot: async () => ({ serviceEpoch: epoch, managerId: "hub", spaces: [] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
@@ -1452,15 +1407,15 @@ test("NativeHostController disposedBeforeTerminal distinguishes live remount fro
   healthy.stop();
   assert.equal(healthy.disposedBeforeTerminal, true);
 
-  const failed = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: true, reasons: ["blocked"] }),
+  const failed = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: true, reasons: ["blocked"] }),
   } as never, { acquire: async () => { throw Error("unused"); }, release: async () => {} });
   await failed.start({} as HTMLElement);
   assert.equal(failed.getSnapshot().phase, "failed");
   assert.equal(failed.disposedBeforeTerminal, false);
 
-  const stopped = new NativeHostController({
-    role: async () => ({ role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] }),
+  const stopped = nativeController({
+    role: async () => ({ role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] }),
     beginDesktopLaunch: async () => ({ operationId: "launch-one", phase: "stopped", serviceEpoch: epoch, managerId: "hub", reasons: [], failure: null }),
     desktopLaunchState: async () => ({ operationId: "launch-one", phase: "stopped", serviceEpoch: epoch, managerId: "hub", reasons: [], failure: null }),
     presentationSnapshot: async () => ({ serviceEpoch: epoch, managerId: "hub", spaces: [] }),
@@ -1499,7 +1454,7 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
   let directoryFail = false;
   const rpcAnswer = async (endpoint: string) => {
     if (endpoint === "workbenchGuide/role") {
-      return { ok: true, value: { role: "workspace", profileId: "desktop", managerId: "hub", unavailable: false, reasons: [] } };
+      return { ok: true, value: { role: "workspace", profileId: "desktop", capabilities: { spaceActions: true, serviceControl: true }, managerId: "hub", unavailable: false, reasons: [] } };
     }
     if (endpoint === "workbenchGuide/beginDesktopLaunch") {
       beginCalls += 1;
@@ -1522,21 +1477,72 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
     }
     throw new Error(`unexpected endpoint ${endpoint}`);
   };
-  applyClient({
+  const directorySnapshot = () => ({
+    serviceEpoch: epoch,
+    managerId: "hub",
+    spaces: [{ id: "hub", displayName: "Spaces", status: "running" as const, generation: 1 }],
+  });
+  const observePresentation = (signal: AbortSignal) => {
+    directoryCalls += 1;
+    const iterable = presentationStreamFromRead(async () => {
+      if (directoryFail) {
+        const error = new Error("directory down") as Error & { code?: string };
+        error.code = "workbench/unavailable";
+        throw error;
+      }
+      return directorySnapshot();
+    })(signal);
+    return Object.assign(iterable, { dispose: () => { void iterable.return?.(undefined); } });
+  };
+  let mounts = 0;
+  let unmounts = 0;
+  const injected: string[][] = [];
+  const slots = {
+    inject: (_name: string, cb: () => void) => cb(),
+    register: (options: { name: string; id?: string }, render: () => unknown) => {
+      if (options.name === "shell.overlay" && options.id === "dsh-spaces-native-shell") renderSlot = render;
+      return () => undefined;
+    },
+  };
+  const effect = (fn: () => (() => void) | void) => {
+    const cleanup = fn();
+    if (cleanup) cleanups.push(cleanup);
+  };
+  const ctx = {
     get: () => ({ rpc: { call: async (_ch: string, endpoint: string) => rpcAnswer(endpoint) } }),
-    effect: (fn: () => (() => void) | void) => {
-      const cleanup = fn();
-      if (cleanup) cleanups.push(cleanup);
+    effect,
+    slots,
+    inject: (keys: string[], cb: (inner: unknown) => unknown) => {
+      injected.push([...keys]);
+      const inner = {
+        effect,
+        slots,
+        remote: {
+          $mount: async (contribution: unknown) => {
+            mounts += 1;
+            assert.equal((contribution as { package?: string }).package, "dsh-spaces");
+            return async () => { unmounts += 1; };
+          },
+          workbenchGuide: { observePresentation },
+        },
+        inject: (innerKeys: string[], innerCb: (ctx: unknown) => unknown) => {
+          injected.push([...innerKeys]);
+          const result = innerCb({
+            effect,
+            slots,
+            remote: { workbenchGuide: { observePresentation } },
+          });
+          return Object.assign(Promise.resolve(result), { dispose: async () => undefined });
+        },
+      };
+      const result = cb(inner);
+      return Object.assign(Promise.resolve(result), { dispose: async () => undefined });
     },
-    slots: {
-      inject: (_name: string, cb: () => void) => cb(),
-      register: (options: { name: string; id?: string }, render: () => unknown) => {
-        if (options.name === "shell.overlay" && options.id === "dsh-spaces-native-shell") renderSlot = render;
-        return () => undefined;
-      },
-    },
-  } as never);
+  };
+  const disposeApply = await applyClient(ctx as never);
+  assert.equal(disposeApply, undefined);
   assert.ok(renderSlot);
+  assert.deepEqual(injected, [["remote"], ["remote.workbenchGuide"]]);
 
   const shellEl1 = renderSlot!() as { props: { children: { props: { controller: NativeHostController; onControllerChange: (n: NativeHostController) => void } } } };
   const c1 = shellEl1.props.children.props.controller;
@@ -1579,6 +1585,23 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
   assert.equal(beginCalls, 3);
   assert.ok(directoryCalls >= 3);
 
-  for (const cleanup of cleanups) cleanup();
+  for (const cleanup of cleanups) await cleanup();
   assert.equal(c4.disposedBeforeTerminal, true, "ctx.effect disposal stops the latest active controller");
+  assert.equal(mounts, 1);
+  assert.equal(unmounts, 1);
+});
+
+test("apply does not mount the typert stream Remote outside the native Desktop branch", async () => {
+  const slots = {
+    inject: (_name: string, cb: () => void) => cb(),
+    register: () => () => undefined,
+  };
+  const ctx = {
+    get: () => ({ rpc: { call: async () => { throw new Error("not used"); } } }),
+    effect: () => undefined,
+    slots,
+    inject: () => { throw new Error("remote injection must not run outside native Desktop"); },
+  };
+  const result = await applyClient(ctx as never);
+  assert.equal(result, undefined);
 });

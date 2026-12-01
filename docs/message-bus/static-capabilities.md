@@ -7,11 +7,11 @@ It is not a central/dynamic registry: no all-Space scan, subscription, broadcast
 persistence, automatic binding or new credential exists.
 
 ```ts
-ctx.spaceMessages.handle('browser.listTabs', ['coding'], async () => [], {
-  description: 'List tabs in this Browser Space.',
+ctx.spaceMessages.handle('notes.list', ['coding'], async () => [], {
+  description: 'List notes in this space.',
 });
-const capabilities = await ctx.spaceMessages.capabilities('browser');
-const tabs = await ctx.spaceMessages.request('browser', 'browser.listTabs', {});
+const capabilities = await ctx.spaceMessages.capabilities('notes');
+const notes = await ctx.spaceMessages.request('notes', 'notes.list', {});
 ```
 
 The optional fourth `handle` argument is `{ description: string }`; omitted metadata

@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from "../../../shared/node/filesystem";
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,7 +15,7 @@ import { SPACES_COMPONENT_PACKAGES } from "../../../shared/plugin-spec";
 import { loadBoundAppBoot, type BoundAppBoot } from "./bound-app-boot";
 
 export const RETIRED_LLM_BRIDGE = "@dsh-spaces/llm-bridge";
-type SpacesComponent = Bridge | "browser";
+type SpacesComponent = Bridge;
 type Entry = { id?: unknown; name?: unknown; disabled?: unknown; group?: unknown; config?: unknown };
 type ObservedEntry = Entry & { inheritedDisabled: boolean; dynamicAncestry: boolean };
 type AppBoot = BoundAppBoot;
@@ -177,8 +177,22 @@ export async function alignProfileComponents(input: {
   const context = { space: profileId };
   const marker = join(profile, ".dsh-spaces-component-alignment.json");
   if (existsSync(marker)) {
-    log?.error("components.alignment-interrupted", "An interrupted component alignment was detected; its evidence is preserved.", undefined, context);
-    throw new Error("Interrupted component alignment; evidence was preserved and will not be replayed.");
+    try {
+      const failures = join(home, ".dsh-spaces-control", "failures");
+      mkdirSync(failures, { recursive: true });
+      const at = new Date();
+      const pad = (value: number, length = 2) => String(value).padStart(length, "0");
+      const timestamp = `${at.getUTCFullYear()}${pad(at.getUTCMonth() + 1)}${pad(at.getUTCDate())}T${pad(at.getUTCHours())}${pad(at.getUTCMinutes())}${pad(at.getUTCSeconds())}${pad(at.getUTCMilliseconds(), 3)}Z`;
+      renameSync(marker, join(failures, `component-alignment-${profileId}-${timestamp}.json`));
+    } catch {
+      throw new Error("Interrupted component alignment; evidence was preserved and will not be replayed.");
+    }
+    log?.error(
+      "components.alignment-interrupted",
+      "An interrupted component alignment was detected; its evidence was moved and alignment is recomputed from disk.",
+      undefined,
+      context,
+    );
   }
   const manifestBefore = readFileSync(join(profile, "package.json"), "utf8");
   const manifest = JSON.parse(manifestBefore);
@@ -230,7 +244,6 @@ export async function alignProfileComponents(input: {
     pending.push(component);
   };
   for (const bridge of active) pendingCandidates(bridge);
-  if (existsSync(join(profile, "node_modules", "@dsh-spaces", "browser"))) pendingCandidates("browser");
   const cliVersion = input.cliVersion ?? declared.appBoot.getDshRuntimeVersion();
   const compatible = (appBoot: AppBoot, pkg: { name?: string }, exempt = false): void => {
     // Validate the same complete manifest contract the bound host evaluates,

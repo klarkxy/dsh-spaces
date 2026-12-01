@@ -8,7 +8,7 @@ Handshake or origin failure is reported as a view error. The bridge does not rec
 
 The bridge establishes the view session between an ordinary space and its parent surface. The session is identified by the public service epoch, the space ID and the run generation of that instance, plus a per-run channel. A new process for the same space name is a different instance, not a continuation of the old one.
 
-The bridge carries no management authority. It cannot start or stop spaces, install plugins, change Home settings, or address the management API. Only the manager profile exposes management capabilities.
+The bridge carries no management authority. It cannot start or stop spaces, install plugins, change Home settings, or address the management API. Only the Supervisor-served workbench reaches management capabilities.
 
 Cross-space messages use Supervisor-bound source identities and target-owned exact allowlists. Discovery is filtered by the same permissions and never grants authority. Calls are bounded, in-memory request/response operations without persistence, replay, broadcast or automatic retry; a timeout does not prove that the target did not execute.
 

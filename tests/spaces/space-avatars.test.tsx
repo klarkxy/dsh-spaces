@@ -21,8 +21,12 @@ test("20 unique bundled avatars round-trip through client, stored icon and host 
     const snapshot = { serviceEpoch: "a".repeat(64), managerId: "hub", spaces: [{ id: "alpha", displayName: "Alpha", status: "running", generation: 1, icon }] };
     assert.deepEqual(parsePortalSnapshot(JSON.parse(JSON.stringify(snapshot))), snapshot);
     const bytes = Buffer.from(icon.split(",")[1], "base64");
-    assert.equal(bytes.readUInt32BE(16), 128);
-    assert.equal(bytes.readUInt32BE(20), 128);
+    assert.ok(icon.startsWith("data:image/webp;base64,"));
+    assert.equal(bytes.subarray(0, 4).toString("ascii"), "RIFF");
+    assert.equal(bytes.subarray(8, 12).toString("ascii"), "WEBP");
+    assert.equal(bytes.subarray(12, 16).toString("ascii"), "VP8 ");
+    assert.equal(bytes.readUInt16LE(26) & 0x3fff, 96);
+    assert.equal(bytes.readUInt16LE(28) & 0x3fff, 96);
   }
 });
 

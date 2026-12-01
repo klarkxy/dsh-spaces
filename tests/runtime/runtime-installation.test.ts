@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { after, afterEach, before, test } from "node:test";
 import { build } from "esbuild";
 import { runRuntimeInstallation } from "../../src/adapters/node/runtime/runtime-installation.ts";
-import { runSnapshotWorker, SnapshotExecutor } from "../../src/adapters/node/snapshots/snapshot-executor.ts";
+import { runRuntimeInstallWorker } from "../../src/adapters/node/runtime/runtime-install-worker-client.ts";
 import { ProcessTerminationError } from "../../src/adapters/node/runtime/terminate-process.ts";
 import type { RunProcessFn } from "../../src/adapters/node/runtime/runtime-store.ts";
 import { npmRegistry } from "../../src/adapters/node/products/package-source.ts";
@@ -119,7 +119,7 @@ test("actual worker runtimeInstall reuses an already published version", async (
   const runtimeRoot = tempDir("dsh-rt-store-");
   const prefix = join(runtimeRoot, "versions", "0.1.1-rc.2");
   writeFakeCli(prefix, "0.1.1-rc.2");
-  const installed = await runSnapshotWorker<{ version: string; bin: string; dir: string }>(worker, {
+  const installed = await runRuntimeInstallWorker<{ version: string; bin: string; dir: string }>(worker, {
     home,
     operation: "runtimeInstall",
     runtimeRoot,
@@ -136,7 +136,7 @@ test("actual worker runtimeInstall reports invalid version without publishing", 
   const home = tempDir("dsh-rt-home-");
   const runtimeRoot = tempDir("dsh-rt-store-");
   await assert.rejects(
-    () => runSnapshotWorker(worker, {
+    () => runRuntimeInstallWorker(worker, {
       home,
       operation: "runtimeInstall",
       runtimeRoot,
@@ -201,16 +201,16 @@ function tempDir(prefix: string): string {
 }
 
 function requireWorker(): string {
-  assert.ok(workerFile, "snapshot worker was not compiled");
+  assert.ok(workerFile, "runtime install worker was not compiled");
   return workerFile;
 }
 
 async function compileWorker(): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "dsh-rt-worker-"));
-  const outfile = join(dir, "snapshot-worker.mjs");
+  const outfile = join(dir, "runtime-install-worker.mjs");
   const bundle = await build({
     absWorkingDir: repoRoot,
-    entryPoints: [join(repoRoot, "src", "adapters/node/snapshots", "snapshot-worker.ts")],
+    entryPoints: [join(repoRoot, "src", "adapters/node/runtime", "runtime-install-worker.ts")],
     outfile,
     write: false,
     bundle: true,
@@ -223,7 +223,7 @@ async function compileWorker(): Promise<string> {
     },
   });
   // The Node process owns this scratch directory; the native build service may not.
-  if (bundle.outputFiles.length !== 1) throw new Error("Expected one snapshot worker module");
+  if (bundle.outputFiles.length !== 1) throw new Error("Expected one runtime install worker module");
   writeFileSync(outfile, bundle.outputFiles[0].contents, { flag: "wx" });
   return outfile;
 }

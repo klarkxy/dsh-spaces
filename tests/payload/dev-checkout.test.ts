@@ -15,6 +15,7 @@ import {
 import {
   COMPONENT_PAYLOAD_PACKAGES,
   writeComponentPayloadManifest,
+  writeViewBridgeArchive,
 } from "../../src/adapters/node/payload/component-payload.ts";
 import {
   bindSupervisorComponentPayload,
@@ -47,7 +48,7 @@ function writeRel(root: string, rel: string, content: string): void {
 /** Minimal source checkout: private root manifest plus installable packages/<c> dirs. */
 function writeCheckout(root: string): string {
   writeFileSync(join(root, "package.json"), `${JSON.stringify({ name: "dsh-spaces", private: true })}\n`);
-  for (const dir of ["plugin", "view-bridge", "browser"] as const) {
+  for (const dir of ["plugin", "view-bridge"] as const) {
     writeRel(join(root, "packages", dir), "package.json", `${JSON.stringify({
       name: SPACES_COMPONENT_PACKAGES[dir], version: "0.5.0", main: "./lib/index.js",
       dsh: { bundle: { patch: "./cordis.patch.yml" } },
@@ -71,24 +72,18 @@ function writeCheckoutPayload(root: string): string {
     ["lib/client.js", "export {};\n"],
     ["lib/supervisor/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.supervisor)],
     ["lib/supervisor/index.js", "export {};\n"],
-    ["lib/supervisor/snapshot-worker.mjs", "export {};\n"],
+    ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],
+    ["lib/supervisor/workbench-app.js", "export {};\n"],
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"])],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/lib/index.js", "export {};\n"],
     ["lib/view-bridge/lib/client.js", "export {};\n"],
     ["lib/view-bridge/lib/settings.js", "export {};\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
-    ["lib/browser/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.browser)],
-    ["lib/browser/cordis.patch.yml", "browser: dummy\n"],
-    ["lib/browser/lib/index.js", "export {};\n"],
-    ["lib/browser/lib/client.js", "export {};\n"],
-    ["lib/browser/lib/typert.host.js", "export {};\n"],
     ["lib/space-control.js", "export {};\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/package.json", `${JSON.stringify({ name: "playwright-core", version: "1.62.1" })}\n`],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs", "export {};\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.js", "module.exports = {};\n"],
   ];
   for (const [rel, content] of files) writeRel(pluginRoot, rel, content);
+  writeViewBridgeArchive(join(pluginRoot, "lib"));
   return writeComponentPayloadManifest(join(pluginRoot, "lib")).payloadRootLib;
 }
 
@@ -137,7 +132,7 @@ function toolchainHost(home: string, options: Partial<WorkbenchSupervisorOptions
 test("detectDevCheckout finds a source checkout and rejects installed or foreign layouts", () => {
   const checkout = writeCheckout(tempDir("dsh-dev-co-"));
   assert.equal(detectDevCheckout(join(checkout, "packages", "plugin", "lib")), checkout);
-  assert.equal(detectDevCheckout(devComponentDir(checkout, "plugin") + "/lib"), checkout);
+  assert.equal(detectDevCheckout(join(checkout, "packages", "plugin", "lib")), checkout);
   assert.equal(detectDevCheckout(join(checkout, "missing")), undefined);
 
   const installed = join(tempDir("dsh-dev-nm-"), "node_modules", "dsh-spaces", "lib");
@@ -194,7 +189,7 @@ test("bind and preflight accept a dev checkout without artifacts and reject mixe
 
   const bound = bindSupervisorComponentPayload({ ...base, componentPayloadRoot: payloadRootLib, devCheckoutRoot: checkout });
   assert.equal(bound.componentPayloadRoot, payloadRootLib);
-  assert.ok(bound.snapshotWorkerFile?.includes("snapshot-worker"));
+  assert.ok(bound.runtimeInstallWorkerFile?.includes("runtime-install-worker"));
   const resolved = await preflightSupervisorComponentPayload({ ...base, componentPayloadRoot: payloadRootLib, devCheckoutRoot: checkout });
   assert.equal(resolved.devCheckoutRoot, checkout);
 
@@ -205,10 +200,6 @@ test("bind and preflight accept a dev checkout without artifacts and reject mixe
   );
   assert.throws(
     () => bindSupervisorComponentPayload({ ...base, devCheckoutRoot: checkout }),
-    invalidInput,
-  );
-  assert.throws(
-    () => bindSupervisorComponentPayload({ ...base, componentPayloadRoot: payloadRootLib, devCheckoutRoot: checkout, pluginArtifact: "x" }),
     invalidInput,
   );
   await assert.rejects(
@@ -236,28 +227,6 @@ test("dev ensureViewBridge links the checkout view-bridge once per profile", asy
   assert.deepEqual(names, ["@dsh-spaces/view-bridge"]);
   await toolchain.ensureViewBridge("child");
   assert.deepEqual(specs, [devComponentDir(checkout, "view-bridge")], "a linked bridge is not reinstalled");
-});
-
-test("dev alignManagerPlugin links plugin and view-bridge for an unlinked manager", async () => {
-  const home = tempDir("dsh-dev-align-home-");
-  const checkout = writeCheckout(tempDir("dsh-dev-align-co-"));
-  writeProfile(home, "spaces-hub", {});
-  const specs: string[] = [];
-  const names: string[] = [];
-  const toolchain = new SupervisorToolchain(toolchainHost(home, {
-    devCheckoutRoot: checkout,
-    pluginLink: async (addedHome, profile, dir, expectedName) => {
-      specs.push(dir);
-      names.push(expectedName);
-      linkComponent(addedHome, profile, dir);
-    },
-  }));
-  await toolchain.alignManagerPlugin("spaces-hub");
-  assert.deepEqual(specs, [devComponentDir(checkout, "plugin"), devComponentDir(checkout, "view-bridge")]);
-  assert.deepEqual(names, ["dsh-spaces", "@dsh-spaces/view-bridge"]);
-  specs.length = 0;
-  await toolchain.alignManagerPlugin("spaces-hub");
-  assert.deepEqual(specs, [], "aligned components are not reinstalled");
 });
 
 test("devComponentProblem names each unusable source state", () => {

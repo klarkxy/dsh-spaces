@@ -6,7 +6,7 @@ import { formatWorkbenchFailure } from "../../../shared/workbench";
 import type { ProfileStatus } from "../../../shared/types";
 import { ensureDshCli, runDsh, spawnNode } from "./dsh-cli";
 import { PatchWriter, PatchVerifyError } from "../profile/patch-writer";
-import { dshSessionCookie, dshSessionList, dshBrowserReady, waitForDshEndpoint } from "./dsh-endpoint";
+import { dshSessionCookie, dshSessionList, waitForDshEndpoint } from "./dsh-endpoint";
 import { StartFailureError } from "./start-failure";
 import type { DiagnosticLogger } from "../diagnostics/rotating-log";
 import { currentOperationDetails } from "../diagnostics/operation-log";
@@ -27,7 +27,6 @@ export interface ProcessRuntime {
   prepareHome: (home: string) => Promise<void>;
   fetch: typeof fetch;
   extraEnv?: (name: string) => NodeJS.ProcessEnv;
-  base?: (name: string) => 'web' | 'browser';
   kill: (pid: number, kind: KillKind) => Promise<void>;
   readyTimeoutMs: number;
   fetchTimeoutMs: number;
@@ -253,6 +252,7 @@ export class ProcessManager {
   private readonly logListeners = new Set<ProcessLogListener>();
   private readonly stopping = new Set<string>();
   private readonly errors = new Map<string, string>();
+  private readonly terminated = new Set<string>();
   private homePreparation: Promise<void> | undefined;
   private readonly runtime: ProcessRuntime;
   private portStart: number;
@@ -302,6 +302,12 @@ export class ProcessManager {
 
   lastError(name: string): string | undefined {
     return this.errors.get(name);
+  }
+
+  takeTerminated(): string[] {
+    const names = [...this.terminated];
+    this.terminated.clear();
+    return names;
   }
 
   start(name: string): Promise<{ port: number }> {
@@ -479,9 +485,7 @@ export class ProcessManager {
       const cookie = await dshSessionCookie(instance.url, this.runtime.fetch, fetchSignal(abort.signal, Math.max(1, this.runtime.readyTimeoutMs - (Date.now() - readyAt))));
       this.diagnosticLog?.debug("space.auth-ready", "Space session exchange completed.", { space: name, durationMs: Date.now() - readyAt });
       stage = "api";
-      if (this.runtime.base?.(name) === 'browser') {
-        await dshBrowserReady(port, this.runtime.fetch, fetchSignal(abort.signal, this.runtime.fetchTimeoutMs), cookie);
-      } else await this.waitForApi(port, abort.signal, Math.max(1, this.runtime.readyTimeoutMs - (Date.now() - readyAt)), cookie);
+      await this.waitForApi(port, abort.signal, Math.max(1, this.runtime.readyTimeoutMs - (Date.now() - readyAt)), cookie);
       ensureGen();
 
       const current = this.instances.get(name);
@@ -653,7 +657,16 @@ export class ProcessManager {
     try {
       if (await waitForExit(child, this.runtime.gracefulWaitMs)) return;
       await this.runtime.kill(pid, "kill");
-      if (await waitForExit(child, this.runtime.forceWaitMs)) return;
+      if (await waitForExit(child, this.runtime.forceWaitMs)) {
+        this.terminated.add(instance.name);
+        this.diagnosticLog?.error(
+          "space.stop.terminated",
+          "Cooperative stop timed out; the owned process tree was terminated.",
+          undefined,
+          { space: instance.name, pid },
+        );
+        return;
+      }
       const message = t("errors.processStillRunning", { name: instance.name });
       this.errors.set(instance.name, message);
       throw new Error(message);

@@ -1,13 +1,12 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import type { Context } from "@deepseek-ai/cordis";
 import { canonicalHome } from "../../../../src/adapters/node/home/home-operation-lock";
 import { bindDshCli, isCompatibleDshCliVersion } from "../../../../src/adapters/node/products/spaces-service";
 import { publicReason } from "../../../../src/adapters/node/runtime/start-failure";
 import type { ResumeSpacesMode } from "../../../../src/shared/types";
 import type { WorkbenchStartupFailure } from "../../../../src/shared/workbench-startup";
-import type { WorkbenchApi, WorkbenchState } from "../../../../src/shared/workbench";
+import type { WorkbenchState } from "../../../../src/shared/workbench";
 import { WORKBENCH_ENTRY_UNAVAILABLE } from "../../../../src/shared/workbench-errors";
 import type {
   DesktopLaunchState,
@@ -26,7 +25,7 @@ import {
   type ClientFailureReport,
   type DesktopSpaceAction,
 } from "../types";
-import { createWorkbenchHttpClient, mintSupervisorHandoff, mintSupervisorPortal, type WorkbenchHttpClientOptions } from "./workbench-http";
+import { createWorkbenchHttpClient, mintSupervisorHandoff, mintSupervisorPortal, type WorkbenchHttpClientApi, type WorkbenchHttpClientOptions } from "./workbench-http";
 import {
   copyFailure,
   joinLaunch,
@@ -69,21 +68,23 @@ const IDENTITY_DAMAGED = "Manager identity is damaged or ambiguous and cannot be
 const HANDOFF_FAILED = "The workbench entry handoff could not be minted.";
 const ENTRY_UNAVAILABLE = WORKBENCH_ENTRY_UNAVAILABLE;
 
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 export interface WorkbenchHostRuntimeOptions extends HostIdentityInput {
-  snapshotRoot?: string;
   payloadRoot?: string;
   toolsRoot?: string;
   supervisorTimeoutMs?: number;
   execPath?: string;
   bootstrap?: (options: SupervisorBootstrapOptions) => ReturnType<typeof bootstrapSupervisor>;
-  connect?: (options: WorkbenchHttpClientOptions) => WorkbenchApi;
+  connect?: (options: WorkbenchHttpClientOptions) => WorkbenchHttpClientApi;
   fetch?: WorkbenchHttpClientOptions["fetch"];
 }
 
 export class WorkbenchHostRuntime {
-  readonly snapshotRoot?: string;
   private endpoint: SupervisorEndpoint | null = null;
-  private api: WorkbenchApi | null = null;
+  private api: WorkbenchHttpClientApi | null = null;
   private readonly attachedListeners=new Set<(endpoint:SupervisorEndpoint)=>Promise<void>>();
   private readonly stoppedListeners = new Set<(previousEpoch: string | null) => Promise<void>>();
   private serviceRestart?: DesktopServiceRestart;
@@ -113,7 +114,6 @@ export class WorkbenchHostRuntime {
 
   constructor(options: WorkbenchHostRuntimeOptions = {}) {
     this.options = options;
-    this.snapshotRoot = typeof options.snapshotRoot === "string" ? options.snapshotRoot : undefined;
   }
 
   get allowRealHome(): boolean {
@@ -145,6 +145,7 @@ export class WorkbenchHostRuntime {
     this.clientFailureWindowCount += 1;
     const context: Record<string, string | number | boolean | null> = {
       surface: report.surface,
+      channel: report.channel ?? null,
       stage: report.stage,
       clientFailedAt: report.failedAt,
       ...(report.rpcEndpoint ? { rpcEndpoint: report.rpcEndpoint } : {}),
@@ -184,10 +185,6 @@ export class WorkbenchHostRuntime {
     return { recorded };
   }
 
-  get shouldRegisterManager(): boolean {
-    return this.identity.role === "manager" && !this.identity.recoveryRequired && this.identity.confirmed;
-  }
-
   /**
    * Confirmed main host that may expose Creator tools: the operator's own
    * web/desktop profile, never a child space and never the manager profile.
@@ -201,11 +198,6 @@ export class WorkbenchHostRuntime {
     return identity.profileId === "web" || identity.profileId === "desktop";
   }
 
-  get canColdStart(): boolean {
-    if (this.identity.recoveryRequired || !this.identity.confirmed) return false;
-    return this.identity.role === "manager";
-  }
-
   qualifiesForAutomaticDesktopLaunch(): boolean {
     return this.desktopIdentityRejection() === null;
   }
@@ -217,13 +209,21 @@ export class WorkbenchHostRuntime {
     };
   }
 
+  private mainHostCapabilities(identity: HostIdentity): WorkbenchGuideRole["capabilities"] {
+    const spaceActions = identity.confirmed && !identity.recoveryRequired && !!identity.home && identity.role === "workspace" &&
+      (identity.profileId === "web" || identity.profileId === "desktop");
+    return { spaceActions, serviceControl: spaceActions && identity.profileId === "desktop" };
+  }
+
   guideRole(): WorkbenchGuideRole {
+    const identity = this.identity;
     return {
-      role: this.identity.role,
-      profileId: this.identity.profileId,
-      managerId: this.identity.managerId,
-      unavailable: this.identity.recoveryRequired,
-      reasons: [...this.identity.reasons],
+      role: identity.role,
+      profileId: identity.profileId,
+      managerId: identity.managerId,
+      unavailable: identity.recoveryRequired,
+      reasons: [...identity.reasons],
+      capabilities: this.mainHostCapabilities(identity),
     };
   }
 
@@ -232,7 +232,8 @@ export class WorkbenchHostRuntime {
     return this.snapshotFromState(await this.readPresentationState());
   }
 
-  private async readPresentationState(): Promise<WorkbenchState> {
+  /** Shared read-only presentation gate: confirmed identity plus attachment to an existing supervisor. */
+  private async presentationAccess(): Promise<HostIdentity> {
     this.assertNotRestarting();
     const identity = this.identity;
     if (!identity.confirmed || identity.recoveryRequired || !identity.home) throw new Error(ENTRY_UNAVAILABLE);
@@ -243,19 +244,43 @@ export class WorkbenchHostRuntime {
         throw new Error("reasons" in attached ? [ENTRY_UNAVAILABLE, ...attached.reasons].join(" ") : ENTRY_UNAVAILABLE);
       }
       await this.remember(attached.endpoint);
-
     }
+    return identity;
+  }
+
+  private presentationError(error: unknown, home: string): unknown {
+    if (error instanceof RemoteError && error.code === "workbench/unavailable") {
+      return new RemoteError(
+        error.code,
+        `${error.message} ${describeSupervisorFacts(home, this.allowRealHome, this.endpoint)}`,
+        error.details,
+      );
+    }
+    return error;
+  }
+
+  private async readPresentationState(): Promise<WorkbenchState> {
+    const identity = await this.presentationAccess();
     try {
       return await this.api!.state();
     } catch (error) {
-      if (error instanceof RemoteError && error.code === "workbench/unavailable") {
-        throw new RemoteError(
-          error.code,
-          `${error.message} ${describeSupervisorFacts(identity.home, this.allowRealHome, this.endpoint)}`,
-          error.details,
-        );
+      throw this.presentationError(error, identity.home!);
+    }
+  }
+
+  /** Stream read-only presentation snapshots; the renderer owns the terminal watchdog. */
+  async *observePresentation(signal: AbortSignal): AsyncGenerator<{ type: "snapshot"; snapshot: PortalSnapshot } | { type: "ping" }> {
+    const identity = await this.presentationAccess();
+    try {
+      for await (const item of this.api!.stateEvents(signal)) {
+        if (signal.aborted) return;
+        if (item.type === "ping") yield { type: "ping" };
+        else yield { type: "snapshot", snapshot: this.snapshotFromState(item.state) };
       }
-      throw error;
+      if (!signal.aborted) throw new RemoteError("workbench/unavailable", "The Spaces service state stream ended.", {});
+    } catch (error) {
+      if (signal.aborted) return;
+      throw this.presentationError(error, identity.home!);
     }
   }
 
@@ -275,8 +300,7 @@ export class WorkbenchHostRuntime {
   async spaceAction(request: DesktopSpaceAction): Promise<PortalSnapshot> {
     this.assertNotRestarting();
     if (!validDesktopSpaceAction(request)) throw Error("Invalid space action.");
-    // Reuse the same verified Desktop identity gate as explicit service control.
-    this.restartOperation();
+    this.assertMainHostOperation();
     const key = resolve(this.identity.home!) + ":" + request.spaceId;
     if (spaceActions.has(key)) throw Error("A space operation is already in progress.");
     spaceActions.add(key);
@@ -289,7 +313,7 @@ export class WorkbenchHostRuntime {
   }
 
   async spaceActivity(spaceId: string, serviceEpoch: string): Promise<{ activity: "idle" | "busy" | "unknown"; generation: number }> {
-    this.assertNotRestarting(); this.restartOperation();
+    this.assertNotRestarting(); this.assertMainHostOperation();
     const state = await this.readPresentationState();
     this.snapshotFromState(state);
     const space = state.spaces.find(row => row.id === spaceId);
@@ -353,7 +377,7 @@ export class WorkbenchHostRuntime {
     const key = resolve(home);
     const existing = inflight.get(key);
     if (existing) return existing;
-    const pending = this.connectSupervisor(this.canColdStart).finally(() => {
+    const pending = this.connectSupervisor(false).finally(() => {
       if (inflight.get(key) === pending) inflight.delete(key);
     });
     inflight.set(key, pending);
@@ -429,7 +453,7 @@ export class WorkbenchHostRuntime {
     watch?: StartupWatch,
   ): Promise<WorkbenchInitializeResult | null> {
     const deadline = Date.now() + (this.options.supervisorTimeoutMs ?? 240_000);
-    let reasons = ["The manager did not become ready before the startup deadline."];
+    let reasons = ["The Spaces service did not become ready before the startup deadline."];
     let seen: import("../../../../src/shared/workbench-startup").WorkbenchStartupStatus | null = null;
     const read = <T>(load: (signal: AbortSignal) => Promise<T>): Promise<T> => observeStartupRead(load, deadline - Date.now());
     const fail = (
@@ -449,7 +473,7 @@ export class WorkbenchHostRuntime {
       if (state.reasons.length) reasons = [...state.reasons];
       const manager = state.spaces.find(space => space.id === state.managerId);
       if ((state.maintenance && [...state.jobs].reverse().find(job => job.kind === "plan.execute")?.status === "failed") || state.availability === "unavailable" || state.serviceEpoch !== endpoint?.serviceEpoch || manager?.status === "crashed") {
-        const next = state.reasons.length ? reasons : ["The manager launch or its owning service is unavailable."];
+        const next = state.reasons.length ? reasons : ["The Spaces service or its owning supervisor is unavailable."];
         return fail(next, null, state, seen);
       }
       // An already-running manager is healthy on its own. Do not call startupStatus.
@@ -497,40 +521,6 @@ export class WorkbenchHostRuntime {
   ): WorkbenchInitializeResult {
     watch?.({ kind: "terminal", failure, reasons: [...reasons], serviceEpoch, managerId, status });
     return this.initializeFailure(reasons);
-  }
-
-  async managerApi(): Promise<WorkbenchApi> {
-    if (!this.shouldRegisterManager) {
-      throw new Error("workbench/forbidden");
-    }
-    if (this.api && this.endpoint) {
-      let matched = false;
-      try {
-        matched = await pingSupervisorState(this.endpoint, this.options.fetch, this.options.supervisorTimeoutMs);
-      } catch (error) {
-        throw new Error(publicObservationReason(error));
-      }
-      if (matched) return this.api;
-      throw new Error(STARTUP_EPOCH_MISMATCH);
-    }
-    const home = this.identity.home;
-    if (!home) throw new Error("workbench/unavailable");
-    const pending = inflight.get(resolve(home));
-    if (pending) {
-      await pending;
-      if (this.api) return this.api;
-    }
-    const attached = await attachExistingSupervisor({
-      home,
-      allowRealHome: this.options.allowRealHome === true,
-      fetch: this.options.fetch,
-      timeoutMs: this.options.supervisorTimeoutMs,
-    });
-    if ("endpoint" in attached) {
-      await this.remember(attached.endpoint);
-      return this.api!;
-    }
-    throw new Error("workbench/unavailable");
   }
 
   private async runInitialize(home: string): Promise<WorkbenchBootstrapResult> {
@@ -683,7 +673,6 @@ export class WorkbenchHostRuntime {
       execPath: this.options.execPath,
       payloadRoot: this.options.payloadRoot ?? defaultPayloadRoot(),
       toolsRoot: this.options.toolsRoot ?? defaultToolsRoot(home),
-      snapshotRoot: this.snapshotRoot,
       allowRealHome: this.options.allowRealHome === true,
       allowColdStart,
       startDesktopSpaces: launchOptions.startDesktopSpaces === true,
@@ -793,15 +782,22 @@ export class WorkbenchHostRuntime {
     if (this.restarting) throw new Error("A manual service restart is in progress.");
   }
 
+  private assertMainHostOperation(): void {
+    const identity = this.identity;
+    if (!this.mainHostCapabilities(identity).spaceActions) {
+      throw new Error("Only the confirmed main host can operate a space.");
+    }
+    if (launchIsBusy(canonicalHome(identity.home!, { allowRealHome: this.options.allowRealHome === true })) || inflight.has(resolve(identity.home!)) || initializeInflight.has(resolve(identity.home!))) throw new Error("The current launch has not finished.");
+    const denied = this.deniedInitialize();
+    if (denied) throw new Error(denied.reasons.join("\n"));
+  }
+
   private restartOperation(): DesktopServiceRestart {
     const assertDesktop = () => {
-      const identity = this.identity;
-      if (!identity.confirmed || identity.recoveryRequired || identity.profileId !== "desktop" || identity.role !== "workspace" || !identity.home) {
+      if (this.identity.profileId !== "desktop") {
         throw new Error("Only the confirmed Desktop host can manually restart the Spaces service.");
       }
-      if (launchIsBusy(canonicalHome(identity.home, { allowRealHome: this.options.allowRealHome === true })) || inflight.has(resolve(identity.home)) || initializeInflight.has(resolve(identity.home))) throw new Error("The current launch has not finished.");
-      const denied = this.deniedInitialize();
-      if (denied) throw new Error(denied.reasons.join("\n"));
+      this.assertMainHostOperation();
     };
     assertDesktop();
     return this.serviceRestart ??= new DesktopServiceRestart({
@@ -930,7 +926,7 @@ export class WorkbenchHostRuntime {
     });
   }
 
-  private async attachReady(endpoint: SupervisorEndpoint, api: WorkbenchApi, generation: number, record?: DesktopLaunchRecord): Promise<void> {
+  private async attachReady(endpoint: SupervisorEndpoint, api: WorkbenchHttpClientApi, generation: number, record?: DesktopLaunchRecord): Promise<void> {
     if (record) {
       updateLaunch(record, (row) => {
         if (row.phase === "failed" || row.phase === "stopped" || row.phase === "ready") return;
@@ -939,7 +935,7 @@ export class WorkbenchHostRuntime {
     }
     const waiting = await this.waitForManager(api, endpoint, (event) => this.observeLaunch(record, event));
     if (generation !== this.connectionGeneration) throw new Error("The connection belongs to the service being manually restarted.");
-    if (waiting) throw new Error(waiting.reasons.join("\n") || "The manager did not become ready.");
+    if (waiting) throw new Error(waiting.reasons.join("\n") || "The Spaces service did not become ready.");
     if (record) {
       updateLaunch(record, (row) => {
         if (row.phase === "failed" || row.phase === "stopped" || row.phase === "ready") return;
@@ -1103,7 +1099,7 @@ function launchReasons(source: unknown): string[] {
   return reasons.slice(0, 32);
 }
 
-export function runtimeFromContext(ctx: Context, config: { snapshotRoot?: string } = {}): WorkbenchHostRuntime {
+export function runtimeFromContext(ctx: Context): WorkbenchHostRuntime {
   return new WorkbenchHostRuntime({
     home: process.env.DSH_HOME?.trim() || join(homedir(), ".dsh"),
     allowRealHome: true,
@@ -1111,6 +1107,5 @@ export function runtimeFromContext(ctx: Context, config: { snapshotRoot?: string
     env: process.env,
     execPath: process.execPath,
     baseUrl: typeof ctx.baseUrl === "string" ? ctx.baseUrl : undefined,
-    snapshotRoot: config.snapshotRoot,
   });
 }

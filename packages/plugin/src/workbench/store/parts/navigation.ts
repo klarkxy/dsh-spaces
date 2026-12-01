@@ -10,22 +10,10 @@ import { reportedOrFallback } from "../../../../../../src/shared/public-reason";
 import type { WorkbenchSpace, WorkbenchState, WorkbenchView } from "../../../../../../src/shared/workbench";
 import { acceptViewMessage, authorizedViewSrc, type ViewFrameState, type ViewMessageEvent } from "../../view-session";
 import { errorCode } from "../errors";
-import { localizeError } from "../../i18n";
 import { workbenchRequestOrigin } from "../origin";
 import { PersistencePart } from "./persistence";
 
 export abstract class NavigationPart extends PersistencePart {
-  blueprintSourceSpaces = (): WorkbenchSpace[] => {
-    return this.workspaceSpaces().filter((space) => space.id !== "web");
-  };
-
-  openBlueprintGenerate = (spaceId: string): void => {
-    if (this.isManagerId(spaceId) || spaceId === "web") return;
-    this.selectHome();
-    this.setHomeTab("blueprints");
-    this.blueprint.openGenerate(spaceId);
-  };
-
   selectHome = (): void => {
     ++this.navigationIntent;
     this.clearRequestError();
@@ -57,7 +45,7 @@ export abstract class NavigationPart extends PersistencePart {
     if ((targetGeneration === undefined || cached?.generation === targetGeneration) &&
         (cached?.status === "failed" || cached?.status === "reconnecting")) return false;
     // Only an already authenticated, mounted page can bypass the read. Both
-    // observers must agree on its lifetime; polling and view events invalidate it.
+    // observers must agree on its lifetime; stream updates and view events invalidate it.
     if (targetGeneration !== undefined && known?.generation === targetGeneration &&
         known.status === "running" && known.hasWebApp && !known.isHost && current?.managerId !== spaceId &&
         current?.protocolVersion === 2 && current.availability !== "unavailable" && !current.maintenance &&
@@ -68,7 +56,7 @@ export abstract class NavigationPart extends PersistencePart {
     }
     try {
       // The outer host has its own inventory. A normal selection reads current
-      // authority once instead of rejecting from this iframe's older poll.
+      // authority once instead of rejecting from this iframe's older observation.
       const observation = this.stateObservation;
       ++this.stateGeneration;
       let state = await this.api.state();
@@ -89,23 +77,14 @@ export abstract class NavigationPart extends PersistencePart {
       return true;
     } catch (error) {
       if (this.stillOpen(cycle)) {
-        this.stateReadFailed = true;
-        if (this.pollTimer !== null) this.env.clearTimeout(this.pollTimer);
-        this.pollTimer = null;
-        this.patch({ error: localizeError(this.ui.locale, errorCode(error)) });
+        this.failStateRead(error, false);
       }
       return false;
     } finally {
-      // A selection can supersede an in-flight poll; keep observation alive
-      // after a successful read, but never schedule after a discovery failure.
-      if (this.stillOpen(cycle)) this.schedulePoll();
+      // A selection can supersede an in-flight explicit read; keep observation
+      // alive after a successful read, but never reopen after a discovery failure.
+      if (this.stillOpen(cycle)) this.observeState();
     }
-  };
-
-  openBlueprintUse = (): void => {
-    this.selectHome();
-    this.setHomeTab("blueprints");
-    this.blueprint.setMode("use");
   };
 
   enterCreated = (): void => {

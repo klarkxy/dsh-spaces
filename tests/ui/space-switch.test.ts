@@ -4,7 +4,9 @@ import { Script } from "node:vm";
 import { renderPortalPage } from "../../src/adapters/node/server/workbench-portal.ts";
 import { WorkbenchController } from "../../packages/plugin/src/workbench/store.ts";
 import { parseSurfaceSelection, attachSurfaceBridge } from "../../packages/plugin/src/workbench/surface-bridge.ts";
-import type { WorkbenchApi, WorkbenchState, WorkbenchView } from "../../src/shared/workbench.ts";
+import type { WorkbenchState, WorkbenchView } from "../../src/shared/workbench.ts";
+import type { WorkbenchClientApi } from "../../packages/plugin/src/workbench/http-api.ts";
+import { controlledStateEvents, stateEventsFromState } from "../helpers/workbench-state-events.ts";
 
 const epoch = "a".repeat(64), origin = "http://127.0.0.1:3101";
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -26,8 +28,10 @@ function fixture(t: TestContext) {
         origin, entryOrigin: "http://127.0.0.1:3100", entryPath: `/view/${spaceId}`, channel: `channel-${spaceId}` };
     },
     submit: async () => { throw Error("navigation must not submit commands"); },
-  } as unknown as WorkbenchApi;
+  } as unknown as WorkbenchClientApi;
+  api.stateEvents = stateEventsFromState(() => api.state(), { setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {} });
   const controller = new WorkbenchController(api, { storage: { getItem: () => null, setItem() {} },
+    systemLocaleTag: () => "zh-CN",
     setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {}, hidden: () => false,
     onVisibilityChange: () => () => {}, addMessageListener: () => () => {} });
   t.after(() => controller.stop());
@@ -118,36 +122,41 @@ test("an unfinished newer poll cannot make a fresh selection reuse the old gener
   const responses: Array<(value: WorkbenchState) => void> = [];
   f.api.state = () => new Promise(resolve => { responses.push(resolve); });
   const selecting = c.selectRunningSpace("alpha", () => true, 2);
-  const polling = c.poll();
+  const reading = c.poll();
   f.state.spaces[1].generation = 2;
   responses[0](structuredClone(f.state));
   assert.equal(await selecting, true); await flush();
   assert.equal(c.views.get("alpha")?.generation, 2);
   assert.equal(c.views.get("alpha")?.status, "pending", "the new page needs its own handshake");
   assert.equal(c.getSnapshot().visibleSpaceId, null);
-  responses[1](structuredClone(f.state)); await polling;
+  responses[1](structuredClone(f.state)); await reading;
 });
 
-test("selection keeps background invalidation polling alive and a failed read ends it", async t => {
+test("selection keeps background invalidation observation alive and a failed read ends it", async t => {
   const f = fixture(t), c = f.controller;
+  const events = controlledStateEvents();
+  f.api.stateEvents = events.stateEvents;
   c.start(); await flush();
+  assert.equal(events.streams.length, 1);
+  events.streams[0].push({ type: "state", state: structuredClone(f.state) });
+  await flush();
   const read = f.api.state;
   let release!: (value: WorkbenchState) => void;
   f.api.state = () => new Promise(resolve => { release = resolve; });
-  const polling = c.poll();
+  const reading = c.poll();
   f.api.state = read;
-  const before = f.timers.length;
   assert.equal(await c.selectRunningSpace("alpha", () => true, 1), true);
-  release(structuredClone(f.state)); await polling;
-  assert.ok(f.timers.length > before);
+  release(structuredClone(f.state)); await reading;
+  assert.equal(events.streams[0].signal.aborted, false, "selection does not close the observation stream");
   f.state.spaces[1].status = "stopped";
-  f.timers.at(-1)!(); await flush();
+  events.streams[0].push({ type: "state", state: structuredClone(f.state) });
+  await flush();
   assert.equal(c.getSnapshot().state?.spaces[1].status, "stopped");
   c.selectHome();
   f.api.state = async () => { throw Error("discovery failed"); };
-  const scheduled = f.timers.length;
   assert.equal(await c.selectRunningSpace("beta", () => true, 1), false);
-  assert.equal(f.timers.length, scheduled, "no retry timer after failed discovery");
+  assert.equal(events.streams[0].signal.aborted, true, "failed discovery closes the observation stream");
+  assert.equal(events.streams.length, 1, "no retry stream after failed discovery");
 });
 
 test("failed discovery and superseded intents cannot use the warm cache", async t => {
@@ -166,10 +175,10 @@ test("a pending poll cannot erase a selection discovery failure", async t => {
   f.api.state = () => new Promise((_resolve, reject) => { fail = reject; });
   const selecting = c.selectRunningSpace("alpha", () => true, 1);
   f.api.state = () => new Promise(resolve => { finish = resolve; });
-  const polling = c.poll();
+  const reading = c.poll();
   fail(Error("original discovery failure")); assert.equal(await selecting, false);
   const error = c.getSnapshot().error; assert.ok(error);
-  finish(structuredClone(f.state)); await polling;
+  finish(structuredClone(f.state)); await reading;
   assert.equal(c.getSnapshot().error, error);
   assert.equal(await c.selectRunningSpace("alpha", () => true, 1), false);
 });
@@ -215,7 +224,7 @@ test("surface generation hint stays inside the authenticated presentation envelo
 test("native portal forwards the generation hint and acknowledges only the current request", () => {
   const replies: unknown[] = [], writes: string[] = [];
   const location = { hash: "#select/2/alpha/3", replace(hash: string) { this.hash = hash; writes.push(hash); } };
-  const source = renderPortalPage({ parentOrigin: origin, channel: "b".repeat(32) }, "http://127.0.0.1:3102", true)
+  const source = renderPortalPage({ parentOrigin: origin, channel: "b".repeat(32) }, true)
     .split("<script>")[1].split("</script>")[0];
   new Script(source + `
     snapshot = { managerId: "hub", spaces: [{ id: "alpha" }] };

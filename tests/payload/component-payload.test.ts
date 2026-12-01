@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -11,7 +12,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   COMPONENT_PAYLOAD_MANIFEST_REL,
   COMPONENT_PAYLOAD_NAMES,
@@ -24,9 +24,10 @@ import {
   copyComponentPayload,
   listTarEntries,
   readTarEntry,
-  UI_ENGINE_PACKAGE_VERSION,
   validateComponentPayload,
+  validateComponentPayloadArtifacts,
   writeComponentPayloadManifest,
+  writeViewBridgeArchive,
   type ComponentPayloadManifest,
 } from "../../src/adapters/node/payload/component-payload.ts";
 import { extractArchiveAsync } from "../../src/adapters/node/runtime/toolchain.ts";
@@ -69,7 +70,8 @@ function dummyTree(options: { skip?: string[] } = {}): { root: string; lib: stri
     ["lib/supervisor/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.supervisor, "2.0.0")],
     ["lib/supervisor/index.js", "export const supervisor = 1;\n"],
     ["lib/supervisor/LICENSE", "supervisor-license\n"],
-    ["lib/supervisor/snapshot-worker.mjs", "export const worker = 1;\n"],
+    ["lib/supervisor/runtime-install-worker.mjs", "export const worker = 1;\n"],
+    ["lib/supervisor/workbench-app.js", "export const workbench = 1;\n"],
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"], "3.0.0")],
     ["lib/view-bridge/cordis.patch.yml", "view: dummy\n"],
     ["lib/view-bridge/LICENSE", "view-license\n"],
@@ -77,17 +79,7 @@ function dummyTree(options: { skip?: string[] } = {}): { root: string; lib: stri
     ["lib/view-bridge/lib/client.js", "export const viewClient = 1;\n"],
     ["lib/view-bridge/lib/settings.js", "export const viewSettings = 1;\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
-    ["lib/browser/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.browser, "3.0.0")],
-    ["lib/browser/cordis.patch.yml", "browser: dummy\n"],
-    ["lib/browser/LICENSE", "browser-license\n"],
-    ["lib/browser/lib/index.js", "export const browser = 1;\n"],
-    ["lib/browser/lib/client.js", "export const browserClient = 1;\n"],
-    ["lib/browser/lib/typert.host.js", "export const browserHost = 1;\n"],
     ["lib/space-control.js", "export const control = 1;\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/package.json", pkg("playwright-core", UI_ENGINE_PACKAGE_VERSION)],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs", "export const chromium = {};\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.js", "module.exports = {};\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/lib/server/core.js", "module.exports = {};\n"],
     ["src/secret.ts", "should-not-copy\n"],
     ["node_modules/evil/index.js", "should-not-copy\n"],
   ];
@@ -95,6 +87,7 @@ function dummyTree(options: { skip?: string[] } = {}): { root: string; lib: stri
     if (skip.has(rel)) continue;
     writeRel(root, rel, content);
   }
+  writeViewBridgeArchive(join(root, "lib"));
   return { root, lib: join(root, "lib") };
 }
 
@@ -106,7 +99,7 @@ function writeManifest(root: string, manifest: unknown): void {
   writeRel(root, COMPONENT_PAYLOAD_MANIFEST_REL, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-test("write and validate a complete five-component dummy payload", () => {
+test("write and validate a complete four-component dummy payload", () => {
   const { root, lib } = dummyTree();
   const written = writeComponentPayloadManifest(lib);
   assert.equal(written.manifest.schemaVersion, COMPONENT_PAYLOAD_SCHEMA_VERSION);
@@ -117,7 +110,7 @@ test("write and validate a complete five-component dummy payload", () => {
   assert.equal(written.packageRoot, root);
   assert.deepEqual(
     COMPONENT_PAYLOAD_NAMES.map((name) => written.manifest.components[name].version),
-    ["2.0.0", "1.0.0", "3.0.0", "3.0.0", "2.0.0"],
+    ["2.0.0", "1.0.0", "3.0.0", "2.0.0"],
   );
   for (const name of COMPONENT_PAYLOAD_NAMES) {
     const row = written.manifest.components[name];
@@ -137,6 +130,28 @@ test("write and validate a complete five-component dummy payload", () => {
   assert.equal(again.files.length, written.files.length);
 });
 
+test("view-bridge archive is deterministic and validates against the payload manifest", async () => {
+  const first = dummyTree();
+  const second = dummyTree();
+  const firstArchive = join(first.lib, "view-bridge.tgz");
+  const secondArchive = join(second.lib, "view-bridge.tgz");
+  const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+  assert.equal(sha256(firstArchive), sha256(secondArchive));
+
+  const written = writeComponentPayloadManifest(first.lib);
+  assert.ok(written.files.some((file) => file.path === "lib/view-bridge.tgz"));
+  await validateComponentPayloadArtifacts(written, { viewBridgeArtifact: firstArchive });
+  assert.deepEqual((await listTarEntries(firstArchive)).sort(), [
+    "package/LICENSE",
+    "package/cordis.patch.yml",
+    "package/lib/client.js",
+    "package/lib/index.js",
+    "package/lib/settings.js",
+    "package/lib/typert.host.js",
+    "package/package.json",
+  ].sort());
+});
+
 test("manifest identity must agree with the package bytes", () => {
   const { root, lib } = dummyTree();
   writeComponentPayloadManifest(lib);
@@ -147,9 +162,9 @@ test("manifest identity must agree with the package bytes", () => {
 });
 
 test("write fails closed when the installation worker is missing", () => {
-  const { lib } = dummyTree({ skip: ["lib/supervisor/snapshot-worker.mjs"] });
+  const { lib } = dummyTree({ skip: ["lib/supervisor/runtime-install-worker.mjs"] });
   assert.throws(() => writeComponentPayloadManifest(lib), ComponentPayloadError);
-  assert.throws(() => writeComponentPayloadManifest(lib), /installation-worker|snapshot-worker/i);
+  assert.throws(() => writeComponentPayloadManifest(lib), /installation-worker|runtime-install-worker/i);
 });
 
 test("validate rejects a v1 supervisor manifest", () => {
@@ -178,19 +193,6 @@ test("validate rejects a missing view-bridge component and a tampered file", () 
   writeManifest(root, valid);
   writeRel(root, "lib/index.js", "export const plugin = 2;\n");
   assert.throws(() => validateComponentPayload(lib), /sha256 does not match/);
-});
-
-test("a manifest without the browser component is rejected without touching Home data", () => {
-  const { root, lib } = dummyTree();
-  const home = tempDir("dsh-existing-home-");
-  const sentinel = join(home, "profiles", "notes", "cordis.patch.yml");
-  mkdirSync(join(sentinel, ".."), { recursive: true });
-  writeFileSync(sentinel, "user configuration stays unchanged\n");
-  const valid = writeComponentPayloadManifest(lib).manifest;
-  const { browser: _browser, ...olderComponents } = valid.components;
-  writeManifest(root, { ...valid, components: olderComponents } as ComponentPayloadManifest);
-  assert.throws(() => validateComponentPayload(lib), /missing component browser/i);
-  assert.equal(readFileSync(sentinel, "utf8"), "user configuration stays unchanged\n");
 });
 
 test("validate rejects traversal, NUL, absolute paths, and listing the manifest", () => {
@@ -332,7 +334,8 @@ test("pack-spaces-plugin required list includes the v2 manifest and bridge asset
   for (const rel of [
     "lib/supervisor/manifest.json",
     "lib/supervisor/index.js",
-    "lib/supervisor/snapshot-worker.mjs",
+    "lib/supervisor/runtime-install-worker.mjs",
+    "lib/supervisor/workbench-app.js",
     "lib/view-bridge/package.json",
     "lib/view-bridge/cordis.patch.yml",
     "lib/view-bridge/lib/index.js",
@@ -344,69 +347,10 @@ test("pack-spaces-plugin required list includes the v2 manifest and bridge asset
     "lib/typert.host.js",
     "lib/typert.remote-client.js",
     "lib/client.js",
+    "lib/view-bridge.tgz",
   ]) {
     assert.ok(PLUGIN_REQUIRED.includes(rel), `PLUGIN_REQUIRED missing ${rel}`);
   }
-  // The bundled UI engine must be a packed file, not an npm-installable dep.
-  assert.ok(PLUGIN_REQUIRED.includes("lib/supervisor/ui-engine/node_modules/playwright-core/package.json"));
-  assert.ok(PLUGIN_REQUIRED.includes("lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs"));
-  assert.ok(PLUGIN_REQUIRED.includes("lib/supervisor/ui-engine/node_modules/playwright-core/index.js"));
-});
-
-test("the supervisor payload covers the whole ui-engine tree and the staged copy imports it", () => {
-  const source = dummyTree();
-  const written = writeComponentPayloadManifest(source.lib);
-  const supervisorFiles = written.manifest.components.supervisor.files.map((file) => file.path);
-  for (const rel of [
-    "lib/supervisor/ui-engine/node_modules/playwright-core/package.json",
-    "lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs",
-    "lib/supervisor/ui-engine/node_modules/playwright-core/index.js",
-    "lib/supervisor/ui-engine/node_modules/playwright-core/lib/server/core.js",
-  ]) {
-    assert.ok(supervisorFiles.includes(rel), `supervisor files missing ${rel}`);
-  }
-  // The digest covers the engine, and staging copies it verbatim.
-  const dest = join(tempDir("dsh-engine-copy-"), "pkg");
-  const copied = copyComponentPayload(source.lib, dest);
-  assert.equal(copied.digest, written.digest);
-  assert.equal(
-    readFileSync(join(dest, "lib/supervisor/ui-engine/node_modules/playwright-core/lib/server/core.js"), "utf8"),
-    "module.exports = {};\n",
-  );
-});
-
-test("a wrong ui-engine version fails the manifest write", () => {
-  const { root, lib } = dummyTree();
-  writeFileSync(
-    join(root, "lib/supervisor/ui-engine/node_modules/playwright-core/package.json"),
-    `${JSON.stringify({ name: "playwright-core", version: "1.60.0" })}\n`,
-  );
-  assert.throws(() => writeComponentPayloadManifest(lib), /playwright-core@1\.62\.1.*1\.60\.0/);
-  writeFileSync(
-    join(root, "lib/supervisor/ui-engine/node_modules/playwright-core/package.json"),
-    `${JSON.stringify({ name: "@dsh-spaces/other", version: UI_ENGINE_PACKAGE_VERSION })}\n`,
-  );
-  assert.throws(() => writeComponentPayloadManifest(lib), ComponentPayloadError);
-});
-
-test("a missing ui-engine entry fails the manifest write and validation", () => {
-  const rel = "lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs";
-  const missing = dummyTree({ skip: [rel] });
-  assert.throws(() => writeComponentPayloadManifest(missing.lib), /index\.mjs|missing/i);
-  const { lib } = dummyTree();
-  writeComponentPayloadManifest(lib);
-  rmSync(join(lib, "supervisor", "ui-engine", "node_modules", "playwright-core", "index.mjs"));
-  assert.throws(() => validateComponentPayload(lib), /missing|index\.mjs/i);
-});
-
-test("build-spaces generates the v2 manifest after view-bridge copy via the Node module", () => {
-  const build = readFileSync(fileURLToPath(new URL("../../scripts/build-spaces.mjs", import.meta.url)), "utf8");
-  assert.match(build, /writeComponentPayloadManifest/);
-  assert.match(build, /component-payload/);
-  const viewCopy = build.lastIndexOf("packages/view-bridge");
-  const writeCall = build.indexOf("writeSpacesComponentPayload");
-  assert.ok(viewCopy >= 0 && writeCall > viewCopy);
-  assert.equal(build.includes("JSON.stringify({ version: supervisorPackage.version, entry: 'index.js' }"), false);
 });
 
 test("optional LICENSE files are included when present as regular files", () => {

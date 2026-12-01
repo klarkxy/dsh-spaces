@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
-import {
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import fs, {
   cpSync,
   existsSync,
   mkdirSync,
@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { Script } from "node:vm";
 import { basename, dirname, join } from "node:path";
@@ -36,7 +36,6 @@ import {
 import {
   cookieValue,
   expectedAuthCookieName,
-  renderEntryPage,
   startWorkbenchHttp,
   WORKBENCH_HTTP_BODY_LIMIT,
   type WorkbenchHttpRuntime,
@@ -45,21 +44,109 @@ import { CLEAN_STOP_SPACES_FILE } from "../../src/adapters/node/supervisor/clean
 import { WorkbenchMaintenance as WorkbenchMaintenanceService } from "../../src/adapters/node/maintenance/workbench-maintenance.ts";
 import type { PatchWriter } from "../../src/adapters/node/profile/patch-writer.ts";
 import type { ProcessRuntime } from "../../src/adapters/node/runtime/process-manager.ts";
-import { writeComponentPayloadManifest, COMPONENT_PAYLOAD_PACKAGES, type ValidatedComponentPayload } from "../../src/adapters/node/payload/component-payload.ts";
+import { writeComponentPayloadManifest, writeViewBridgeArchive, COMPONENT_PAYLOAD_PACKAGES, type ValidatedComponentPayload } from "../../src/adapters/node/payload/component-payload.ts";
 import type { WorkbenchPlan, WorkbenchPlanRequest } from "../../src/shared/workbench.ts";
 import { VIEW_ENTRY_PATH } from "../../src/shared/space-host.ts";
+import {
+  provisionSpace,
+  type SpaceProvisionerPorts,
+} from "../../src/adapters/node/supervisor/space-provisioner.ts";
 
 const temps: string[] = [];
 const live: ChildProcess[] = [];
 const handles: WorkbenchSupervisorHandle[] = [];
 
-test("stable entry scripts parse before any DSH instance is available", () => {
-  const html = renderEntryPage({ managerRunning: false, managerViewPath: null,
-    maintenance: false, writable: true, reasons: [], serviceEpoch: "a".repeat(64) });
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-  assert.ok(scripts.length);
-  for (const [, source] of scripts) assert.doesNotThrow(() => new Script(source));
+test("space provisioner uses one strict creation order without plugins or start", async () => {
+  const calls: string[] = [];
+  const phases: string[] = [];
+  const result = await provisionSpace(
+    {
+      name: "shared",
+      displayName: "Shared",
+      icon: "parsed-icon",
+      base: "web",
+      baseVersion: "0.2.2-rc.1",
+      modelSource: "main",
+    },
+    {
+      prepare: async (base, baseVersion, onInstall) => {
+        calls.push(`prepare:${base}:${baseVersion}`);
+        onInstall?.(baseVersion!);
+        calls.push("install");
+        const version = baseVersion!;
+        return { base, baseVersion: version, runtimeVersion: version, runCli: async () => ({ code: 0, stdout: "", stderr: "" }) };
+      },
+      create: async (input) => {
+        calls.push(`create:${input.name}:${input.displayName}`);
+        return { id: "space-shared" } as Awaited<ReturnType<SpaceProvisionerPorts["create"]>>;
+      },
+      updateIcon: (spaceId, icon) => { calls.push(`icon:${spaceId}:${icon}`); },
+      ensureViewBridge: async (spaceId) => { calls.push(`view-bridge:${spaceId}`); },
+      syncMainModels: async (spaceId) => { calls.push(`models-sync:${spaceId}`); },
+      onPhase: (phase) => { phases.push(phase); },
+      onInstall: (version) => { calls.push(`onInstall:${version}`); },
+    },
+  );
+  assert.deepEqual(result, { spaceId: "space-shared" });
+  assert.deepEqual(calls, [
+    "prepare:web:0.2.2-rc.1",
+    "onInstall:0.2.2-rc.1",
+    "install",
+    "create:shared:Shared",
+    "icon:space-shared:parsed-icon",
+    "view-bridge:space-shared",
+    "models-sync:space-shared",
+  ]);
+  assert.deepEqual(phases, ["create", "view-bridge", "models-sync"]);
+
+  const localCalls: string[] = [];
+  await provisionSpace(
+    { name: "local", base: "web", modelSource: "local" },
+    {
+      prepare: async () => {
+        localCalls.push("prepare");
+        return { base: "web", baseVersion: "0.2.2-rc.1", runtimeVersion: "0.2.2-rc.1", runCli: async () => ({ code: 0, stdout: "", stderr: "" }) };
+      },
+      create: async () => {
+        localCalls.push("create");
+        return { id: "space-local" } as Awaited<ReturnType<SpaceProvisionerPorts["create"]>>;
+      },
+      updateIcon: () => { localCalls.push("icon"); },
+      ensureViewBridge: async () => { localCalls.push("view-bridge"); },
+      syncMainModels: async () => { localCalls.push("models-sync"); },
+    },
+  );
+  assert.deepEqual(localCalls, ["prepare", "create", "view-bridge"]);
 });
+
+test("space provisioner preserves the thrown failure and never runs later phases", async () => {
+  const calls: string[] = [];
+  const failure = new Error("bridge failed exactly");
+  await assert.rejects(
+    provisionSpace(
+      { name: "partial", icon: "parsed-icon", base: "web", modelSource: "main" },
+      {
+        prepare: async () => {
+          calls.push("prepare");
+          return { base: "web", baseVersion: "0.2.2-rc.1", runtimeVersion: "0.2.2-rc.1", runCli: async () => ({ code: 0, stdout: "", stderr: "" }) };
+        },
+        create: async () => {
+          calls.push("create");
+          return { id: "space-partial" } as Awaited<ReturnType<SpaceProvisionerPorts["create"]>>;
+        },
+        updateIcon: () => { calls.push("icon"); },
+        ensureViewBridge: async () => {
+          calls.push("view-bridge");
+          throw failure;
+        },
+        syncMainModels: async () => { calls.push("models-sync"); },
+      },
+    ),
+    (error: unknown) => error === failure,
+  );
+  assert.deepEqual(calls, ["prepare", "create", "icon", "view-bridge"]);
+});
+
 
 function fakeHttpRuntime(originOf: () => string): WorkbenchHttpRuntime {
   return {
@@ -72,9 +159,10 @@ function fakeHttpRuntime(originOf: () => string): WorkbenchHttpRuntime {
     managerOrigin: () => null,
     isWorkspaceOrigin: () => false,
     dispatch: async () => ({ ok: true }),
-    entryPage: () => "<html></html>",
+    workbenchSurface: () => null,
     viewEntry: async () => ({ status: 404, message: "missing" }),
     mintHandoff: () => "",
+    readWorkbenchAppAsset: () => null,
   };
 }
 
@@ -93,7 +181,7 @@ test("sealed blueprint product reads and apply are unsupported without creating 
   const before = await handle.runtime.state();
   await assert.rejects(
     () => handle.runtime.submit(
-      { kind: "blueprint.apply", planId: "sealed-plan" },
+      { kind: "blueprint.apply", planId: "sealed-plan" } as never,
       "req-blueprint-sealed",
       { serviceEpoch: before.serviceEpoch, expectedRevision: before.revision },
     ),
@@ -102,9 +190,47 @@ test("sealed blueprint product reads and apply are unsupported without creating 
       return true;
     },
   );
+  for (const kind of ["snapshot.create", "snapshot.delete"]) {
+    await assert.rejects(
+      () => handle.runtime.submit(
+        { kind, snapshotId: "11111111-1111-1111-1111-111111111111" } as never,
+        `req-${kind}`,
+        { serviceEpoch: before.serviceEpoch, expectedRevision: before.revision },
+      ),
+      (error: unknown) => {
+        assert.equal((error as { code?: string }).code, "workbench/unsupported", kind);
+        return true;
+      },
+    );
+  }
   const after = await handle.runtime.state();
   assert.equal(after.jobs.some((job) => job.requestId === "req-blueprint-sealed"), false);
+  assert.equal(after.jobs.some((job) => job.requestId.startsWith("req-snapshot.")), false);
   assert.equal((await handle.runtime.product({ method: "settings" })).method, "settings");
+});
+
+test("an existing Browser profile cannot start and its manifest is left unchanged", async () => {
+  const home = tempHome();
+  const id = writeSpace(home, "browser", {
+    dsh: { profile: { spacesBase: "browser", baseVersion: "0.4.0" } },
+  });
+  const manifestPath = join(home, "profiles", id, "package.json");
+  const beforeBytes = readFileSync(manifestPath);
+  const handle = await startSupervisor(home);
+  const before = await handle.runtime.state();
+  await handle.runtime.submit(
+    { kind: "space.start", spaceId: id },
+    "req-browser-start",
+    { serviceEpoch: before.serviceEpoch, expectedRevision: before.revision },
+  );
+  await waitUntil(async () => {
+    const job = await handle.runtime.job("req-browser-start");
+    return job.status === "failed";
+  }, "browser start failure");
+  const job = await handle.runtime.job("req-browser-start");
+  assert.equal(job.error?.code, "workbench/unsupported");
+  assert.match(job.error?.message ?? "", /Browser spaces are no longer supported/);
+  assert.equal(readFileSync(manifestPath).toString("utf8"), beforeBytes.toString("utf8"));
 });
 
 test("sealed Browser creation aliases and catalog cannot create jobs or profiles", async () => {
@@ -122,8 +248,18 @@ test("sealed Browser creation aliases and catalog cannot create jobs or profiles
     { name: 'browser', base: 'web' as const, baseVersion: '0.2.1-rc.2', browser: true },
   ]) await assert.rejects(() => handle.runtime.submit({ kind: 'space.create', input }, 'req-browser-sealed',
     { serviceEpoch: before.serviceEpoch, expectedRevision: before.revision }), unsupported);
+  const invalidInput = (error: unknown) => {
+    assert.equal((error as { code?: string }).code, 'workbench/invalid-input');
+    return true;
+  };
+  for (const input of [
+    { name: 'pair', base: 'web' as const },
+    { name: 'pair', baseVersion: '0.2.1-rc.2' },
+  ]) await assert.rejects(() => handle.runtime.submit({ kind: 'space.create', input }, 'req-base-pair',
+    { serviceEpoch: before.serviceEpoch, expectedRevision: before.revision }), invalidInput);
   const after = await handle.runtime.state();
   assert.equal(after.jobs.some(job => job.requestId === 'req-browser-sealed'), false);
+  assert.equal(after.jobs.some(job => job.requestId === 'req-base-pair'), false);
   assert.equal(existsSync(join(home, 'profiles', 'space-browser')), false);
 });
 
@@ -178,247 +314,9 @@ test("default entry origin survives clean cold restart while explicit port zero 
   assert.equal(saved.port, Number(new URL(origin).port));
 });
 
-test("ROOT: failed manager installation blocks writes and a later launch keeps its evidence without replay", async () => {
-  const home = tempHome();
-  const artifact = join(home, "plugin.tgz");
-  writeFileSync(artifact, "test archive");
-  let fail = true;
-  let installs = 0;
-  let cliCalls = 0;
-  const extra = {
-    pluginArtifact: artifact,
-    runCli: async (args: readonly string[]) => {
-      cliCalls += 1;
-      const profile = args[args.indexOf("--profile") + 1] || "web";
-      if (profile === "web" && args.includes("--from-default-profile")) {
-        return {
-          code: 1,
-          stdout: "",
-          stderr: "error: profile web is shipped and cannot be a custom profile target; omit --from-default-profile",
-        };
-      }
-      if (args.includes("--from-default-profile") || (profile === "web" && args.includes("--dump-config"))) {
-        writeProfile(home, profile);
-      }
-      return { code: 0, stdout: dumpText(profile), stderr: "" };
-    },
-    pluginAdd: async (_home: string, profile: string) => {
-      installs += 1;
-      if (fail) throw new Error("install interrupted");
-      writeProfile(home, profile, { dependencies: { "dsh-spaces": "0.2.0" } });
-    },
-  };
-  const first = await startSupervisor(home, extra);
-  const state = await first.runtime.state();
-  assert.equal(state.availability, "limited");
-  assert.ok(state.managerId);
-  await assert.rejects(() => first.runtime.submit({ kind: "space.start", spaceId: state.managerId! }, "retry-incomplete-manager", {
-    serviceEpoch: state.serviceEpoch, expectedRevision: state.revision,
-  }), /Manager initialization did not complete/);
-  const marker = join(home, ".dsh-spaces-control", "manager-bootstrap.json");
-  const evidence = readFileSync(marker, "utf8");
-  const profilePath = join(home, "profiles", state.managerId!, "package.json");
-  const profile = readFileSync(profilePath, "utf8");
-  const before = { installs, cliCalls };
-  await first.close();
-  fail = false;
-  const second = await startSupervisor(home, extra);
-  const next = await second.runtime.state();
-  assert.equal(next.availability, "limited");
-  assert.ok(next.reasons.some(reason => reason.includes("installation was not replayed")));
-  assert.deepEqual({ installs, cliCalls }, before);
-  assert.equal(readFileSync(marker, "utf8"), evidence);
-  assert.equal(readFileSync(profilePath, "utf8"), profile);
-  await assert.rejects(() => second.runtime.submit({ kind: "space.create", input: { name: "unrelated" } }, "blocked-create", {
-    serviceEpoch: next.serviceEpoch, expectedRevision: next.revision,
-  }), /installation was not replayed/);
-});
 
-test("damaged manager bootstrap evidence is preserved before manager identity allocation", async () => {
-  const home = tempHome();
-  const control = join(home, ".dsh-spaces-control");
-  mkdirSync(control, { recursive: true });
-  const marker = join(control, "manager-bootstrap.json");
-  writeFileSync(marker, "{interrupted");
-  let calls = 0;
-  const handle = await startSupervisor(home, {
-    runCli: async () => { calls += 1; throw new Error("must not run"); },
-    pluginAdd: async () => { calls += 1; throw new Error("must not install"); },
-  });
-  assert.equal(calls, 0);
-  assert.equal(readFileSync(marker, "utf8"), "{interrupted");
-  assert.equal(existsSync(join(control, "manager.json")), false);
-  assert.ok((await handle.runtime.state()).reasons.some(reason => reason.includes("installation was not replayed")));
-});
 
-test("manager bootstrap admits no concurrent mutation before its failure is known", async () => {
-  const home = tempHome();
-  writeProfile(home, "space-healthy");
-  const registryFile = join(home, "hub", "spaces.json");
-  mkdirSync(join(home, "hub"), { recursive: true });
-  writeFileSync(registryFile, JSON.stringify({ version: 1, order: ["space-healthy"], meta: {
-    "space-healthy": { displayName: "before", order: 0, createdAt: "2026-10-13T00:00:00.000Z", dshVersion: "0.2.0-rc.2" },
-  } }));
-  const before = readFileSync(registryFile);
-  const artifact = join(home, "plugin.tgz");
-  writeFileSync(artifact, "test archive");
-  let entered!: () => void, release!: () => void;
-  const installing = new Promise<void>(resolve => { entered = resolve; });
-  const held = new Promise<void>(resolve => { release = resolve; });
-  const runtime = new WorkbenchSupervisorRuntime({
-    home, bin: writeFakeCli(home), port: 0, pluginArtifact: artifact,
-    patchWriter: fakePatchWriter(home),
-    runCli: async args => {
-      const id = args[args.indexOf("--profile") + 1]!;
-      if (args.includes("--from-default-profile")) writeProfile(home, id);
-      return { code: 0, stdout: dumpText(id), stderr: "" };
-    },
-    dumpConfig: async id => dumpText(id),
-    pluginAdd: async () => { entered(); await held; throw new Error("concurrent bootstrap failure"); },
-    createMaintenance: () => fakeMaintenance(),
-  });
-  runtime.attachHttp("http://127.0.0.1:45111", async () => {});
-  const starting = runtime.tryOwn();
-  try {
-    await installing;
-    const state = await runtime.state();
-    for (const requestId of ["during-bootstrap-1", "during-bootstrap-2"]) {
-      await assert.rejects(() => runtime.submit({ kind: "space.update", spaceId: "space-healthy", displayName: "changed" }, requestId, {
-        serviceEpoch: state.serviceEpoch, expectedRevision: state.revision,
-      }), /still initializing/);
-    }
-    release();
-    await starting;
-    const failed = await runtime.state();
-    await assert.rejects(() => runtime.submit({ kind: "space.update", spaceId: "space-healthy", displayName: "changed" }, "after-bootstrap-failure", {
-      serviceEpoch: failed.serviceEpoch, expectedRevision: failed.revision,
-    }), /Manager initialization did not complete/);
-    assert.deepEqual(readFileSync(registryFile), before);
-  } finally {
-    release();
-    await starting;
-    await runtime.close();
-  }
-});
 
-test("HTTP state during owned manager bootstrap stays limited without latching blocked", async () => {
-  const home = tempHome();
-  const artifact = join(home, "plugin.tgz");
-  writeFileSync(artifact, "test archive");
-  let release = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let enteredAdd = false;
-  const creating = createWorkbenchSupervisor({
-    home,
-    bin: writeFakeCli(home),
-    port: 0,
-    portStart: 34000,
-    portEnd: 34999,
-    patchWriter: fakePatchWriter(home),
-    pluginArtifact: artifact,
-    processRuntime: {
-      spawn: spawnFixture("ok"),
-      prepareHome: async () => undefined,
-      gracefulWaitMs: 40,
-      forceWaitMs: 20,
-      readyTimeoutMs: 8_000,
-      fetchTimeoutMs: 2_000,
-      pollMs: 40,
-      kill: async (pid, kind) => {
-        if (kind === "kill") return;
-        await new Promise<void>((resolveKill) => {
-          const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-            stdio: "ignore",
-            windowsHide: true,
-          });
-          killer.once("exit", () => resolveKill());
-          killer.once("error", () => resolveKill());
-        });
-      },
-    },
-    runCli: async (args) => {
-      const profile = args[args.indexOf("--profile") + 1] ?? "web";
-      if (profile === "web" && args.includes("--from-default-profile")) {
-        return {
-          code: 1,
-          stdout: "",
-          stderr: "error: profile web is shipped and cannot be a custom profile target; omit --from-default-profile",
-        };
-      }
-      if (args.includes("--from-default-profile")) {
-        writeProfile(home, profile);
-      } else if (profile === "web" && args.includes("--dump-config")) {
-        writeProfile(home, "web");
-      }
-      return { code: 0, stdout: dumpText(profile), stderr: "" };
-    },
-    dumpConfig: async (profile) => dumpText(profile),
-    createMaintenance: () => fakeMaintenance(),
-    pluginAdd: async (_home, profile, spec) => {
-      enteredAdd = true;
-      await held;
-      writeProfile(home, profile, {
-        dependencies: { "dsh-spaces": "0.2.0" },
-        dsh: { profile: { bundles: ["dsh-spaces"] } },
-      });
-      const match = /^(@?[a-z0-9-]+(?:\/[a-z0-9-]+)?)@([^@]+)$/.exec(spec);
-      if (match) {
-        const dir = join(home, "profiles", profile, "node_modules", ...match[1].split("/"));
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, "package.json"), `${JSON.stringify({ name: match[1], version: match[2] })}\n`);
-      }
-    },
-  });
-  creating.then(
-    (handle) => {
-      if (!handles.includes(handle)) handles.push(handle);
-    },
-    () => undefined,
-  );
-  try {
-    await waitUntil(
-      () => enteredAdd && existsSync(join(home, ".dsh-spaces-control", "endpoint.json")),
-      "endpoint during owned bootstrap",
-    );
-    const endpoint = JSON.parse(readFileSync(join(home, ".dsh-spaces-control", "endpoint.json"), "utf8")) as {
-      origin?: string;
-      bearer?: string;
-    };
-    assert.equal(typeof endpoint.origin, "string");
-    assert.equal(typeof endpoint.bearer, "string");
-    const origin = new URL(endpoint.origin!).origin;
-    const transient = await fetch(`${origin}/api/workbench/state`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        origin,
-        authorization: `Bearer ${endpoint.bearer}`,
-      },
-      body: "{}",
-    });
-    assert.equal(transient.status, 200);
-    const body = (await transient.json()) as {
-      ok?: boolean;
-      value?: { availability?: string; reasons?: string[] };
-    };
-    assert.equal(body.ok, true);
-    assert.equal(body.value?.availability, "limited");
-    assert.ok((body.value?.reasons ?? []).length > 0);
-  } finally {
-    release();
-  }
-  const handle = await creating;
-  if (!handles.includes(handle)) handles.push(handle);
-  const ready = await handle.runtime.state();
-  assert.equal(ready.availability, "ready", JSON.stringify(ready));
-  assert.equal(ready.role, "manager");
-  assert.equal(ready.spaces.find((space) => space.id === ready.managerId)?.status, "running");
-  const again = await handle.runtime.state();
-  assert.equal(again.availability, "ready");
-  assert.equal(again.spaces.find((space) => space.id === again.managerId)?.status, "running");
-});
 
 
 afterEach(async () => {
@@ -515,7 +413,7 @@ function writeInterruptedPlan(
 function writeProfile(home: string, name: string, pkg: unknown = {}): void {
   const dir = join(home, "profiles", name);
   mkdirSync(dir, { recursive: true });
-  const record = pkg as { dependencies?: Record<string, string>; dsh?: { profile?: { bundles?: string[] } } };
+  const record = pkg as { dependencies?: Record<string, string>; dsh?: { profile?: Record<string, unknown> & { bundles?: string[] } } };
   const manifest = {
     ...record,
     dependencies: {
@@ -524,6 +422,7 @@ function writeProfile(home: string, name: string, pkg: unknown = {}): void {
     },
     dsh: {
       profile: {
+        ...(record.dsh?.profile ?? {}),
         bundles: [
           "@deepseek-ai/dsh-web-app",
           ...((record.dsh?.profile?.bundles ?? []).filter((item) => item !== "@deepseek-ai/dsh-web-app")),
@@ -651,12 +550,8 @@ function fakeMaintenance(): WorkbenchMaintenance {
       serviceEpoch: "a".repeat(64),
       stateRevision: "b".repeat(64),
     }),
-    execute: async () => ({ snapshotId: "snap-1" }),
+    execute: async () => undefined,
     plugins: async () => [{ id: "p", title: "p", packageName: "p", description: "", version: "1.0.0", installedIn: [], protected: false }],
-    snapshots: async () => [],
-    snapshot: async () => {
-      throw new Error("missing");
-    },
     runtimes: async () => [],
     backups: async () => [],
   };
@@ -852,7 +747,11 @@ test("HTTP rejects unknown method, unauthenticated calls, foreign origin, and ar
 });
 
 test("bootstrap exchanges a one-time token for the authority cookie and a clean URL", async () => {
-  const handle = await startSupervisor(tempHome());
+  const home = tempHome();
+  const assetRoot = join(home, "controlled-supervisor-assets");
+  mkdirSync(assetRoot, { recursive: true });
+  writeFileSync(join(assetRoot, "workbench-app.js"), "controlledWorkbenchAsset=true;\n");
+  const handle = await startSupervisor(home, { supervisorAssetRoot: assetRoot });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   const reuse = await fetch(handle.bootstrapUrl, { redirect: "manual" });
   await reuse.body?.cancel();
@@ -861,10 +760,104 @@ test("bootstrap exchanges a one-time token for the authority cookie and a clean 
   const page = await fetch(`${handle.origin}/`, { headers: { cookie }, redirect: "manual" });
   const html = await page.text();
   assert.equal(page.status, 200);
-  assert.match(html, /工作台入口|管理环境/);
+  assert.match(html, /id="dsh-spaces-workbench-config"/);
+  assert.match(html, /src="\/assets\/workbench-app\.js"/);
   assert.doesNotMatch(html, /token=/i);
   assert.equal(new URL(handle.origin).hostname, "127.0.0.1");
+  assert.match(page.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+  const unauthenticated = await fetch(`${handle.origin}/`, { redirect: "manual" });
+  await unauthenticated.body?.cancel();
+  assert.equal(unauthenticated.status, 401);
+  const assetDenied = await fetch(`${handle.origin}/assets/workbench-app.js`, { redirect: "manual" });
+  await assetDenied.body?.cancel();
+  assert.equal(assetDenied.status, 401);
+  const asset = await fetch(`${handle.origin}/assets/workbench-app.js`, { headers: { cookie } });
+  assert.equal(asset.status, 200);
+  assert.match(asset.headers.get("content-type") ?? "", /text\/javascript/);
+  assert.equal(await asset.text(), "controlledWorkbenchAsset=true;\n");
+  const channel = "ab".repeat(16);
+  const native = await fetch(`${handle.origin}/workbench/${channel}?native=1`, { headers: { cookie } });
+  const nativeHtml = await native.text();
+  assert.equal(native.status, 200);
+  assert.match(nativeHtml, /id="dsh-spaces-workbench-config"/);
+  assert.match(native.headers.get("content-security-policy") ?? "", /frame-ancestors 'self'/);
+  const crossSite = await fetch(`${handle.origin}/workbench/${channel}?native=1`, { headers: { cookie, "sec-fetch-site": "cross-site" } });
+  await crossSite.body?.cancel();
+  assert.equal(crossSite.status, 403);
+  const ungranted = await fetch(`${handle.origin}/workbench/${channel}`, { headers: { cookie } });
+  await ungranted.body?.cancel();
+  assert.equal(ungranted.status, 401);
+  const workbenchNoSession = await fetch(`${handle.origin}/workbench/${channel}?native=1`, { redirect: "manual" });
+  await workbenchNoSession.body?.cancel();
+  assert.equal(workbenchNoSession.status, 401);
+  const badChannel = await fetch(`${handle.origin}/workbench/not-a-channel?native=1`, { headers: { cookie } });
+  await badChannel.body?.cancel();
+  assert.equal(badChannel.status, 404);
+
+  const portalChannel = "cd".repeat(16);
+  const bearer = readFileSync(join(home, ".dsh-spaces-control", "host.bearer"), "utf8").trim();
+  const mintedPortal = await fetch(`${handle.origin}/internal/portal`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${bearer}`,
+      origin: handle.origin,
+    },
+    body: JSON.stringify({ parentOrigin: "http://127.0.0.1:19786", channel: portalChannel }),
+  });
+  assert.equal(mintedPortal.status, 200);
+  const portalTicket = ((await mintedPortal.json()) as { path: string }).path;
+  const portalBootstrap = await fetch(`${handle.origin}${portalTicket}`, { redirect: "manual" });
+  await portalBootstrap.body?.cancel();
+  assert.equal(portalBootstrap.status, 303);
+  const granted = await fetch(`${handle.origin}/workbench/${portalChannel}`, { headers: { cookie } });
+  const grantedHtml = await granted.text();
+  assert.equal(granted.status, 200);
+  assert.match(grantedHtml, /id="dsh-spaces-workbench-config"/);
+  assert.match(granted.headers.get("content-security-policy") ?? "", /frame-ancestors 'self' http:\/\/127\.0\.0\.1:19786/);
 });
+
+test("same-origin workbench authentication does not make the protected manager operable", async () => {
+  const handle = await startSupervisor(tempHome());
+  const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
+  const state = await api(handle.origin, cookie, "state");
+  assert.equal(state.status, 200);
+  assert.equal(state.body.ok, true);
+  const managerId = (state.body.value as { managerId: string }).managerId;
+  for (const method of ["detail", "view"] as const) {
+    const protectedRead = await api(handle.origin, cookie, method, { spaceId: managerId });
+    assert.equal(protectedRead.status, 200);
+    assert.equal(protectedRead.body.ok, false);
+    assert.equal(protectedRead.body.error?.code, "workbench/protected");
+  }
+  const start = await mutate(handle.origin, cookie, "submit", {
+    command: { kind: "space.start", spaceId: managerId },
+    requestId: "protected-manager-start",
+  });
+  assert.equal(start.body.ok, true, JSON.stringify(start.body));
+  const job = await waitJob(handle.origin, cookie, "protected-manager-start", "failed");
+  assert.equal((job as { error?: { code?: string } }).error?.code, "workbench/protected");
+});
+
+test("the workbench asset comes only from the selected supervisor component group", async () => {
+  const home = tempHome();
+  const payloadRoot = mkdtempSync(join(tmpdir(), "dsh-selected-asset-payload-"));
+  temps.push(payloadRoot);
+  const payload = writePayload(join(payloadRoot, "plugin"));
+  const handle = await startSupervisor(home, {
+    componentPayloadRoot: payload.payloadRootLib,
+    viewBridgeArtifact: join(payload.payloadRootLib, "view-bridge.tgz"),
+  });
+  const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
+  const asset = await fetch(`${handle.origin}/assets/workbench-app.js`, { headers: { cookie } });
+  assert.equal(asset.status, 200);
+  assert.equal(await asset.text(), "export {};\n");
+  rmSync(join(payload.packageRoot, "lib", "supervisor", "workbench-app.js"));
+  const missing = await fetch(`${handle.origin}/assets/workbench-app.js`, { headers: { cookie } });
+  await missing.body?.cancel();
+  assert.equal(missing.status, 503);
+});
+
 
 test("workspace origin cannot call management APIs; host bearer can", async () => {
   const home = tempHome();
@@ -906,7 +899,7 @@ test("workspace origin cannot call management APIs; host bearer can", async () =
   assert.equal(viaBody.ok, true);
 });
 
-test("viewEntry sends ordinary children through the origin-cluster entry and keeps the manager at root", async () => {
+test("viewEntry sends ordinary children through the origin-cluster entry and protects the virtual workbench", async () => {
   const epoch = "ab".repeat(32);
   const managerOrigin = "http://127.0.0.1:34001";
   const childOrigin = "http://127.0.0.1:34002";
@@ -937,11 +930,10 @@ test("viewEntry sends ordinary children through the origin-cluster entry and kee
   assert.equal("status" in child, false);
   if (!("status" in child)) assert.equal(child.location, `${childOrigin}${VIEW_ENTRY_PATH}`);
   const manager = await runtime.viewEntry("spaces-hub", "2", epoch);
-  assert.equal("status" in manager, false);
-  if (!("status" in manager)) assert.equal(manager.location, `${managerOrigin}/`);
+  assert.deepEqual(manager, { status: 409, message: "workbench/protected" });
 });
 
-test("role/identity guard does not overwrite an ordinary profile reserved as manager", async () => {
+test("a legacy ordinary profile reserved as manager is ignored and left unchanged", async () => {
   const home = tempHome();
   writeProfile(home, "spaces-hub", { dependencies: { "dsh-theme-plugin": "0.3.3" } });
   mkdirSync(join(home, ".dsh-spaces-control"), { recursive: true });
@@ -956,8 +948,8 @@ test("role/identity guard does not overwrite an ordinary profile reserved as man
   assert.equal(state.body.ok, true);
   const value = state.body.value as { availability: string; reasons: string[]; managerId: string };
   assert.equal(value.managerId, "spaces-hub");
-  assert.equal(value.availability, "limited");
-  assert.match(value.reasons.join(" "), /ordinary profile/i);
+  assert.equal(value.availability, "ready");
+  assert.equal(value.reasons.some((reason) => /ordinary profile/i.test(reason)), false);
   assert.equal(readFileSync(join(home, "profiles", "spaces-hub", "package.json"), "utf8"), before);
 });
 
@@ -988,7 +980,7 @@ test("maintenance polling preserves inventory during a Home swap and reads live 
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   const observed = await handle.runtime.state();
   const context = { serviceEpoch: observed.serviceEpoch, expectedRevision: observed.revision };
-  await handle.runtime.preview({ kind: "snapshot.create" }, context);
+  await handle.runtime.preview({ kind: "runtime.remove", version: "0.2.0" }, context);
   await handle.runtime.submit({ kind: "plan.execute", planId: "maint-plan" }, "inventory-swap", context);
   try {
     await waitUntil(async () => (await handle.runtime.job("inventory-swap")).phase === "stage", "maintenance stage");
@@ -1038,13 +1030,13 @@ test("jobs.submit is idempotent and maintenance preview is delegated", async () 
   await waitJob(handle.origin, cookie, "upd-1");
 
   const preview = await mutate(handle.origin, cookie, "preview", {
-    request: { kind: "snapshot.create" },
+    request: { kind: "runtime.remove", version: "0.2.0" },
   });
   assert.equal(preview.body.ok, true);
-  assert.deepEqual(delegated, ["snapshot.create"]);
+  assert.deepEqual(delegated, ["runtime.remove"]);
 });
 
-test("web stop does not force-kill and keeps the instance record", async () => {
+test("web stop escalates to owned-tree termination after a cooperative timeout", async () => {
   const home = tempHome();
   writeSpace(home, "alpha", { name: "space-alpha" }, { dshVersion: "0.2.0-rc.2" });
   const kinds: string[] = [];
@@ -1084,34 +1076,13 @@ test("web stop does not force-kill and keeps the instance record", async () => {
   const job = await api(handle.origin, cookie, "job", { id: "stop-noforce" });
   const value = job.body.value as { status: string; error?: { message?: string } };
   assert.equal(value.status, "failed");
-  assert.deepEqual(kinds, ["term"]);
+  assert.deepEqual(kinds.slice(0, 2), ["term", "kill"]);
   const state = await api(handle.origin, cookie, "state");
   const alpha = (state.body.value as { spaces: Array<{ id: string; status: string }> }).spaces.find((row) => row.id === "space-alpha");
   assert.ok(alpha);
   assert.notEqual(alpha.status, "stopped");
 });
 
-test("stable entry still responds after the manager process is gone", async () => {
-  const home = tempHome();
-  writeSpace(home, "alpha", { name: "space-alpha" }, { dshVersion: "0.2.0-rc.2" });
-  const handle = await startSupervisor(home);
-  const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
-  const started = await mutate(handle.origin, cookie, "submit", {
-    command: { kind: "space.start", spaceId: "space-alpha" },
-    requestId: "start-live",
-  });
-  assert.equal(started.body.ok, true, JSON.stringify(started.body));
-  await waitJob(handle.origin, cookie, "start-live");
-  for (const child of live.splice(0)) {
-    child.kill("SIGKILL");
-  }
-  const page = await fetch(`${handle.origin}/`, { headers: { cookie } });
-  const html = await page.text();
-  assert.equal(page.status, 200);
-  assert.match(html, /工作台入口|管理环境/);
-  const state = await api(handle.origin, cookie, "state");
-  assert.equal(state.body.ok, true);
-});
 
 test("busy home keeps a read-only entry and does not write the job store", async () => {
   const home = tempHome();
@@ -1289,7 +1260,8 @@ test("CLI accepts --cli as an alias of --bin and writes a private endpoint file"
   const page = await fetch(`${handle.origin}/`, { headers: { cookie } });
   const html = await page.text();
   assert.doesNotMatch(html, /检查并恢复|救援入口|需要恢复|recovery\.resume/);
-  assert.match(html, /查看错误详情|复制脱敏日志/);
+  assert.match(html, /id="dsh-spaces-workbench-config"/);
+  assert.match(html, /src="\/assets\/workbench-app\.js"/);
   assert.doesNotMatch(html, /接管运行权/);
   assert.doesNotMatch(html, /标记恢复完成/);
 });
@@ -1430,8 +1402,10 @@ test("recovery resume does not settle jobs or start the manager when pending rec
   assert.equal(readFileSync(join(home, ".dsh-spaces-control", "plugin-mutation.json"), "utf8"), mutation);
 });
 
-test("a dead transaction lock stays in place and recovery.resume is unsupported", async () => {
-  for (const pid of [2147483647, process.pid]) {
+test("a dead transaction lock is reclaimed while a live one still blocks", async () => {
+  const deadChild = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+  await new Promise<void>((resolve) => deadChild.once("exit", () => resolve()));
+  for (const [pid, liveOwner] of [[deadChild.pid!, false], [process.pid, true]] as const) {
     const home = tempHome();
     await new HomeLease(home).ensureManager();
     const lockDir = join(home, HOME_LOCK_DIR_NAME);
@@ -1439,16 +1413,18 @@ test("a dead transaction lock stays in place and recovery.resume is unsupported"
     const owner = JSON.stringify({ pid, nonce: "a".repeat(32), startedAt: new Date().toISOString(), label: "interrupted-restore" });
     writeFileSync(join(lockDir, HOME_LOCK_OWNER_FILE), owner);
     const handle = await startSupervisor(home, { createMaintenance: () => fakeMaintenance() });
-    const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
-    assert.equal((await handle.runtime.state()).writable, true);
-    await assertRecoveryResumeUnsupported(
-      handle.origin,
-      cookie,
-      [join(lockDir, HOME_LOCK_OWNER_FILE)],
-      `resume-lock-${pid}`,
-    );
-    assert.equal(existsSync(lockDir), true);
+    await handle.runtime.state();
+    assert.equal(existsSync(lockDir), liveOwner);
     assert.equal(existsSync(join(home, ".dsh-spaces-reclaim")), false);
+    if (liveOwner) {
+      const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
+      await assertRecoveryResumeUnsupported(
+        handle.origin,
+        cookie,
+        [join(lockDir, HOME_LOCK_OWNER_FILE)],
+        `resume-lock-${pid}`,
+      );
+    }
   }
 });
 
@@ -1526,6 +1502,7 @@ test("damaged registry reports failure and blocks mutations without replacing it
     const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
     const context = await handle.runtime.state();
     const registryPath = join(home, "hub", "spaces.json");
+    mkdirSync(join(home, "hub"), { recursive: true });
     writeFileSync(registryPath, damaged);
 
     const observed = await api(handle.origin, cookie, "state", {});
@@ -1556,6 +1533,7 @@ test("registry corruption is rejected before mutation even without a preceding s
   const handle = await startSupervisor(home);
   const context = await handle.runtime.state();
   const registryPath = join(home, "hub", "spaces.json");
+  mkdirSync(join(home, "hub"), { recursive: true });
   writeFileSync(registryPath, "{");
   await assert.rejects(handle.runtime.submit(
     { kind: "space.create", input: { name: "unaccepted" } }, "first-read-is-submit",
@@ -1608,93 +1586,45 @@ test("shutdown with unconfirmed final persistence keeps ownership and never anno
   assert.doesNotMatch(observedJob.error?.message ?? "", /operation was not accepted/i);
 });
 
-test("first startup clones the shipped preset into the manager without materializing web", async () => {
-  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src/adapters/node/workbench-supervisor.ts"), "utf8");
-  assert.doesNotMatch(
-    source,
-    /runBoundCli\(\[\s*"--profile",\s*"web",\s*"--from-default-profile",\s*"web"/,
-  );
-  assert.match(source, /"--from-default-profile",\s*"web"/);
 
+
+
+test("service shutdown stop failure invokes the fatal-exit hook without a ledger or release", async () => {
   const home = tempHome();
-  const calls: string[][] = [];
+  writeSpace(home, "alpha", { name: "space-alpha" }, { dshVersion: "0.2.0-rc.2" });
+  let normalExit = false;
+  let fatal: unknown;
   const handle = await startSupervisor(home, {
-    runCli: async (args) => {
-      const argv = [...args];
-      calls.push(argv);
-      const profile = argv[argv.indexOf("--profile") + 1] ?? "web";
-      if (profile === "web" && argv.includes("--from-default-profile")) {
-        return {
-          code: 1,
-          stdout: "",
-          stderr: "error: profile web is shipped and cannot be a custom profile target; omit --from-default-profile",
-        };
-      }
-      if (argv.includes("--from-default-profile")) {
-        writeProfile(home, profile, {
-          dependencies: { "dsh-spaces": "0.2.0" },
-          dsh: { profile: { bundles: ["dsh-spaces"] } },
-        });
-      } else if (profile === "web" && argv.includes("--dump-config")) {
-        writeProfile(home, "web");
-      }
-      return { code: 0, stdout: dumpText(profile), stderr: "" };
+    onNormalExit: () => { normalExit = true; },
+    onFatalExit: (error) => { fatal = error; },
+    processRuntime: {
+      spawn: spawnFixture("ok"),
+      prepareHome: async () => undefined,
+      gracefulWaitMs: 20,
+      forceWaitMs: 20,
+      readyTimeoutMs: 8_000,
+      fetchTimeoutMs: 1_000,
+      pollMs: 20,
+      kill: async () => { throw new Error("force-stop refused"); },
     },
   });
-  const state = await handle.runtime.state();
-  assert.notEqual(state.availability, "unavailable");
-  assert.deepEqual(
-    calls.find((args) => args[args.indexOf("--profile") + 1] === "web" && args.includes("--dump-config")),
-    undefined,
+  const startedState = await handle.runtime.state();
+  await handle.runtime.submit(
+    { kind: "space.start", spaceId: "space-alpha" },
+    "fatal-start-alpha",
+    { serviceEpoch: startedState.serviceEpoch, expectedRevision: startedState.revision },
   );
-  assert.equal(existsSync(join(home, "profiles", "web")), false);
-  assert.equal(
-    calls.some((args) => args[args.indexOf("--profile") + 1] === "web" && args.includes("--from-default-profile")),
-    false,
-  );
-  assert.ok(state.managerId);
-  assert.notEqual(state.managerId, "web");
-  assert.deepEqual(
-    calls.find((args) => args[args.indexOf("--profile") + 1] === state.managerId),
-    ["--profile", state.managerId, "--from-default-profile", "web", "--dump-config"],
-  );
-});
-
-test("manager bootstrap reads the manager dump-config once and reuses it for the loader sync", async () => {
-  const home = tempHome();
-  let dumpReads = 0;
-  const handle = await startSupervisor(home, {
-    dumpConfig: async (profile) => {
-      dumpReads += 1;
-      return dumpText(profile);
-    },
-  });
+  await waitUntil(async () => (await handle.runtime.job("fatal-start-alpha")).status === "succeeded", "fatal test child start");
   const state = await handle.runtime.state();
-  assert.ok(state.managerId);
-  assert.equal(dumpReads, 1);
-});
-
-test("a later launch without bootstrap still reads dump-config fresh for the loader", async () => {
-  const home = tempHome();
-  let dumpReads = 0;
-  const countingDump = async (profile: string) => {
-    dumpReads += 1;
-    return dumpText(profile);
-  };
-  const first = await startSupervisor(home, { dumpConfig: countingDump });
-  await first.close();
-  dumpReads = 0;
-  const second = await startSupervisor(home, { dumpConfig: countingDump });
-  const state = await second.runtime.state();
-  assert.ok(state.managerId);
-  assert.equal(dumpReads, 1);
-});
-
-test("ROOT: initialization starts the real manager lifecycle before normal entry", async () => {
-  const handle = await startSupervisor(tempHome());
-  const state = await handle.runtime.state();
-  assert.ok(state.managerId);
-  assert.equal(state.spaces.find(space => space.id === state.managerId)?.status, "running");
+  const context = { serviceEpoch: state.serviceEpoch, expectedRevision: state.revision };
+  const plan = await handle.runtime.preview({ kind: "service.shutdown" }, context);
+  await handle.runtime.submit({ kind: "plan.execute", planId: plan.id }, "fatal-shutdown", context);
+  await waitUntil(() => jobStatus(home, "fatal-shutdown") === "failed", "failed shutdown result");
+  await waitUntil(() => fatal !== undefined, "fatal exit hook");
+  assert.match(String(fatal), /force-stop refused|Owned processes could not be stopped/);
+  assert.equal(normalExit, false);
+  assert.equal(new HomeLease(home).inspect().held, true);
+  assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), false);
 });
 
 test("ROOT: failed child shutdown preserves exclusive run rights", async () => {
@@ -1703,9 +1633,9 @@ test("ROOT: failed child shutdown preserves exclusive run rights", async () => {
   const handle = await startSupervisor(home, { processRuntime: {
     spawn: spawnFixture("ok"),
     prepareHome: async () => undefined,
-    kill: async () => undefined,
+    kill: async () => { throw new Error("child stop refused"); },
     gracefulWaitMs: 30, forceWaitMs: 10,
-    readyTimeoutMs: 8000, pollMs: 20,
+    readyTimeoutMs: 8000, fetchTimeoutMs: 1000, pollMs: 20,
   } });
   const startedState = await handle.runtime.state();
   await handle.runtime.submit(
@@ -1714,54 +1644,86 @@ test("ROOT: failed child shutdown preserves exclusive run rights", async () => {
     { serviceEpoch: startedState.serviceEpoch, expectedRevision: startedState.revision },
   );
   await waitUntil(async () => (await handle.runtime.job("root-start")).status === "succeeded", "root start");
-  await assert.rejects(() => handle.close());
+  await assert.rejects(() => handle.close(), /Owned processes could not be stopped|child stop refused/);
   assert.equal(new HomeLease(home).inspect().held, true);
   assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), false);
 });
 
-for (const timeout of [false, true]) {
-  test(`service shutdown ${timeout ? "keeps its failed job and lease after late exit" : "waits beyond five seconds for its manager"}`, async () => {
-    const home = tempHome();
-    let requests = 0;
-    let normalExit = false;
-    const handle = await startSupervisor(home, {
-      onNormalExit: () => { normalExit = true; },
-      processRuntime: {
-        spawn: (args, options) => spawnFixture("ok")(args, { ...options, stdio: ["ignore", "pipe", "pipe", "ipc"] }),
-        prepareHome: async () => undefined,
-        ...(timeout ? { gracefulWaitMs: 20 } : {}),
-        readyTimeoutMs: 8_000,
-        kill: async (pid, kind) => {
-          assert.equal(kind, "term");
-          requests++;
-          const child = live.find(row => row.pid === pid)!;
-          await new Promise<void>((resolve, reject) => child.send(
-            { type: "fixture:stop", delay: timeout ? 500 : 6_000 },
-            error => error ? reject(error) : resolve(),
-          ));
-        },
-      },
+test("ROOT: initialization exposes a ready virtual workbench without spawning a DSH process", async () => {
+  const spawned: string[] = [];
+  const handle = await startSupervisor(tempHome(), { processRuntime: alignProcessRuntime(spawned) as ProcessRuntime });
+  const state = await handle.runtime.state();
+  assert.ok(state.managerId);
+  assert.equal(state.availability, "ready");
+  assert.deepEqual(spawned, []);
+  const row = state.spaces.find(space => space.id === state.managerId);
+  assert.equal(row?.status, "running");
+  assert.equal(row?.isHost, true);
+  assert.equal(row?.managed, true);
+  await assert.rejects(() => handle.runtime.view(state.managerId!), (error: unknown) => (error as { code?: string }).code === "workbench/protected");
+  await assert.rejects(() => handle.runtime.detail(state.managerId!), (error: unknown) => (error as { code?: string }).code === "workbench/protected");
+});
+
+test("a legacy interrupted manager bootstrap marker is archived without blocking startup", async () => {
+  const home = tempHome();
+  const control = join(home, ".dsh-spaces-control");
+  mkdirSync(control, { recursive: true });
+  writeFileSync(join(control, "manager-bootstrap.json"), "{interrupted");
+  const handle = await startSupervisor(home);
+  const state = await handle.runtime.state();
+  assert.equal(state.availability, "ready");
+  assert.equal(existsSync(join(control, "manager-bootstrap.json")), false);
+  const failures = readdirSync(join(control, "failures"));
+  assert.equal(failures.filter(name => name.startsWith("manager-bootstrap-")).length, 1);
+  assert.ok(state.reasons.some(reason => reason.includes("manager profile is no longer used")));
+});
+
+
+test("the workbench route returns 503 until the virtual surface is ready", async () => {
+  let origin = "http://127.0.0.1:9";
+  const base = fakeHttpRuntime(() => origin);
+  const runtime: WorkbenchHttpRuntime = {
+    ...base,
+    sessionCookie: () => "session",
+    sessionEquals: value => value === "session",
+    workbenchSurface: () => null,
+  };
+  const http = await startWorkbenchHttp(runtime, 0);
+  origin = http.origin;
+  try {
+    const channel = "ef".repeat(16);
+    const response = await fetch(`${http.origin}/workbench/${channel}?native=1`, {
+      headers: { cookie: `dsh-auth-test=session` },
     });
-    const state = await handle.runtime.state();
-    const context = { serviceEpoch: state.serviceEpoch, expectedRevision: state.revision };
-    const plan = await handle.runtime.preview({ kind: "service.shutdown" }, context);
-    await handle.runtime.submit({ kind: "plan.execute", planId: plan.id }, "slow-shutdown", context);
-    const jobFile = join(home, ".dsh-spaces-control", "jobs", "slow-shutdown.json");
-    await waitUntil(() => jobStatus(home, "slow-shutdown") === (timeout ? "failed" : "succeeded"), "durable shutdown result");
-    const saved = readFileSync(jobFile, "utf8");
-    if (timeout) {
-      await waitUntil(async () => (await handle.runtime.state()).spaces.find(row => row.id === state.managerId)?.status === "stopped", "late manager exit");
-      assert.equal(readFileSync(jobFile, "utf8"), saved);
-      assert.equal(new HomeLease(home).inspect().held, true);
-      assert.equal(normalExit, false);
-      await assert.rejects(() => handle.runtime.preview({ kind: "service.shutdown" }, context), /Stop failed/);
-    } else {
-      await waitUntil(() => normalExit, "normal exit");
-      assert.equal(new HomeLease(home).inspect().held, false);
-    }
-    assert.equal(requests, 1);
-  });
-}
+    await response.body?.cancel();
+    assert.equal(response.status, 503);
+  } finally {
+    await http.close();
+  }
+});
+
+test("a leftover manager process record is reported but does not block workbench readiness", async () => {
+  const home = tempHome();
+  const instances = join(home, ".dsh-spaces-control", "instances");
+  mkdirSync(instances, { recursive: true });
+  writeFileSync(join(instances, "spaces-hub.json"), `${JSON.stringify({
+    version: 1,
+    spaceId: "spaces-hub",
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    port: 34001,
+    generation: 1,
+    origin: "http://127.0.0.1:34001",
+  })}
+`);
+  const handle = await startSupervisor(home);
+  const state = await handle.runtime.state();
+  assert.equal(state.managerId, "spaces-hub");
+  assert.equal(state.availability, "ready");
+  assert.equal(state.spaces.find(space => space.id === state.managerId)?.status, "running");
+  assert.ok(state.reasons.some(reason => reason.includes("leftover manager process")));
+});
+
 
 test("submit without context is rejected and old epoch cannot mutate", async () => {
   const home = tempHome();
@@ -1921,54 +1883,23 @@ function writePayload(pluginRoot: string, marker = "payload"): ValidatedComponen
     ["lib/client.js", "export {};\n"],
     ["lib/supervisor/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.supervisor)],
     ["lib/supervisor/index.js", "export {};\n"],
-    ["lib/supervisor/snapshot-worker.mjs", "export {};\n"],
+    ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],
+    ["lib/supervisor/workbench-app.js", "export {};\n"],
     ["lib/view-bridge/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES["view-bridge"], true)],
     ["lib/view-bridge/cordis.patch.yml", `- insert:\n    - id: dsh-spaces-view-bridge\n      name: '${COMPONENT_PAYLOAD_PACKAGES["view-bridge"]}'\n      config: {}\n- id: settings\n  disabled: true\n- insert:\n    - id: dsh-spaces-settings\n      name: '${COMPONENT_PAYLOAD_PACKAGES["view-bridge"]}/settings'\n`],
     ["lib/view-bridge/lib/index.js", "export {};\n"],
     ["lib/view-bridge/lib/client.js", "export {};\n"],
     ["lib/view-bridge/lib/settings.js", "export {};\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
-    ["lib/browser/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.browser)],
-    ["lib/browser/cordis.patch.yml", "browser: dummy\n"],
-    ["lib/browser/lib/index.js", "export {};\n"],
-    ["lib/browser/lib/client.js", "export {};\n"],
-    ["lib/browser/lib/typert.host.js", "export {};\n"],
     ["lib/space-control.js", "export {};\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/package.json", `${JSON.stringify({ name: "playwright-core", version: "1.62.1" })}\n`],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.mjs", "export {};\n"],
-    ["lib/supervisor/ui-engine/node_modules/playwright-core/index.js", "module.exports = {};\n"],
   ];
   for (const [rel, content] of files) {
     const abs = join(pluginRoot, rel);
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, content);
   }
+  writeViewBridgeArchive(join(pluginRoot, "lib"));
   return writeComponentPayloadManifest(join(pluginRoot, "lib"));
-}
-
-function packNpmTar(sourceDir: string, destTgz: string): string {
-  const staging = mkdtempSync(join(tmpdir(), "dsh-align-tar-"));
-  cpSync(sourceDir, join(staging, "package"), { recursive: true });
-  const tar = process.platform === "win32"
-    ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
-    : "tar";
-  const packed = spawnSync(tar, ["-czf", destTgz, "-C", staging, "package"], { encoding: "utf8" });
-  if (packed.status !== 0) {
-    throw new Error(packed.stderr || packed.stdout || "tar pack failed");
-  }
-  return destTgz;
-}
-
-function packPayloadArtifacts(
-  payload: ValidatedComponentPayload,
-  destDir: string,
-): { pluginArtifact: string; viewBridgeArtifact: string; browserArtifact: string } {
-  mkdirSync(destDir, { recursive: true });
-  return {
-    pluginArtifact: packNpmTar(payload.packageRoot, join(destDir, "plugin.tgz")),
-    viewBridgeArtifact: packNpmTar(join(payload.packageRoot, "lib", "view-bridge"), join(destDir, "view.tgz")),
-    browserArtifact: packNpmTar(join(payload.packageRoot, "lib", "browser"), join(destDir, "browser.tgz")),
-  };
 }
 
 function alignProcessRuntime(spawned: string[]): Partial<ProcessRuntime> {
@@ -1997,250 +1928,12 @@ function alignProcessRuntime(spawned: string[]): Partial<ProcessRuntime> {
   };
 }
 
-test("startup aligns a mismatched manager plugin once before the manager starts", async () => {
-  const home = tempHome();
-  writeProfile(home, "spaces-hub", {
-    dependencies: { "dsh-spaces": "0.2.0" },
-    dsh: { profile: { bundles: ["dsh-spaces", "@dsh-spaces/view-bridge"] } },
-  });
-  writeManagerRecord(home);
-  const payload = writePayload(mkdtempSync(join(tmpdir(), "dsh-align-payload-")), "aligned");
-  const stale = writePayload(mkdtempSync(join(tmpdir(), "dsh-align-stale-")), "stale");
-  installManagerModules(home, payload, stale.packageRoot);
-  const artifacts = packPayloadArtifacts(payload, join(home, "artifacts"));
-  let installs = 0;
-  const spawned: string[] = [];
-  const specs: string[] = [];
-  const handle = await startSupervisor(home, {
-    bin: writeFakeCliWithWebApp(home),
-    componentPayloadRoot: payload.payloadRootLib,
-    ...artifacts,
-    dumpConfig: async (profile) => profile === "spaces-hub" ? alphaDump(profile) : dumpText(profile),
-    processRuntime: alignProcessRuntime(spawned),
-    pluginAdd: async (addedHome, profile, spec) => {
-      specs.push(basename(spec));
-      if (!spec.includes("dsh-spaces-plugin")) return;
-      installs += 1;
-      cpSync(payload.packageRoot, join(addedHome, "profiles", profile, "node_modules", "dsh-spaces"), { recursive: true });
-    },
-  });
-  const state = await handle.runtime.state();
-  const artifactDigest = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex").slice(0, 20);
-  assert.deepEqual(specs.sort(), [
-    `dsh-spaces-plugin-${artifactDigest(artifacts.pluginArtifact)}.tgz`,
-  ].sort());
-  assert.equal(state.role, "manager");
-  assert.equal(installs, 1);
-  assert.equal(state.spaces.find((space) => space.id === state.managerId)?.status, "running", state.reasons.join(" | "));
-  assert.ok(state.managerId && spawned.includes(state.managerId));
-});
 
-test("legacy manager identity blocks package alignment without installing a second manager package", async () => {
-  const home = tempHome();
-  writeProfile(home, "spaces-hub", {
-    dependencies: { "@dsh-spaces/plugin": "0.5.0" },
-    dsh: { profile: { bundles: ["@dsh-spaces/plugin"] } },
-  });
-  writeManagerRecord(home);
-  const manifestPath = join(home, "profiles", "spaces-hub", "package.json");
-  const before = readFileSync(manifestPath, "utf8");
-  const payload = writePayload(mkdtempSync(join(tmpdir(), "dsh-rename-payload-")), "renamed");
-  const artifacts = packPayloadArtifacts(payload, join(home, "artifacts"));
-  const spawned: string[] = [];
-  let installs = 0;
-  const handle = await startSupervisor(home, {
-    bin: writeFakeCliWithWebApp(home),
-    componentPayloadRoot: payload.payloadRootLib,
-    ...artifacts,
-    dumpConfig: async (profile) => profile === "spaces-hub" ? alphaDump(profile) : dumpText(profile),
-    processRuntime: alignProcessRuntime(spawned),
-    pluginAdd: async () => { installs++; },
-  });
-  const state = await handle.runtime.state();
-  assert.equal(state.role, "manager");
-  assert.ok(state.reasons.some(reason => reason.includes("still declares @dsh-spaces/plugin")));
-  assert.equal(installs, 0);
-  assert.deepEqual(spawned, []);
-  assert.equal(readFileSync(manifestPath, "utf8"), before);
-});
 
-test("startup skips the manager plugin align when the installed payload matches", async () => {
-  const home = tempHome();
-  writeProfile(home, "spaces-hub", {
-    dependencies: { "dsh-spaces": "0.2.0" },
-    dsh: { profile: { bundles: ["dsh-spaces", "@dsh-spaces/view-bridge"] } },
-  });
-  writeManagerRecord(home);
-  const payload = writePayload(mkdtempSync(join(tmpdir(), "dsh-align-same-")), "same");
-  installManagerModules(home, payload, payload.packageRoot);
-  const artifacts = packPayloadArtifacts(payload, join(home, "artifacts"));
-  let installs = 0;
-  const handle = await startSupervisor(home, {
-    bin: writeFakeCliWithWebApp(home),
-    componentPayloadRoot: payload.payloadRootLib,
-    ...artifacts,
-    dumpConfig: async (profile) => profile === "spaces-hub" ? alphaDump(profile) : dumpText(profile),
-    pluginAdd: async (_addedHome, _profile, spec) => {
-      if (spec.includes("dsh-spaces-plugin")) installs += 1;
-    },
-  });
-  const state = await handle.runtime.state();
-  assert.equal(installs, 0);
-  assert.equal(state.spaces.find((space) => space.id === state.managerId)?.status, "running", state.reasons.join(" | "));
-});
 
-test("a matching manager plugin does not block alignment of a drifted manager view bridge", async () => {
-  const home = tempHome();
-  writeProfile(home, "spaces-hub", {
-    dependencies: { "dsh-spaces": "0.2.0" },
-    dsh: { profile: { bundles: ["dsh-spaces", "@dsh-spaces/view-bridge"] } },
-  });
-  writeManagerRecord(home);
-  const payload = writePayload(mkdtempSync(join(tmpdir(), "dsh-align-drift-")), "drift");
-  installManagerModules(home, payload, payload.packageRoot);
-  writeFileSync(join(home, "profiles", "spaces-hub", "node_modules", "@dsh-spaces", "view-bridge", "lib", "index.js"), "drifted;\n");
-  const artifacts = packPayloadArtifacts(payload, join(home, "artifacts"));
-  const specs: string[] = [];
-  const handle = await startSupervisor(home, {
-    bin: writeFakeCliWithWebApp(home),
-    componentPayloadRoot: payload.payloadRootLib,
-    ...artifacts,
-    dumpConfig: async (profile) => profile === "spaces-hub" ? alphaDump(profile) : dumpText(profile),
-    pluginAdd: async (addedHome, profile, spec) => {
-      specs.push(basename(spec));
-      if (spec.includes("dsh-spaces-view-bridge")) {
-        cpSync(join(payload.payloadRootLib, "view-bridge"), join(addedHome, "profiles", profile, "node_modules", "@dsh-spaces", "view-bridge"), { recursive: true });
-      }
-    },
-  });
-  const state = await handle.runtime.state();
-  const artifactDigest = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex").slice(0, 20);
-  assert.deepEqual(specs, [`dsh-spaces-view-bridge-${artifactDigest(artifacts.viewBridgeArtifact)}.tgz`]);
-  assert.equal(state.spaces.find((space) => space.id === state.managerId)?.status, "running", state.reasons.join(" | "));
-});
 
-test("startup blocks and does not start the manager when the align cannot be verified", async () => {
-  const home = tempHome();
-  writeProfile(home, "spaces-hub", {
-    dependencies: { "dsh-spaces": "0.2.0" },
-    dsh: { profile: { bundles: ["dsh-spaces", "@dsh-spaces/view-bridge"] } },
-  });
-  writeManagerRecord(home);
-  const payload = writePayload(mkdtempSync(join(tmpdir(), "dsh-align-fail-")), "failing");
-  const stale = writePayload(mkdtempSync(join(tmpdir(), "dsh-align-fail-stale-")), "stale");
-  installManagerModules(home, payload, stale.packageRoot);
-  const artifacts = packPayloadArtifacts(payload, join(home, "artifacts"));
-  let installs = 0;
-  const spawned: string[] = [];
-  const handle = await startSupervisor(home, {
-    bin: writeFakeCliWithWebApp(home),
-    componentPayloadRoot: payload.payloadRootLib,
-    ...artifacts,
-    dumpConfig: async (profile) => profile === "spaces-hub" ? alphaDump(profile) : dumpText(profile),
-    processRuntime: alignProcessRuntime(spawned),
-    pluginAdd: async (_addedHome, _profile, spec) => {
-      if (spec.includes("dsh-spaces-plugin")) installs += 1;
-    },
-  });
-  const state = await handle.runtime.state();
-  assert.equal(installs, 1);
-  assert.ok(state.reasons.some((reason) => reason.includes("manager plugin could not be aligned")));
-  assert.notEqual(state.spaces.find((space) => space.id === state.managerId)?.status, "running");
-  assert.equal(state.managerId && spawned.includes(state.managerId), false);
-  const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
-  const submitted = await mutate(handle.origin, cookie, "submit", {
-    command: { kind: "space.start", spaceId: state.managerId! },
-    requestId: "start-unaligned-manager",
-  });
-  assert.equal(submitted.body.ok, true);
-  const job = await waitJob(handle.origin, cookie, (submitted.body.value as { id: string }).id, "failed");
-  assert.equal(job.status, "failed");
-  assert.match(job.error?.message ?? job.message ?? "", /manager plugin could not be aligned/);
-  assert.equal(installs, 1, "a rejected start does not repeat the alignment attempt");
-  assert.equal(spawned.includes(state.managerId!), false);
-});
 
-test("same-coordinate drift adds the alternate archive once and keeps the drifted tree", async () => {
-  const home = tempHome();
-  writeProfile(home, "spaces-hub", {
-    dependencies: { "dsh-spaces": "0.2.0" },
-    dsh: { profile: { bundles: ["dsh-spaces", "@dsh-spaces/view-bridge"] } },
-  });
-  const payload = writePayload(mkdtempSync(join(tmpdir(), "dsh-align-r1-")), "fresh");
-  const stale = writePayload(mkdtempSync(join(tmpdir(), "dsh-align-r1-stale-")), "stale");
-  installManagerModules(home, payload, stale.packageRoot);
-  const artifacts = packPayloadArtifacts(payload, join(home, "artifacts"));
-  const digest = createHash("sha256").update(readFileSync(artifacts.pluginArtifact)).digest("hex").slice(0, 20);
-  const id = `dsh-spaces-plugin-${digest}`;
-  const canonical = archiveAbsPath(home, id);
-  mkdirSync(dirname(canonical), { recursive: true });
-  writeFileSync(canonical, readFileSync(artifacts.pluginArtifact));
-  const canonicalBytes = readFileSync(canonical);
-  const drifted = join(home, "profiles", "spaces-hub", "node_modules", "dsh-spaces", "lib", "index.js");
-  const driftedBytes = Buffer.from("drifted-bytes;\n");
-  writeFileSync(drifted, driftedBytes);
-  const pkgPath = join(home, "profiles", "spaces-hub", "package.json");
-  const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { dependencies: Record<string, string> };
-  pkg.dependencies["dsh-spaces"] = `file:${canonical.replaceAll("\\", "/")}`;
-  writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
-  writeManagerRecord(home);
-  const added: Array<{ spec: string; force?: boolean }> = [];
-  const handle = await startSupervisor(home, {
-    bin: writeFakeCliWithWebApp(home),
-    componentPayloadRoot: payload.payloadRootLib,
-    ...artifacts,
-    dumpConfig: async (profile) => profile === "spaces-hub" ? alphaDump(profile) : dumpText(profile),
-    pluginAdd: async (_addedHome, _profile, spec, options) => {
-      added.push({ spec, force: options?.force });
-    },
-  });
-  const state = await handle.runtime.state();
-  assert.deepEqual(added.map((item) => basename(item.spec)), [`${id}-r1.tgz`]);
-  assert.equal(added[0]?.force, undefined);
-  assert.equal(readFileSync(drifted).equals(driftedBytes), true);
-  assert.equal(readFileSync(canonical).equals(canonicalBytes), true);
-  assert.equal(existsSync(archiveAbsPath(home, `${id}-r1`)), true);
-  const installed = JSON.parse(readFileSync(join(home, "profiles", "spaces-hub", "node_modules", "dsh-spaces", "package.json"), "utf8")) as { name: string; version: string };
-  assert.equal(installed.name, "dsh-spaces");
-  assert.equal(installed.version, "0.2.0");
-  assert.notEqual(state.spaces.find((space) => space.id === state.managerId)?.status, "running");
-  assert.ok(state.reasons.some((reason) => reason.includes("manager plugin could not be aligned")));
-});
 
-test("a malformed manager manifest fails alignment before plugin add", async () => {
-  const home = tempHome();
-  writeProfile(home, "spaces-hub", {
-    dependencies: { "dsh-spaces": "0.2.0" },
-    dsh: { profile: { bundles: ["dsh-spaces", "@dsh-spaces/view-bridge"] } },
-  });
-  writeManagerRecord(home);
-  const payload = writePayload(mkdtempSync(join(tmpdir(), "dsh-align-bad-manifest-")), "bad");
-  const stale = writePayload(mkdtempSync(join(tmpdir(), "dsh-align-bad-manifest-stale-")), "stale");
-  installManagerModules(home, payload, stale.packageRoot);
-  const artifacts = packPayloadArtifacts(payload, join(home, "artifacts"));
-  const pkgPath = join(home, "profiles", "spaces-hub", "package.json");
-  const drifted = join(home, "profiles", "spaces-hub", "node_modules", "dsh-spaces", "lib", "index.js");
-  const driftedBytes = readFileSync(drifted);
-  writeFileSync(pkgPath, `${JSON.stringify({
-    dependencies: null,
-    dsh: { profile: { bundles: ["dsh-spaces", "@dsh-spaces/view-bridge"] } },
-  })}\n`);
-  let installs = 0;
-  const handle = await startSupervisor(home, {
-    bin: writeFakeCliWithWebApp(home),
-    componentPayloadRoot: payload.payloadRootLib,
-    ...artifacts,
-    dumpConfig: async (profile) => profile === "spaces-hub" ? alphaDump(profile) : dumpText(profile),
-    pluginAdd: async () => {
-      installs += 1;
-    },
-  });
-  const state = await handle.runtime.state();
-  assert.equal(installs, 0);
-  assert.equal(readFileSync(drifted).equals(driftedBytes), true);
-  assert.notEqual(state.spaces.find((space) => space.id === state.managerId)?.status, "running");
-  assert.ok(state.reasons.some((reason) => reason.includes("could not be read")));
-});
 
 test("registered spaces keep their pin; unregistered profiles and stale meta stay unpinned", async () => {
   const home = tempHome();
@@ -2278,7 +1971,7 @@ test("registered spaces keep their pin; unregistered profiles and stale meta sta
 
 test("a create following the main space fails in prepare when no main space is connected", async () => {
   const home = tempHome();
-  const handle = await startSupervisor(home, { runtimeRoot: join(home, "runtimes"), snapshotWorkerFile: writeFakeRuntimeWorker(home) });
+  const handle = await startSupervisor(home, { runtimeRoot: join(home, "runtimes"), runtimeInstallWorkerFile: writeFakeRuntimeWorker(home) });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   await mutate(handle.origin, cookie, "submit", {
     command: { kind: "space.create", input: { name: "follows-main" } },
@@ -2295,7 +1988,7 @@ test("a new space pins the host DSH version", async () => {
   const runtimeRoot = join(home, "runtimes");
   const handle = await startSupervisor(home, {
     runtimeRoot,
-    snapshotWorkerFile: writeFakeRuntimeWorker(home),
+    runtimeInstallWorkerFile: writeFakeRuntimeWorker(home),
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   const created = await mutate(handle.origin, cookie, "submit", {
@@ -2316,7 +2009,7 @@ test("a new space pins the host DSH version", async () => {
   assert.equal(meta?.dshVersion, "0.2.0-rc.2");
 });
 
-test("spaces pinned to different installed runtimes spawn with their own binaries; the manager uses the host CLI", async () => {
+test("spaces pinned to different installed runtimes spawn with their own binaries while the virtual workbench spawns no process", async () => {
   const home = tempHome();
   writeSpace(home, "alpha", {}, { dshVersion: "0.2.0-rc.2" });
   writeSpace(home, "beta", {}, { dshVersion: "0.9.9" });
@@ -2353,7 +2046,7 @@ test("spaces pinned to different installed runtimes spawn with their own binarie
   });
   const state = await handle.runtime.state();
   assert.ok(state.managerId);
-  assert.equal(spawned.find((row) => row.profile === state.managerId)?.bin, hostBin);
+  assert.equal(spawned.some((row) => row.profile === state.managerId), false);
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   await mutate(handle.origin, cookie, "submit", {
     command: { kind: "space.start", spaceId: "space-alpha" },
@@ -2635,34 +2328,10 @@ test("runtime.upgrade previews are rejected as unsupported", async () => {
   assert.equal(preview.body.error?.code, "workbench/unsupported");
 });
 
-test("startup performs no official plugin installs on the manager", async () => {
-  const home = tempHome();
-  writeProfile(home, "spaces-hub", {
-    dependencies: { "dsh-spaces": "0.2.0" },
-    dsh: { profile: { bundles: ["dsh-spaces", "@dsh-spaces/view-bridge"] } },
-  });
-  writeManagerRecord(home);
-  const payload = writePayload(mkdtempSync(join(tmpdir(), "dsh-official-payload-")), "official");
-  installManagerModules(home, payload, payload.packageRoot);
-  const artifacts = packPayloadArtifacts(payload, join(home, "artifacts"));
-  const specs: string[] = [];
-  const handle = await startSupervisor(home, {
-    bin: writeFakeCliWithWebApp(home),
-    componentPayloadRoot: payload.payloadRootLib,
-    ...artifacts,
-    dumpConfig: async (profile) => profile === "spaces-hub" ? alphaDump(profile) : dumpText(profile),
-    pluginAdd: async (_addedHome, _profile, spec) => {
-      specs.push(spec);
-    },
-  });
-  const state = await handle.runtime.state();
-  assert.equal(specs.filter((spec) => spec.startsWith("@deepseek-ai/")).length, 0);
-  assert.equal(state.spaces.find((space) => space.id === state.managerId)?.status, "running", state.reasons.join(" | "));
-});
 
 test("bridge packages declare peer ranges covering the supported DSH minimum", () => {
   const root = dirname(fileURLToPath(import.meta.url));
-  for (const name of ["view-bridge", "browser"]) {
+  for (const name of ["view-bridge"]) {
     const pkg = JSON.parse(
       readFileSync(join(root, "..", "..", "packages", name, "package.json"), "utf8"),
     ) as { peerDependencies?: Record<string, string> };
@@ -2708,11 +2377,11 @@ test("a create that installs a missing runtime reports the install phase and res
   const runtimeRoot = join(home, "runtimes");
   const handle = await startSupervisor(home, {
     runtimeRoot,
-    snapshotWorkerFile: writeFakeRuntimeWorker(home),
+    runtimeInstallWorkerFile: writeFakeRuntimeWorker(home),
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   const submittedResponse = await mutate(handle.origin, cookie, "submit", {
-    command: { kind: "space.create", input: { name: "fresh-space", displayName: "Fresh", icon: "whale", modelSource: "local", baseVersion: "0.9.9" } },
+    command: { kind: "space.create", input: { name: "fresh-space", displayName: "Fresh", icon: "whale", modelSource: "local", base: "web", baseVersion: "0.9.9" } },
     requestId: "create-install",
   });
   const submittedBody = submittedResponse.body as { ok?: boolean; value?: { subject?: { displayName: string; icon?: string }; status: string }; error?: { code: string; message: string } };
@@ -2751,11 +2420,11 @@ test("a space.start submitted mid-install queues cleanly behind space.create and
   writeSpace(home, "running-one", {}, { dshVersion: "0.2.0-rc.2" });
   const handle = await startSupervisor(home, {
     runtimeRoot,
-    snapshotWorkerFile: writeFakeRuntimeWorker(home, true),
+    runtimeInstallWorkerFile: writeFakeRuntimeWorker(home, true),
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   await mutate(handle.origin, cookie, "submit", {
-    command: { kind: "space.create", input: { name: "gate-space", modelSource: "local", baseVersion: "0.9.9" } },
+    command: { kind: "space.create", input: { name: "gate-space", modelSource: "local", base: "web", baseVersion: "0.9.9" } },
     requestId: "create-gate",
   });
   // Wait until the create is inside the install; the new space does not exist yet.
@@ -2790,7 +2459,7 @@ test("a create on the host runtime installs that version into the store and pins
   const runtimeRoot = join(home, "runtimes");
   const handle = await startSupervisor(home, {
     runtimeRoot,
-    snapshotWorkerFile: writeFakeRuntimeWorker(home),
+    runtimeInstallWorkerFile: writeFakeRuntimeWorker(home),
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   await mutate(handle.origin, cookie, "submit", {
@@ -2816,7 +2485,7 @@ test("space-scoped lifecycle plans execute across unrelated space mutations and 
   const handle = await startSupervisor(home, {
     now: () => new Date(nowMs),
     runtimeRoot,
-    snapshotWorkerFile: writeFakeRuntimeWorker(home, true),
+    runtimeInstallWorkerFile: writeFakeRuntimeWorker(home, true),
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
   await mutate(handle.origin, cookie, "submit", {
@@ -2840,7 +2509,7 @@ test("space-scoped lifecycle plans execute across unrelated space mutations and 
 
   // Block the queue with a gated create on gamma, submit alpha's plan while fresh, then advance clock past 5m TTL.
   await mutate(handle.origin, cookie, "submit", {
-    command: { kind: "space.create", input: { name: "gamma", modelSource: "local", baseVersion: "0.9.9" } },
+    command: { kind: "space.create", input: { name: "gamma", modelSource: "local", base: "web", baseVersion: "0.9.9" } },
     requestId: "create-gamma",
   });
   let observedInstall = false;
@@ -3036,7 +2705,7 @@ test("a preseeded clean-stop ledger resumes registered running spaces once and i
   assert.equal(state.jobs.some((job) => job.requestId.startsWith("auto-resume-")), true);
 });
 
-test("restoreRunningSpacesOnLaunch false ignores but consumes the clean-stop ledger", async () => {
+test("restoreRunningSpacesOnLaunch false keeps the ledger and preserves its untried spaces", async () => {
   const home = tempHome();
   const alpha = writeSpace(home, "setting-alpha", { name: "space-setting-alpha" }, { dshVersion: "0.2.0-rc.2" });
   seedCleanStopLedger(home, [alpha]);
@@ -3045,17 +2714,45 @@ test("restoreRunningSpacesOnLaunch false ignores but consumes the clean-stop led
   const handle = await startSupervisor(home);
   const state = await handle.runtime.state();
   assert.equal(state.spaces.find((space) => space.id === alpha)?.status, "stopped");
-  assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), false);
+  assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), true);
+  await handle.close();
+  assert.deepEqual(readCleanStopLedger(home)?.runningSpaceIds, [alpha]);
 });
 
-test("resume mode none starts nothing and consumes the clean-stop ledger", async () => {
+test("resume mode none keeps the ledger and preserves its untried spaces", async () => {
   const home = tempHome();
   const alpha = writeSpace(home, "none-alpha", { name: "space-none-alpha" }, { dshVersion: "0.2.0-rc.2" });
   seedCleanStopLedger(home, [alpha]);
   const handle = await startSupervisor(home, { resumeMode: "none" });
   const state = await handle.runtime.state();
   assert.equal(state.spaces.find((space) => space.id === alpha)?.status, "stopped");
-  assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), false);
+  assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), true);
+  await handle.close();
+  assert.deepEqual(readCleanStopLedger(home)?.runningSpaceIds, [alpha]);
+});
+
+test("a space manually started and stopped in none mode is no longer untried", async () => {
+  const home = tempHome();
+  const alpha = writeSpace(home, "manual-alpha", { name: "space-manual-alpha" }, { dshVersion: "0.2.0-rc.2" });
+  seedCleanStopLedger(home, [alpha]);
+  const handle = await startSupervisor(home, { resumeMode: "none" });
+  const state = await handle.runtime.state();
+  const context = { serviceEpoch: state.serviceEpoch, expectedRevision: state.revision };
+  await handle.runtime.submit({ kind: "space.start", spaceId: alpha }, "manual-start", context);
+  await waitUntil(async () => (await handle.runtime.job("manual-start")).status === "succeeded", "manual start");
+  const stoppedState = await handle.runtime.state();
+  const stopPlan = await handle.runtime.preview(
+    { kind: "space.stop", spaceId: alpha },
+    { serviceEpoch: stoppedState.serviceEpoch, expectedRevision: stoppedState.revision },
+  );
+  await handle.runtime.submit(
+    { kind: "plan.execute", planId: stopPlan.id },
+    "manual-stop",
+    { serviceEpoch: stoppedState.serviceEpoch, expectedRevision: stoppedState.revision },
+  );
+  await waitUntil(async () => (await handle.runtime.job("manual-stop")).status === "succeeded", "manual stop");
+  await handle.close();
+  assert.deepEqual(readCleanStopLedger(home)?.runningSpaceIds, []);
 });
 
 test("running-and-policy dedupes startup targets in registry order and records one failure", async () => {
@@ -3122,7 +2819,64 @@ test("a corrupt clean-stop ledger is preserved and reported without ledger resum
   assert.ok(error.indexOf("JSON is invalid") < error.indexOf("restoreRunningSpacesOnLaunch is invalid"), "the ledger rejection stays before the settings failure");
 });
 
-test("maintenance evidence leaves the clean-stop ledger completely untouched", async () => {
+test("an interrupted plugin mutation journal is archived at startup without blocking Home", async () => {
+  const home = tempHome();
+  const alpha = writeSpace(home, "interrupted-alpha", { name: "space-interrupted-alpha" }, { dshVersion: "0.2.0-rc.2" });
+  const controlDir = join(home, ".dsh-spaces-control");
+  mkdirSync(controlDir, { recursive: true });
+  writeFileSync(join(controlDir, "plugin-mutation.json"), `${JSON.stringify({
+    schemaVersion: 1,
+    phase: "mutating",
+    planId: "plan-interrupted",
+    spaceIds: [alpha],
+    expected: [{ spaceId: alpha, action: "install", packageName: "dsh-outline" }],
+    startedAt: "2026-01-01T00:00:00.000Z",
+  }, null, 2)}
+`);
+  const handle = await startSupervisor(home);
+  const state = await handle.runtime.state();
+  assert.equal(state.availability, "ready");
+  assert.equal(existsSync(join(controlDir, "plugin-mutation.json")), false);
+  const failures = join(controlDir, "failures");
+  const archived = readdirSync(failures).filter((name) => name.startsWith("plugin-mutation-"));
+  assert.equal(archived.length, 1);
+  const journal = JSON.parse(readFileSync(join(failures, archived[0], "plugin-mutation.json"), "utf8"));
+  assert.equal(journal.phase, "failed");
+  assert.deepEqual(journal.spaceIds, [alpha]);
+  assert.equal(state.reasons.some((reason) => reason.includes("Plugin change for") && reason.includes(archived[0])), true);
+});
+
+test("a live Home operation lock keeps interrupted plugin mutation evidence in place", async () => {
+  const home = tempHome();
+  const alpha = writeSpace(home, "locked-alpha", { name: "space-locked-alpha" }, { dshVersion: "0.2.0-rc.2" });
+  const controlDir = join(home, ".dsh-spaces-control");
+  mkdirSync(controlDir, { recursive: true });
+  const journalPath = join(controlDir, "plugin-mutation.json");
+  writeFileSync(journalPath, `${JSON.stringify({
+    schemaVersion: 1,
+    phase: "mutating",
+    planId: "plan-locked",
+    spaceIds: [alpha],
+    expected: [{ spaceId: alpha, action: "install", packageName: "dsh-outline" }],
+    startedAt: "2026-01-01T00:00:00.000Z",
+  }, null, 2)}
+`);
+  const lockDir = join(home, HOME_LOCK_DIR_NAME);
+  mkdirSync(lockDir);
+  writeFileSync(join(lockDir, HOME_LOCK_OWNER_FILE), JSON.stringify({
+    pid: process.pid,
+    nonce: "b".repeat(32),
+    startedAt: new Date().toISOString(),
+    label: "live-maintenance",
+  }));
+  const handle = await startSupervisor(home, { createMaintenance: () => fakeMaintenance() });
+  const state = await handle.runtime.state();
+  assert.equal(state.availability, "limited");
+  assert.equal(existsSync(journalPath), true);
+  assert.equal(existsSync(join(controlDir, "failures")), false);
+});
+
+test("a space-scoped leftover leaves Home writable and the clean-stop ledger untouched", async () => {
   const home = tempHome();
   const alpha = writeSpace(home, "maintenance-alpha", { name: "space-maintenance-alpha" }, { dshVersion: "0.2.0-rc.2" });
   const instances = join(home, ".dsh-spaces-control", "instances");
@@ -3139,10 +2893,10 @@ test("maintenance evidence leaves the clean-stop ledger completely untouched", a
   seedCleanStopLedger(home, [alpha]);
   const path = join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE);
   const before = readFileSync(path, "utf8");
-  const handle = await startSupervisor(home);
+  const handle = await startSupervisor(home, { resumeMode: "none" });
   const state = await handle.runtime.state();
-  assert.equal(state.availability, "limited");
-  assert.equal(state.reasons.some((reason) => reason.includes("Leftover processes")), true);
+  assert.equal(state.availability, "ready");
+  assert.equal(state.reasons.some((reason) => reason.includes(`Leftover process for ${alpha}`)), true);
   assert.equal(readFileSync(path, "utf8"), before);
   assert.equal(state.spaces.find((space) => space.id === alpha)?.status, "unknown");
 });
@@ -3154,6 +2908,43 @@ test("CLI parses, serializes and validates --resume-mode", () => {
   assert.equal(parsed.resumeMode, "policy-only");
   assert.deepEqual(supervisorCliArgs(parsed).slice(-2), ["--resume-mode", "policy-only"]);
   assert.throws(() => parseSupervisorArgs(["--home", home, "--bin", bin, "--resume-mode", "sometimes"]), /Resume mode/);
+});
+
+test("a failed clean-stop ledger delete does not inject those space ids into the untried set", () => {
+  const home = tempHome();
+  const controlDir = join(home, ".dsh-spaces-control");
+  mkdirSync(controlDir, { recursive: true });
+  seedCleanStopLedger(home, ["space-old"]);
+  const ledgerPath = join(controlDir, CLEAN_STOP_SPACES_FILE);
+  const failure = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+  const originalUnlink = fs.unlinkSync;
+  fs.unlinkSync = ((path: fs.PathLike) => {
+    if (String(path) === ledgerPath) throw failure;
+    return originalUnlink(path);
+  }) as typeof fs.unlinkSync;
+  syncBuiltinESMExports();
+  const untried = new Set<string>(["stale"]);
+  const fake = {
+    controlDir,
+    home,
+    options: { resumeMode: "running-and-policy" as const },
+    resumeMode: undefined as string | undefined,
+    cleanStopResumeRecord: { runningSpaceIds: ["space-old"] } as { runningSpaceIds: string[] } | null,
+    cleanStopUntriedSpaceIds: untried,
+    autoResumeProjection: undefined as { error?: string } | undefined,
+    diagnosticLog: { error: () => undefined },
+  };
+  try {
+    (WorkbenchSupervisorRuntime.prototype as unknown as { prepareCleanStopResume: () => void }).prepareCleanStopResume.call(fake);
+    assert.equal(fake.cleanStopResumeRecord, null);
+    assert.equal(untried.has("space-old"), false);
+    assert.deepEqual([...untried], []);
+    assert.equal(existsSync(ledgerPath), true);
+    assert.equal(typeof fake.autoResumeProjection?.error, "string");
+  } finally {
+    fs.unlinkSync = originalUnlink;
+    syncBuiltinESMExports();
+  }
 });
 
 test("clean-stop capture preserves ledger spaces whose one-shot resume never started", () => {

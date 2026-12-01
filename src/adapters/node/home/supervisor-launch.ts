@@ -8,9 +8,10 @@ import { HomeLease, sameControlOwner, validLaunchOwner, parseControlEndpoint, ty
 import { HomeOperationLock } from "./home-operation-lock";
 import { hasUnfinishedMaintenance } from "./control-residue";
 import { endpointHomeId, endpointServiceEpoch, readEndpointFile, SUPERVISOR_ENDPOINT_FILE } from "./supervisor-endpoint";
+import { hostProcessDiagnosticLogger } from "../diagnostics/host-log";
 
 /** Called only by a new launch, with the owner observed when that launch began. */
-export function retirePreviousSupervisor(home: string, previousOwner: HomeControlOwner | undefined, allowRealHome: boolean, snapshotRoot?: string): void {
+export function retirePreviousSupervisor(home: string, previousOwner: HomeControlOwner | undefined, allowRealHome: boolean): void {
   const lease = new HomeLease(home, { allowRealHome });
   const inspection = lease.inspect();
   if (!inspection.held && !previousOwner) return;
@@ -24,7 +25,16 @@ export function retirePreviousSupervisor(home: string, previousOwner: HomeContro
   const retired = lease.reclaimDead({
     expectedOwner: previousOwner,
     beforeRelease: (owner) => {
-      if (new HomeOperationLock(home, { allowRealHome }).inspect().held || hasUnfinishedMaintenance(home, snapshotRoot)) {
+      const operationLock = new HomeOperationLock(home, { allowRealHome });
+      const dead = operationLock.unlockDead();
+      if (dead.unlocked) {
+        hostProcessDiagnosticLogger(home, { allowRealHome }).info(
+          "home-lock.reclaimed-dead",
+          "A Home operation lock held by an exited process was released.",
+          { pid: dead.owner.pid, label: dead.owner.label, startedAt: dead.owner.startedAt },
+        );
+      }
+      if (operationLock.inspect().held || hasUnfinishedMaintenance(home)) {
         throw new Error("Unfinished Home maintenance evidence was retained. The previous controller lease was not retired.");
       }
       const endpointPath = join(lease.controlDir, SUPERVISOR_ENDPOINT_FILE);

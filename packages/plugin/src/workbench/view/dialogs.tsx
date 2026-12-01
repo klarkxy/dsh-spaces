@@ -131,7 +131,7 @@ function CreationFailedDialog({ locale, controller, jobId }: { locale: Workbench
 }
 
 /** The plan kinds whose confirm button is destructive even when the server did not flag the plan. */
-const PLAN_DANGER_KINDS = new Set<string>(["space.delete", "plugin.remove", "snapshot.delete", "runtime.remove"]);
+const PLAN_DANGER_KINDS = new Set<string>(["space.delete", "plugin.remove", "runtime.remove"]);
 
 function PlanDialog({
   locale,
@@ -199,14 +199,6 @@ function PlanDialog({
     title = t(locale, "plan.title.pluginCleanup", { space: named([request.spaceId]) });
     body = t(locale, "plugins.cleanupHint");
     confirmLabel = t(locale, "plan.confirm.cleanup");
-  } else if (kind === "snapshot.create") {
-    title = t(locale, "plan.title.snapshotCreate");
-    body = t(locale, "snapshots.createHint");
-    confirmLabel = t(locale, "plan.confirm.backup");
-  } else if (kind === "snapshot.delete") {
-    title = t(locale, "plan.title.snapshotDelete");
-    body = t(locale, "plan.body.snapshotDelete");
-    confirmLabel = t(locale, "plan.confirm.deleteBackup");
   } else if (kind === "runtime.remove") {
     title = t(locale, "plan.title.runtimeRemove", { version: request.version });
     body = t(locale, "runtime.hint");
@@ -226,7 +218,6 @@ function PlanDialog({
     !lifecycle &&
     !livePluginPlan &&
     kind !== "space.delete" &&
-    kind !== "snapshot.create" &&
     kind !== "space.models.sync";
   if (stopsAndRestores) {
     const key = kind === "plugin.cleanup-manager" ? "plan.confirm.stopAndCleanup"
@@ -256,6 +247,17 @@ function PlanDialog({
             <dd>{plan.modelsSync.skipped.map((skip) => `${skip.route} (${t(locale, `plan.models.skip.${skip.reason}`)})`).join(", ") || t(locale, "plan.none")}</dd>
             <dt>{t(locale, "plan.models.missing")}</dt>
             <dd>{plan.modelsSync.missingCredentials.join(", ") || t(locale, "plan.none")}</dd>
+            <dt>{t(locale, "plan.models.cleanup")}</dt>
+            <dd data-plan-models-cleanup="true">{plan.modelsSync.cleanup ? (
+              <>
+                <div>{t(locale, "plan.models.cleanupRoutes")}: {plan.modelsSync.cleanup.removedRoutes.join(", ") || t(locale, "plan.none")}</div>
+                <div>{t(locale, "plan.models.cleanupCredentials")}: {plan.modelsSync.cleanup.removedCredentials.join(", ") || t(locale, "plan.none")}</div>
+                <div>{t(locale, "plan.models.cleanupDefaults")}: {plan.modelsSync.cleanup.removedDefaults.join(", ") || t(locale, "plan.none")}</div>
+                <div>{t(locale, "plan.models.retained")}: {[...plan.modelsSync.cleanup.retainedRoutes, ...plan.modelsSync.cleanup.retainedCredentials, ...plan.modelsSync.cleanup.retainedDefaults].map(row => `${row.name} (${t(locale, `plan.models.retain.${row.reason}`)})`).join(", ") || t(locale, "plan.none")}</div>
+                {plan.modelsSync.cleanup.unsupportedRecords.length ? <div>{t(locale, "plan.models.unsupportedRecords")}: {plan.modelsSync.cleanup.unsupportedRecords.join(", ")}</div> : null}
+                {![...plan.modelsSync.cleanup.removedRoutes, ...plan.modelsSync.cleanup.removedCredentials, ...plan.modelsSync.cleanup.removedDefaults].length ? <p>{t(locale, "plan.models.cleanupEmpty")}</p> : null}
+              </>
+            ) : t(locale, "plan.models.cleanupUnknown")}</dd>
           </dl>
         ) : null}
         {kind === "space.models.sync" && plan.runningSpaceIds.includes(request.spaceId) ? <p data-plan-models-live="true">{t(locale, "plan.models.liveBody")}</p> : null}

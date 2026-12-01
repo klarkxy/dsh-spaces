@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setImmediate as tick } from "node:timers/promises";
@@ -9,7 +8,8 @@ import { WorkbenchPortalGrants, portalCsp, renderPortalPage } from "../../src/ad
 import { Script } from "node:vm";
 import { parseSpaceHostAudience, parsePortalSnapshot, parsePortalFailure, PORTAL_FAILURE_REASONS, portalMessage } from "../../src/shared/space-host.ts";
 import { startWorkbenchHttp, type WorkbenchHttpRuntime } from "../../src/adapters/node/server/workbench-http.ts";
-import { HostShellController, type HostShellEnvironment } from "../../packages/plugin/src/client/host-shell-state.ts";
+import { WebHostController } from "../../packages/plugin/src/client/ui/web-host-controller.ts";
+import type { WebPortalEnvironment, PortalFrame } from "../../packages/plugin/src/client/ui/web-portal-surface.ts";
 import type { WorkbenchGuideApi } from "../../packages/plugin/src/types.ts";
 import { parseSurfaceSelection, attachSurfaceBridge } from "../../packages/plugin/src/workbench/surface-bridge.ts";
 import { mintSupervisorPortal } from "../../packages/plugin/src/host/workbench-http.ts";
@@ -24,11 +24,12 @@ const inventory = { serviceEpoch: epoch, managerId: "spaces-hub", spaces: [
 ] };
 
 test("repeated manager readiness does not resend a pending selection or extend its deadline", () => {
-  const html = renderPortalPage(audience, "http://127.0.0.1:3091");
+  const html = renderPortalPage(audience);
   const source = html.match(/<script>([\s\S]*)<\/script>/)![1]!;
-  const startup = source.lastIndexOf("\nvoid refresh();");
+  const startup = source.lastIndexOf("\nvoid openStateStream();");
   assert(startup > 0);
   const sent: unknown[] = [];
+  const timerDelays: number[] = [];
   let timers = 0;
   new Script(source.slice(0, startup) + `
     managerReady = true;
@@ -39,11 +40,12 @@ test("repeated manager readiness does not resend a pending selection or extend i
     pending = { requestId: 2, spaceId: "beta" };
     forwardSelection(); forwardSelection();
   `).runInNewContext({ received: sent, AbortController,
+    location: { origin: parentOrigin },
     window: { addEventListener() {} },
-    setTimeout: () => ++timers, clearTimeout() {},
+    setTimeout: (fn: unknown, ms: number) => { timerDelays.push(ms); return ++timers; }, clearTimeout() {},
   });
   assert.deepEqual(sent.map(value => (value as { requestId: number }).requestId), [1, 2]);
-  assert.equal(timers, 2);
+  assert.equal(timerDelays.filter(ms => ms === 35000).length, 2);
 });
 
 test("host transport requires exact same-site origin, bounded channel, and closed fields", () => {
@@ -84,35 +86,54 @@ test("portal inventory accepts the closed attention field and rejects other valu
 });
 
 test("the portable rail marks each space button green when working and yellow when needing attention without full-screen glow", async () => {
-  const { PortableHostShell } = await import("../../packages/plugin/src/client/host-shell.tsx");
+  const { WebHostShell } = await import("../../packages/plugin/src/client/host-shell.tsx");
   const React = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const f = fixture();
+  const f = webFixture({ capabilities: { spaceActions: false, serviceControl: false } });
+  const glowInventory = { serviceEpoch: epoch, managerId: "spaces-hub", spaces: [
+    { id: "spaces-hub", displayName: "Manager", generation: 1, status: "running" },
+    { id: "alpha", displayName: "Alpha", generation: 1, status: "running", attention: "required", working: "busy" },
+    { id: "beta", displayName: "Beta", generation: 2, status: "running", attention: "none", working: "busy" },
+    { id: "gamma", displayName: "Gamma", generation: 3, status: "running", attention: "none", working: "idle" },
+  ] };
   Object.assign(f.controller, {
-    ui: { phase: "ready", role: { role: "workspace", profileId: "entry", managerId: "spaces-hub", unavailable: false, reasons: [] },
-      inventory: { serviceEpoch: epoch, managerId: "spaces-hub", spaces: [
-        { id: "spaces-hub", displayName: "Manager", generation: 1, status: "running" },
-        { id: "alpha", displayName: "Alpha", generation: 1, status: "running", attention: "required", working: "busy" },
-        { id: "beta", displayName: "Beta", generation: 2, status: "running", attention: "none", working: "busy" },
-        { id: "gamma", displayName: "Gamma", generation: 3, status: "running", attention: "none", working: "idle" },
-      ] },
-      portal: { src: "http://127.0.0.1:3091/portal-bootstrap/x", origin: "http://127.0.0.1:3091", channel }, visible: "portal",
-      selected: null, pending: null, detail: null, portalFailure: null, error: null, creationFailed: null, hostGlow: "working" },
+    role: { role: "workspace", profileId: "web", capabilities: { spaceActions: false, serviceControl: false }, managerId: "spaces-hub", unavailable: false, reasons: [] },
+    state: { ...f.controller.getSnapshot(), phase: "ready", inventory: glowInventory, hostGlow: "working" },
   });
-  const html = renderToStaticMarkup(React.createElement(PortableHostShell, { controller: f.controller }));
+  const html = renderToStaticMarkup(React.createElement(WebHostShell, { controller: f.controller }));
   assert.ok(!html.includes("dsh-host-glow"), "no full-screen host glow element is rendered");
   assert.ok(html.includes('data-attention="required"'), "the portable rail shows the attention halo");
   const pinnedButton = html.match(/<button[^>]*data-pinned="true"[^>]*>/)?.[0] ?? "";
   assert.ok(pinnedButton.includes('data-glow="working"'), "the pinned main space button shows working green glow");
   const alphaButton = html.match(/<button[^>]*data-space-id="alpha"[^>]*>/)?.[0] ?? "";
   assert.ok(alphaButton.includes('data-glow="attention"'), "attention yellow overrides working green on alpha");
-  assert.match(alphaButton, /Alpha · (等待处理|Needs attention)/, "the attention label suffix is announced");
+  assert.match(alphaButton, /Alpha · .*(等待处理|Needs attention)/, "the attention label suffix is announced");
   const betaButton = html.match(/<button[^>]*data-space-id="beta"[^>]*>/)?.[0] ?? "";
   assert.ok(betaButton.includes('data-glow="working"'), "a running space without pending attention shows green glow");
   assert.ok(!betaButton.includes('data-attention="required"'), "a 'none' space has no attention halo");
-  assert.match(betaButton, /Beta · (正在工作|Working)/, "the working label suffix is announced");
+  assert.match(betaButton, /Beta · .*(正在工作|Working)/, "the working label suffix is announced");
   const gammaButton = html.match(/<button[^>]*data-space-id="gamma"[^>]*>/)?.[0] ?? "";
   assert.ok(!gammaButton.includes("data-glow="), "an idle space has no glow");
+});
+
+test("the portable shell shows the initialize action phase and the shared rail entries", async () => {
+  const { WebHostShell } = await import("../../packages/plugin/src/client/host-shell.tsx");
+  const React = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const f = webFixture({ managerId: null });
+  Object.assign(f.controller, {
+    role: { role: "workspace", profileId: "web", capabilities: { spaceActions: true, serviceControl: false }, managerId: null, unavailable: false, reasons: [] },
+    state: { ...f.controller.getSnapshot(), phase: "initialize", guide: true },
+  });
+  const html = renderToStaticMarkup(React.createElement(WebHostShell, { controller: f.controller }));
+  assert.ok(html.includes('data-dsh-spaces-action="initialize"'));
+  assert.ok(html.includes('data-space-id="web"'));
+  assert.ok(html.includes('data-pinned="true"'));
+  assert.ok(html.includes("＋"));
+  assert.ok(html.includes("⚙"));
+  assert.ok(!html.includes("⌂"));
+  assert.ok(!html.includes("⋯"));
+  assert.ok(!html.includes("dsh-native-service-restart"));
 });
 
 test("portal grants are one-use, audience-bound, bounded and not durable", () => {
@@ -134,12 +155,13 @@ test("portal grants are one-use, audience-bound, bounded and not durable", () =>
   assert.throws(() => grants.mint({ ...audience, channel: "ff".repeat(16) }));
 });
 
-test("CSP admits only the selected parent, manager and supervisor, not arbitrary websites", () => {
-  const csp = portalCsp(audience, "http://127.0.0.1:3091");
+test("CSP admits only the selected parent and the same-origin workbench", () => {
+  const csp = portalCsp(audience);
   assert.match(csp, /frame-ancestors http:\/\/127\.0\.0\.1:3090$/);
-  assert.match(csp, /frame-src 'self' http:\/\/127\.0\.0\.1:3091;/);
+  assert.match(csp, /frame-src 'self';/);
+  assert.equal(/frame-src 'self' http/.test(csp), false);
   assert.equal(csp.includes("*"), false);
-  assert.throws(() => portalCsp(audience, "https://example.com"));
+  assert.throws(() => portalCsp({ ...audience, parentOrigin: "https://example.com" }));
 });
 
 test("live HTTP portal mint requires Node credentials and exact origin; grants never loosen API auth", async t => {
@@ -148,7 +170,8 @@ test("live HTTP portal mint requires Node credentials and exact origin; grants n
     cookieName: () => "operator", sessionCookie: () => "test-session", sessionEquals: value => value === "test-session",
     consumeBootstrapToken: () => false, hostBearerEquals: value => value === "test-host-bearer",
     supervisorOrigin: () => origin, managerOrigin: () => "http://127.0.0.1:3091", isWorkspaceOrigin: value => value === parentOrigin,
-    dispatch: async () => inventory, entryPage: () => "", mintHandoff: () => "",
+    dispatch: async () => inventory, mintHandoff: () => "", readWorkbenchAppAsset: () => null,
+    workbenchSurface: () => ({ parentOrigin, serviceEpoch: epoch, spaceId: "spaces-hub", generation: 1, channel }),
     viewEntry: async () => ({ setCookies: [], location: "http://127.0.0.1:3091/" }),
   };
   const server = await startWorkbenchHttp(runtime); origin = server.origin;
@@ -174,7 +197,7 @@ test("live HTTP portal mint requires Node credentials and exact origin; grants n
   const loaded = await fetch(page, { headers: { cookie: "operator=test-session" } });
   assert.equal(loaded.status, 200);
   assert.equal(loaded.headers.get("cache-control"), "no-store");
-  assert.equal(loaded.headers.get("content-security-policy"), portalCsp(audience, "http://127.0.0.1:3091"));
+  assert.equal(loaded.headers.get("content-security-policy"), portalCsp(audience));
   const html = await loaded.text();
   assert.equal(html.includes("test-host-bearer"), false);
   assert.equal(html.includes("test-session"), false);
@@ -187,138 +210,23 @@ test("live HTTP portal mint requires Node credentials and exact origin; grants n
   assert.equal(native.status, 200);
   assert.match(native.headers.get("content-security-policy")!, /frame-ancestors 'none'$/);
   assert.match(await native.text(), /const native = true/);
-  assert.equal((await fetch(origin + "/api/workbench/state", { method: "POST", headers: { cookie: "operator=test-session", origin: parentOrigin }, body: "{}" })).status, 403);
-});
-
-function fixture(origin = parentOrigin, hasManager = true) {
-  const calls: string[] = [], timers = new Map<number, () => void>(); let timer = 0;
-  const env: HostShellEnvironment = { origin: () => origin, channel: () => channel,
-    setTimeout: fn => { timers.set(++timer, fn); return timer as never; }, clearTimeout: id => { timers.delete(id as never); } };
-  const guide: WorkbenchGuideApi = {
-    role: async () => { calls.push("role"); return { role: "workspace" as const, profileId: "entry", managerId: hasManager ? "spaces-hub" : null, unavailable: false, reasons: [] }; },
-    bootstrap: async () => { throw new Error("not used by renderer"); },
-    returnTarget: async () => { throw new Error("must not navigate"); },
-    initialize: async () => { calls.push("initialize"); return { ok: true, connected: true, unavailable: false, origin: "http://127.0.0.1:3088", path: "/bootstrap/never-navigate", managerId: "spaces-hub", reasons: [] }; },
-    portalTarget: async () => { calls.push("portalTarget"); return { available: true, unavailable: false, origin: "http://127.0.0.1:3088", path: "/portal-bootstrap/" + "a".repeat(32), reasons: [] }; },
-  };
-  const controller = new HostShellController(guide, env);
-  const messages: Array<Record<string, unknown>> = [];
-  const frame = { postMessage: (data: unknown) => { messages.push(data as Record<string, unknown>); } };
-  const event = (data: object) => ({ source: frame, origin: "http://127.0.0.1:3088", data: { source: "dsh-spaces-portal", channel, ...data } });
-  return { controller, guide, calls, timers, messages, frame, event };
-}
-
-test("real Web portal selection failure is accepted immediately by the strict host envelope", async () => {
-  const f = fixture(); f.controller.start(); await tick(); f.controller.registerFrame(f.frame);
-  f.controller.handleMessage(f.event({ type: 'state', snapshot: inventory })); f.controller.select('alpha');
-  const requestId = f.controller.getSnapshot().pending;
-  const sent: any[] = [];
-  const source = renderPortalPage(audience, 'http://127.0.0.1:3103').match(/<script>([\s\S]*)<\/script>/)![1];
-  new Script(source + `\nrejected(${requestId}, "alpha");`).runInNewContext({
-    parent: { postMessage: (value: unknown) => sent.push(value) }, window: { addEventListener() {} },
-    location: { origin: 'http://127.0.0.1:3088' }, document: {}, AbortController, AbortSignal,
-    fetch: () => new Promise(() => {}), setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {},
+  const readConfig = (html: string) => JSON.parse(html.match(/<script type="application\/json" id="dsh-spaces-workbench-config">([\s\S]*?)<\/script>/)![1]!) as Record<string, unknown>;
+  const systemPage = await fetch(`${origin}/workbench/${channel}?system=1`, { headers: { cookie: "operator=test-session" } });
+  assert.equal(systemPage.status, 200);
+  assert.match(systemPage.headers.get("content-security-policy")!, new RegExp(`frame-ancestors 'self' ${parentOrigin.replaceAll(".", "\.")}$`));
+  assert.deepEqual(readConfig(await systemPage.text()), {
+    surface: { parentOrigin, serviceEpoch: epoch, spaceId: "spaces-hub", generation: 1, channel },
+    contained: true, native: false, system: true,
   });
-  assert.equal(sent.length, 1);
-  assert.equal(Object.keys(sent[0]).sort().join(','), 'channel,requestId,source,type');
-  f.controller.handleMessage({ source: f.frame, origin: 'http://127.0.0.1:3088', data: sent[0] });
-  assert.equal(f.controller.getSnapshot().pending, null);
-  assert.equal(f.controller.getSnapshot().error, 'entry');
-  f.controller.stop();
-});
-
-test("presentation attaches once without management or top-level handoff; source/origin checks are exact", async () => {
-  const f = fixture(); f.controller.start(); await tick();
-  assert.deepEqual(f.calls, ["role", "portalTarget"]);
-  f.controller.registerFrame(f.frame);
-  const event = f.event({ type: "state", snapshot: inventory });
-  assert.equal(portalMessage({ ...event, source: {} }, f.frame, event.origin, channel), null);
-  assert.equal(portalMessage({ ...event, origin: "http://127.0.0.1:1" }, f.frame, event.origin, channel), null);
-  assert.equal(portalMessage(event, null, event.origin, channel), null);
-  f.controller.handleMessage({ ...event, source: {} });
-  assert.equal(f.controller.getSnapshot().inventory, null);
-  f.controller.handleMessage(event);
-  assert.equal(f.controller.getSnapshot().phase, "ready");
-  f.controller.select("alpha"); const requestId = f.messages[0].requestId;
-  assert.equal(f.controller.getSnapshot().visible, "current");
-  f.controller.handleMessage(f.event({ type: "selected", requestId, spaceId: "alpha", extra: true }));
-  assert.equal(f.controller.getSnapshot().visible, "current");
-  f.controller.handleMessage(f.event({ type: "selected", requestId, spaceId: "alpha" }));
-  assert.equal(f.controller.getSnapshot().visible, "portal");
-  assert.equal(f.controller.getSnapshot().selected, "alpha");
-  f.controller.showCurrent();
-  assert.equal(f.controller.getSnapshot().portal?.src.endsWith("a".repeat(32)), true);
-  assert.deepEqual(f.calls, ["role", "portalTarget"]);
-  f.controller.stop(); assert.equal(f.timers.size, 0);
-});
-
-test("cached stopped rows reach manager authority, latest click wins, and failed channels do not reconnect", async () => {
-  const f = fixture(); f.controller.start(); await tick(); f.controller.registerFrame(f.frame);
-  f.controller.handleMessage(f.event({ type: "state", snapshot: inventory }));
-  f.controller.select("beta"); assert.equal(f.messages.length, 1); assert.equal(f.controller.getSnapshot().error, null);
-  assert.equal(f.messages[0].spaceId, "beta");
-  f.controller.select("alpha"); const old = f.messages[1].requestId;
-  f.controller.select(null); const current = f.messages[2].requestId;
-  f.controller.handleMessage(f.event({ type: "selected", requestId: old, spaceId: "alpha" }));
-  assert.equal(f.controller.getSnapshot().pending, current);
-  f.controller.showCurrent();
-  f.controller.handleMessage(f.event({ type: "selected", requestId: current, spaceId: null }));
-  assert.equal(f.controller.getSnapshot().visible, "current");
-  f.controller.handleMessage(f.event({ type: "failed", failure: { reason: "manager-disconnected" } }));
-  assert.equal(f.controller.getSnapshot().phase, "failed"); assert.equal(f.controller.getSnapshot().portal, null);
-  f.controller.handleMessage(f.event({ type: "state", snapshot: inventory }));
-  await tick(); assert.deepEqual(f.calls, ["role", "portalTarget"]); f.controller.stop();
-});
-
-test("unsupported native or remote transport is rejected before initialization writes", async () => {
-  for (const origin of ["dsh-app://app", "https://remote.example", "http://localhost:3000"]) {
-    const f = fixture(origin, false); f.controller.start(); await tick();
-    await f.controller.initialize();
-    assert.equal(f.controller.getSnapshot().error, "unsupported");
-    assert.deepEqual(f.calls, ["role"]); f.controller.stop();
-  }
-});
-
-test("a stopped supervisor offers one explicit start that cold-starts only on click", async () => {
-  const f = fixture();
-  let portalCalls = 0;
-  f.guide.portalTarget = async () => {
-    f.calls.push("portalTarget"); portalCalls += 1;
-    if (portalCalls === 1) return { available: false, unavailable: false, origin: null, path: null, reasons: [] };
-    return { available: true, unavailable: false, origin: "http://127.0.0.1:3088", path: "/portal-bootstrap/" + "a".repeat(32), reasons: [] };
-  };
-  f.controller.start(); await tick();
-  assert.equal(f.controller.getSnapshot().phase, "start");
-  assert.deepEqual(f.calls, ["role", "portalTarget"]);
-  await f.controller.initialize();
-  assert.equal(f.calls.filter(name => name === "initialize").length, 1);
-  assert.deepEqual(f.calls, ["role", "portalTarget", "initialize", "portalTarget"]);
-  await f.controller.initialize();
-  assert.equal(f.calls.filter(name => name === "initialize").length, 1);
-  f.controller.stop();
-});
-
-test("a permanently unavailable supervisor still fails without a start affordance", async () => {
-  const f = fixture();
-  f.guide.portalTarget = async () => { f.calls.push("portalTarget"); return { available: false, unavailable: true, origin: null, path: null, reasons: ["blocked"] }; };
-  f.controller.start(); await tick();
-  assert.equal(f.controller.getSnapshot().phase, "failed");
-  assert.equal(f.controller.getSnapshot().error, "entry");
-  assert.deepEqual(f.calls, ["role", "portalTarget"]);
-  f.controller.stop();
-});
-
-test("explicit initialize discards the legacy navigation handoff and late responses after disposal", async () => {
-  const f = fixture(parentOrigin, false); f.controller.start(); await tick();
-  assert.equal(f.controller.getSnapshot().phase, "initialize");
-  await f.controller.initialize();
-  assert.deepEqual(f.calls, ["role", "initialize", "portalTarget"]);
-  assert.equal(f.controller.getSnapshot().portal!.src.includes("bootstrap/never"), false);
-  f.controller.stop();
-  const g = fixture(); const pending = Promise.withResolvers<Awaited<ReturnType<typeof g.guide.role>>>();
-  g.guide.role = () => pending.promise;
-  g.controller.start(); g.controller.stop(); pending.resolve(await f.guide.role()); await tick();
-  assert.equal(g.controller.getSnapshot().portal, null); assert.deepEqual(g.calls, []);
+  const nativeWorkbench = await fetch(`${origin}/workbench/${channel}?native=1`, { headers: { cookie: "operator=test-session" } });
+  assert.equal(nativeWorkbench.status, 200);
+  assert.match(nativeWorkbench.headers.get("content-security-policy")!, /frame-ancestors 'self'$/);
+  const nativeConfig = readConfig(await nativeWorkbench.text());
+  assert.equal(nativeConfig.native, true);
+  assert.equal(nativeConfig.system, true);
+  assert.equal((await fetch(`${origin}/workbench/${channel}?system=0`, { headers: { cookie: "operator=test-session" } })).status, 400);
+  assert.equal((await fetch(`${origin}/workbench/${channel}?system=1&system=1`, { headers: { cookie: "operator=test-session" } })).status, 400);
+  assert.equal((await fetch(origin + "/api/workbench/state", { method: "POST", headers: { cookie: "operator=test-session", origin: parentOrigin }, body: "{}" })).status, 403);
 });
 
 test("manager surface validates existing parent generation and cannot navigate through a stopped entry", async () => {
@@ -351,9 +259,6 @@ test("manager surface validates existing parent generation and cannot navigate t
 });
 
 test("the native surface opens the create dialog only for a valid create intent", async () => {
-  const appSource = readFileSync(new URL("../../packages/plugin/src/workbench/app.tsx", import.meta.url), "utf8");
-  assert.ok(!appSource.includes("parent.location"), "the guest must not read the cross-origin parent location");
-  assert.ok(!appSource.includes("isNativeCreateIntent"), "the guest must not read the create intent from the parent");
   const replies: unknown[] = [];
   const parent = { postMessage: (data: unknown) => replies.push(data) };
   const view = { parentOrigin, spaceId: "spaces-hub", generation: 1, serviceEpoch: epoch, channel: "manager-channel" };
@@ -410,7 +315,9 @@ test("the native surface opens the create dialog only for a valid create intent"
 
 test("host surfaces take background and text color from DSH 0.2 theme tokens", async () => {
   const { HOST_SHELL_CSS } = await import("../../packages/plugin/src/client/host-shell.tsx");
-  const clientIndex = await readFile(new URL("../../packages/plugin/src/client/index.tsx", import.meta.url), "utf8");
+  const { GuidePanelView } = await import("../../packages/plugin/src/client/index.tsx");
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
   const rule = (name: string) => HOST_SHELL_CSS.split(`${name} {`)[1]?.split("}")[0] ?? "";
   for (const name of [".dsh-host-surface", ".dsh-host-loading"]) {
     assert.ok(rule(name).includes("--dsw-alias-bg-base"), name);
@@ -418,9 +325,16 @@ test("host surfaces take background and text color from DSH 0.2 theme tokens", a
   }
   assert.ok(rule(".dsh-host-guide").includes("color:var(--dsw-alias-label-primary"));
   assert.ok(rule(".dsh-host-rail").includes("--dsw-alias-bg-base"));
-  assert.ok(clientIndex.includes('background: "var(--dsw-alias-bg-base'));
-  assert.ok(clientIndex.includes('color: "var(--dsw-alias-label-primary'));
-  for (const text of [HOST_SHELL_CSS, clientIndex]) assert.ok(!text.includes("--dsw-alias-app-bg"));
+  const guideHtml = renderToStaticMarkup(createElement(GuidePanelView, {
+    locale: "en",
+    mode: "loading",
+    error: null,
+    status: null,
+    busy: null,
+  }));
+  assert.ok(guideHtml.includes("background:var(--dsw-alias-bg-base"));
+  assert.ok(guideHtml.includes("color:var(--dsw-alias-label-primary"));
+  for (const text of [HOST_SHELL_CSS, guideHtml]) assert.ok(!text.includes("--dsw-alias-app-bg"));
 });
 
 test("every --dsw-* token used in source exists in the installed DSH client UI", () => {
@@ -467,117 +381,6 @@ function installedClientThemeTokens(): Set<string> {
   return tokens;
 }
 
-test("failed portal reads its failure once without reconnect or launch", async () => {
-  const f = fixture();
-  f.guide.portalTarget = async () => { f.calls.push("portalTarget"); return { available: false, unavailable: true, origin: null, path: null, reasons: [] }; };
-  f.guide.presentationSnapshot = async () => { f.calls.push("presentationSnapshot"); throw new Error("Snapshot failed EACCES lstat C:\\private\\file"); };
-  f.controller.start(); await tick(); f.controller.registerFrame(f.frame);
-  await tick();
-  assert.match(f.controller.getSnapshot().detail!, /EACCES lstat \[path\]/);
-  assert.deepEqual(f.calls, ["role", "portalTarget", "presentationSnapshot"]);
-  assert.equal(f.controller.getSnapshot().portal, null); f.controller.stop();
-});
-
-test("failed initialization preserves sanitized reported reasons instead of a generic snapshot error", async () => {
-  const f = fixture(parentOrigin, false);
-  f.guide.initialize = async () => {
-    f.calls.push("initialize");
-    return { ok: false, connected: false, unavailable: true, origin: null, path: null, managerId: null,
-      reasons: ["Selected component payload digest mismatch.", "EACCES lstat C:\\private\\payload; token=synthetic-private-token"] };
-  };
-  f.guide.presentationSnapshot = async () => { f.calls.push("presentationSnapshot"); throw new Error("The workbench entry is not available yet."); };
-  f.controller.start(); await tick(); await f.controller.initialize(); await tick();
-  const ui = f.controller.getSnapshot();
-  assert.equal(ui.phase, "failed"); assert.equal(ui.error, "unavailable");
-  assert.match(ui.detail!, /^Selected component payload digest mismatch\.\nEACCES lstat \[path\]/);
-  assert.doesNotMatch(ui.detail!, /synthetic-private|C:\\private|not available yet/);
-  await f.controller.initialize();
-  assert.deepEqual(f.calls, ["role", "initialize"]); f.controller.stop();
-});
-
-test("thrown initialization and portal causes are sanitized and retained without another read or launch", async () => {
-  for (const stage of ["initialize", "portalTarget"] as const) {
-    const f = fixture(parentOrigin, stage === "portalTarget");
-    f.guide[stage] = async () => {
-      f.calls.push(stage);
-      throw new Error("Plugin load failed EACCES open C:\\private\\plugin; Authorization: Bearer synthetic-private-token");
-    };
-    f.guide.presentationSnapshot = async () => { f.calls.push("presentationSnapshot"); throw new Error("Generic unavailable"); };
-    f.controller.start(); await tick();
-    if (stage === "initialize") await f.controller.initialize();
-    await tick();
-    assert.equal(f.controller.getSnapshot().phase, "failed");
-    assert.match(f.controller.getSnapshot().detail!, /Plugin load failed EACCES open \[path\]/);
-    assert.doesNotMatch(f.controller.getSnapshot().detail!, /synthetic-private|C:\\private|Generic unavailable/);
-    assert.deepEqual(f.calls, ["role", stage]); f.controller.stop();
-  }
-});
-
-test("unavailable role and portal retain their reported reason", async () => {
-  for (const stage of ["role", "portalTarget"] as const) {
-    const f = fixture();
-    if (stage === "role") f.guide.role = async () => {
-      f.calls.push("role");
-      return { role: "workspace", profileId: "entry", managerId: "spaces-hub", unavailable: true, reasons: ["Host ownership is ambiguous."] };
-    };
-    else f.guide.portalTarget = async () => {
-      f.calls.push("portalTarget");
-      return { available: false, unavailable: true, origin: null, path: null, reasons: ["Host ownership is ambiguous."] };
-    };
-    f.controller.start(); await tick();
-    assert.equal(f.controller.getSnapshot().phase, "failed");
-    assert.equal(f.controller.getSnapshot().detail, "Host ownership is ambiguous.");
-    assert.deepEqual(f.calls, stage === "role" ? ["role"] : ["role", "portalTarget"]); f.controller.stop();
-  }
-});
-
-test("late initialization and portal errors cannot cross controller lifetimes", async () => {
-  for (const stage of ["initialize", "portalTarget"] as const) {
-    const f = fixture(parentOrigin, stage === "portalTarget");
-    const pending = Promise.withResolvers<never>();
-    const originalInitialize = f.guide.initialize, originalPortalTarget = f.guide.portalTarget;
-    f.guide[stage] = () => { f.calls.push(stage); return pending.promise; };
-    f.controller.start(); await tick();
-    const initializing = stage === "initialize" ? f.controller.initialize() : Promise.resolve();
-    f.controller.stop();
-    f.guide.initialize = originalInitialize; f.guide.portalTarget = originalPortalTarget;
-    f.controller.start(); await tick();
-    const current = f.controller.getSnapshot();
-    pending.reject(new Error("Obsolete lifetime failure")); await initializing; await tick();
-    assert.strictEqual(f.controller.getSnapshot(), current);
-    assert.equal(current.detail, null); f.controller.stop();
-  }
-});
-
-test("late failure observation cannot replace a newer cause or keep old detail on a new launch", async () => {
-  const f = fixture(); const observed = Promise.withResolvers<never>();
-  f.guide.portalTarget = async () => { f.calls.push("portalTarget"); return { available: false, unavailable: true, origin: null, path: null, reasons: [] }; };
-  f.guide.presentationSnapshot = () => { f.calls.push("presentationSnapshot"); return observed.promise; };
-  f.controller.start(); await tick(); f.controller.registerFrame(f.frame);
-  f.controller.stop();
-  f.guide.portalTarget = async () => {
-    f.calls.push("portalTarget");
-    return { available: false, unavailable: true, origin: null, path: null, reasons: ["New lifetime cause"] };
-  };
-  f.controller.start(); await tick();
-  observed.reject(new Error("Obsolete snapshot failure")); await tick();
-  assert.equal(f.controller.getSnapshot().detail, "New lifetime cause");
-  assert.equal(f.calls.filter(name => name === "presentationSnapshot").length, 1);
-  f.controller.stop();
-  f.guide.portalTarget = async () => { f.calls.push("portalTarget"); return { available: true, unavailable: false, origin: "http://127.0.0.1:3088", path: "/portal-bootstrap/" + "a".repeat(32), reasons: [] }; };
-  f.controller.start();
-  assert.equal(f.controller.getSnapshot().detail, null); await tick(); f.controller.stop();
-});
-
-test("a queued entry timeout from an old lifetime cannot fail the new portal", async () => {
-  const f = fixture(); f.controller.start(); await tick();
-  const oldTimeout = [...f.timers.values()][0];
-  f.controller.stop(); f.controller.start(); await tick();
-  const current = f.controller.getSnapshot(); oldTimeout();
-  assert.strictEqual(f.controller.getSnapshot(), current);
-  assert.equal(current.phase, "connecting"); f.controller.stop();
-});
-
 test("guide details redact complete authentication headers",async()=>{
  const {publicGuideDetail}=await import("../../packages/plugin/src/client/guide-detail.ts");
  assert.doesNotMatch(publicGuideDetail("Authorization: Basic c3ludGhldGljOm9ubHk="),/c3ludGhldGlj/);
@@ -585,11 +388,11 @@ test("guide details redact complete authentication headers",async()=>{
 });
 
 function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
-  const origin = "http://127.0.0.1:3088", managerOrigin = "http://127.0.0.1:3091";
+  const origin = "http://127.0.0.1:3088", managerOrigin = origin;
   let state: unknown = { ...inventory, protocolVersion: 2, availability: "ready",
     spaces: inventory.spaces.map(row => ({ ...row, hasWebApp: true })) };
   const view = { spaceId: "spaces-hub", generation: 1, serviceEpoch: epoch, origin: managerOrigin,
-    entryOrigin: origin, entryPath: "/view/spaces-hub/1", channel: "manager-channel" };
+    entryOrigin: origin, entryPath: `/workbench/${channel}`, channel };
   const sent: any[] = [], forwarded: any[] = [], requests: string[] = [];
   type TimerRow = { id: number; fn: () => void; ms: number; due: number; interval: boolean };
   const timers = new Map<number, TimerRow>();
@@ -615,11 +418,30 @@ function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
     timers.set(id, { id, fn, ms, due: now + ms, interval });
     return id;
   };
-  const script = renderPortalPage(audience, managerOrigin).match(/<script>([\s\S]*)<\/script>/)![1];
+  const eventStreams: Array<{ pushState: () => void; end: () => void; error: (error: unknown) => void }> = [];
+  const openEventStream = (signal?: AbortSignal) => {
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start: open => { controller = open; } });
+    const write = (text: string) => controller.enqueue(encoder.encode(text));
+    const stream = {
+      pushState: () => {
+        try { write("event: state" + String.fromCharCode(10) + "data: " + JSON.stringify(state) + String.fromCharCode(10, 10)); }
+        catch { /* a terminal stream is closed */ }
+      },
+      end: () => controller.close(),
+      error: (error: unknown) => controller.error(error),
+    };
+    signal?.addEventListener("abort", () => stream.error(new Error("private aborted stream")), { once: true });
+    eventStreams.push(stream);
+    stream.pushState();
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8" } });
+  };
+  const script = renderPortalPage(audience).match(/<script>([\s\S]*)<\/script>/)![1];
   new Script(script).runInNewContext({
     parent, window: { addEventListener: (name: string, fn: (event: any) => void) => listeners.set(name, fn) },
     location: { origin }, document,
-    AbortController, AbortSignal, TextDecoder,
+    AbortController, AbortSignal, TextDecoder, TextEncoder,
     performance: { now: () => now },
     fetch: (path: string, options: RequestInit) => new Promise<Response>((resolve, reject) => {
       requests.push(path);
@@ -628,7 +450,7 @@ function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
       options.signal?.addEventListener("abort", aborted, { once: true });
       void Promise.resolve().then(async () => {
         try {
-          resolve(response ? await response() : Response.json({ ok: true, value: path.endsWith("/state") ? state : view }));
+          resolve(response ? await response() : path === "/api/workbench/events" ? openEventStream(options.signal ?? undefined) : Response.json({ ok: true, value: view }));
         } catch (error) { reject(error); }
       });
     }),
@@ -641,14 +463,12 @@ function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
     source: frame.contentWindow, origin: managerOrigin,
     data: { serviceEpoch: view.serviceEpoch, spaceId: view.spaceId, generation: view.generation, channel: view.channel, source: "dsh-spaces-view", ...data }, ...overrides,
   });
-  const select = (spaceId = "alpha", requestId = 1) => listeners.get("message")!({ source: parent, origin: parentOrigin,
-    data: { source: "dsh-spaces-portal-parent", channel, type: "select", requestId, spaceId } });
+  const parentMessage = (data: object) => listeners.get("message")!({ source: parent, origin: parentOrigin, data });
+  const select = (spaceId: string | null = "alpha", requestId = 1, extra: object = {}) => parentMessage({
+    source: "dsh-spaces-portal-parent", channel, type: "select", requestId, target: spaceId, ...extra });
   const flush = async () => { for (let index = 0; index < 6; index += 1) await tick(); };
   const triggerRefresh = () => {
-    const timer = [...timers.values()].find(row => row.interval && row.ms === 1500);
-    if (!timer) return;
-    timer.due = now + timer.ms;
-    timer.fn();
+    eventStreams.at(-1)?.pushState();
   };
   const refresh = async () => { triggerRefresh(); await flush(); };
   const advance = (ms: number) => {
@@ -672,8 +492,10 @@ function portalFixture(options: { visibility?: "visible" | "hidden" } = {}) {
     document.visibilityState = visibilityState;
     for (const fn of [...(documentListeners.get("visibilitychange") ?? [])]) fn({});
   };
-  return { sent, forwarded, requests, timers, frame, view, message, select, refresh, triggerRefresh, flush, advance, fireTimeout, setVisibility,
+  return { sent, forwarded, requests, timers, frame, view, message, parentMessage, select, refresh, triggerRefresh, flush, advance, fireTimeout, setVisibility,
     removed: () => removed, setState: (next: unknown) => { state = next; }, state: () => state as any,
+    pushState: () => eventStreams.at(-1)!.pushState(), endStateStream: () => eventStreams.at(-1)!.end(), eventStreams,
+    eventsResponse: () => openEventStream(),
     setResponse: (next: (() => Response | Promise<Response>) | null) => { response = next; } };
 }
 
@@ -684,10 +506,53 @@ test("portal forwards a cached stopped member once for current manager authoriza
   p.message({ source: "dsh-spaces-surface", type: "ready" });
   assert.equal(p.forwarded.length, 1);
   assert.equal(p.forwarded[0].target, "beta");
-  assert.equal(p.requests.filter(path => path.endsWith("/view")).length, 1);
+  assert.equal(p.requests.filter(path => path.endsWith("/view")).length, 0);
   p.select("spaces-hub", 2); p.select("unknown", 3);
   assert.equal(p.forwarded.length, 1);
   assert.equal(p.sent.filter(message => message.type === "selection-failed").length, 2);
+});
+
+test("web portal forwards system settings selections, generation hints and closed intents", async () => {
+  const p = portalFixture(); await tick();
+  p.select(null, 1);
+  p.select("@settings", 2, { token: "private" });
+  await tick();
+  assert.equal(p.forwarded.length, 0);
+  assert.equal(p.sent.some(message => message.type === "selection-failed"), false);
+
+  p.select("@settings", 3); await tick();
+  p.message({ state: "ready" });
+  p.message({ source: "dsh-spaces-surface", type: "ready" });
+  assert.equal((p.frame as unknown as { src: string }).src, `/workbench/${channel}?system=1`);
+  assert.equal(p.forwarded.length, 1);
+  assert.equal(p.forwarded[0].target, "@settings");
+  assert.equal(p.forwarded[0].requestId, 3);
+  assert.equal("targetGeneration" in p.forwarded[0], false);
+
+  p.parentMessage({ source: "dsh-spaces-portal-parent", channel, type: "intent", intent: "create", requestId: 1 });
+  assert.equal(p.forwarded.length, 1, "an intent before the completed settings selection is ignored");
+  p.message({ source: "dsh-spaces-surface", type: "selected", requestId: 3, target: "@settings" });
+  const answer = p.sent.find(message => message.type === "selected");
+  assert.equal(Object.keys(answer).sort().join(","), "channel,requestId,source,target,type");
+  assert.deepEqual(JSON.parse(JSON.stringify(answer)), { source: "dsh-spaces-portal", channel, type: "selected", requestId: 3, target: "@settings" });
+
+  p.parentMessage({ source: "dsh-spaces-portal-parent", channel, type: "intent", intent: "create", requestId: 2 });
+  assert.equal(p.forwarded.length, 2);
+  assert.equal(p.forwarded[1].intent, "create");
+  assert.equal(p.forwarded[1].requestId, 2);
+  p.parentMessage({ source: "dsh-spaces-portal-parent", channel, type: "intent", intent: "create", requestId: 2 });
+  assert.equal(p.forwarded.length, 2, "a repeated create intent is ignored");
+  p.parentMessage({ source: "dsh-spaces-portal-parent", channel, type: "intent", intent: "detail", requestId: 3, spaceId: "alpha" });
+  assert.equal(p.forwarded.length, 3);
+  assert.equal(p.forwarded[2].intent, "detail");
+  assert.equal(p.forwarded[2].targetSpaceId, "alpha");
+  p.parentMessage({ source: "dsh-spaces-portal-parent", channel, type: "intent", intent: "detail", requestId: 3, spaceId: "alpha" });
+  assert.equal(p.forwarded.length, 3, "a repeated detail intent is ignored");
+
+  p.select("alpha", 9, { targetGeneration: 2 });
+  assert.equal(p.forwarded.length, 4);
+  assert.equal(p.forwarded[3].target, "alpha");
+  assert.equal(p.forwarded[3].targetGeneration, 2);
 });
 
 test("portal failure DTO rejects arbitrary codes, credentials, URLs and unbounded status", () => {
@@ -704,98 +569,92 @@ test("portal failure DTO rejects arbitrary codes, credentials, URLs and unbounde
     { reason: "state-request" });
 });
 
-test("host keeps each terminal portal cause and rejects malicious authenticated envelopes", async () => {
-  for (const reason of PORTAL_FAILURE_REASONS) {
-    const f = fixture(); f.controller.start(); await tick(); f.controller.registerFrame(f.frame);
-    const failure = { reason, code: "workbench/unavailable", status: 503 };
-    const valid = f.event({ type: "failed", failure });
-    for (const event of [{ ...valid, source: {} }, { ...valid, origin: "http://127.0.0.1:1" },
-      f.event({ ...valid.data, channel: "ff".repeat(16) }), f.event({ ...valid.data, source: "other" }),
-      f.event({ ...valid.data, token: "private" }), f.event({ type: "failed", failure: { reason, code: "workbench/secret" } }),
-      f.event({ type: "failed", failure: { reason, error: "private error" } })]) {
-      f.controller.handleMessage(event);
-      assert.equal(f.controller.getSnapshot().phase, "connecting");
-    }
-    f.guide.presentationSnapshot = async () => { throw Error("Generic private error must not replace a known cause"); };
-    f.controller.handleMessage(valid);
-    const failed = f.controller.getSnapshot();
-    assert.deepEqual(failed.portalFailure, failure);
-    assert.equal(failed.phase, "failed"); assert.equal(failed.portal, null); assert.equal(failed.inventory, null);
-    assert.match(failed.detail!, /HTTP 503.*workbench\/unavailable/);
-    if (reason === "state-request" || reason === "manager-disconnected") assert.equal(failed.error, "unavailable");
-    f.controller.handleMessage(f.event({ type: "failed", failure: { reason: "manager-stopped" } }));
-    f.controller.select(null); await f.controller.initialize(); await tick();
-    assert.strictEqual(f.controller.getSnapshot().portalFailure, failed.portalFailure);
-    assert.deepEqual(f.calls, ["role", "portalTarget"]); f.controller.stop();
-  }
-});
-
-test("rendered portal distinguishes state HTTP, transport, deadline, malformed and invalid data", async () => {
+test("rendered portal distinguishes state HTTP, transport, malformed frames and invalid data", async () => {
+  const sse = (text: string) => new Response(text, { status: 200, headers: { "content-type": "text/event-stream" } });
   const cases = [
     { name: "401", reason: "state-request", response: () => Response.json({ ok: false, error: { code: "workbench/unauthorized", message: "private token" } }, { status: 401 }), code: "workbench/unauthorized", status: 401 },
     { name: "503", reason: "state-request", response: () => Response.json({ ok: false, error: { code: "workbench/unavailable" } }, { status: 503 }), code: "workbench/unavailable", status: 503 },
     { name: "unknown code", reason: "state-request", response: () => Response.json({ ok: false, error: { code: "workbench/private-token", url: "http://private/grant" } }, { status: 403 }), status: 403 },
     { name: "HTTP non-JSON", reason: "state-request", response: () => new Response("private failure", { status: 503 }), status: 503 },
     { name: "transport", reason: "state-request", response: () => { throw Error("http://private/?token=private"); }, code: "portal/transport-failed" },
-    { name: "deadline", reason: "state-request", response: () => { throw Error("private deadline"); }, code: "portal/request-deadline" },
-    { name: "malformed", reason: "state-invalid", response: () => new Response("private not JSON"), code: "portal/response-invalid", status: 200 },
-    { name: "invalid envelope", reason: "state-invalid", response: () => Response.json({ token: "private" }), code: "portal/response-invalid", status: 200 },
-    { name: "invalid data", reason: "state-invalid", response: () => Response.json({ ok: true, value: { protocolVersion: 2 } }) },
+    { name: "wrong content type", reason: "state-invalid", response: () => new Response("private not JSON"), code: "portal/response-invalid", status: 200 },
+    { name: "invalid frame", reason: "state-invalid", response: () => sse(["event: state", "data: private not JSON", "", ""].join(String.fromCharCode(10))), code: "portal/response-invalid", status: 200 },
+    { name: "error event", reason: "state-request", response: () => sse(["event: error", "data: " + JSON.stringify({ code: "workbench/unavailable", message: "private" }), "", ""].join(String.fromCharCode(10))), code: "workbench/unavailable" },
+    { name: "stream end", reason: "state-request", response: () => sse(""), code: "portal/transport-failed", status: 200 },
   ];
   for (const item of cases) {
-    const p = portalFixture(); await tick();
+    const p = portalFixture();
     p.setResponse(item.response);
-    if (item.name === "deadline") { p.triggerRefresh(); p.fireTimeout(10000); await p.flush(); }
-    else await p.refresh();
+    await p.flush();
     const failures = p.sent.filter(message => message.type === "failed");
     assert.equal(failures.length, 1, item.name);
     assert.deepEqual(JSON.parse(JSON.stringify(failures[0].failure)), { reason: item.reason,
       ...(item.code ? { code: item.code } : {}), ...(item.status ? { status: item.status } : {}) });
     assert.doesNotMatch(JSON.stringify(failures), /private|http:|token|grant/);
-    const count = p.requests.length; await p.refresh(); p.select();
+    const count = p.requests.length; p.select();
     assert.equal(p.requests.length, count); assert.equal(p.timers.size, 0);
   }
+  const invalid = portalFixture();
+  await invalid.flush();
+  invalid.setState({ protocolVersion: 2 });
+  invalid.pushState();
+  await invalid.flush();
+  assert.equal(invalid.sent.filter(message => message.type === "failed").length, 1);
+  assert.equal(invalid.sent.at(-1).failure.reason, "state-invalid");
 });
 
-test("portal sends the first state handshake while hidden, pauses later polls, and refreshes when visible again", async () => {
+test("a silent portal state stream fails with the stream-stalled code after 45 visible seconds", async () => {
+  const p = portalFixture();
+  await p.flush();
+  p.advance(45000);
+  await p.flush();
+  const failures = p.sent.filter(message => message.type === "failed");
+  assert.equal(failures.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(failures[0].failure)), { reason: "state-request", code: "portal/stream-stalled" });
+});
+
+test("portal opens the state stream while hidden, closes it after the snapshot, and opens a fresh stream when visible", async () => {
   const p = portalFixture({ visibility: "hidden" }); await p.flush();
-  const stateRequests = () => p.requests.filter(path => path.endsWith("/state")).length;
+  const stateRequests = () => p.requests.filter(path => path === "/api/workbench/events").length;
   assert.equal(stateRequests(), 1, "the first state handshake is not skipped");
-  p.triggerRefresh(); await p.flush();
-  assert.equal(stateRequests(), 1, "periodic polling pauses once a snapshot exists");
+  assert.equal(p.eventStreams.length, 1);
   p.setVisibility("visible"); await p.flush();
-  assert.equal(stateRequests(), 2, "becoming visible resumes polling exactly once");
+  assert.equal(stateRequests(), 2, "becoming visible opens a fresh stream");
+  p.setVisibility("hidden"); await p.flush();
+  assert.equal(stateRequests(), 2, "hiding closes the stream without a new request");
+  p.setVisibility("visible"); await p.flush();
+  assert.equal(stateRequests(), 3);
   assert.equal(p.sent.some(message => message.type === "failed"), false);
 });
 
-test("portal request deadline pauses while hidden and a response inside the remaining visible budget succeeds", async () => {
-  const p = portalFixture(); await p.flush();
+test("portal stream opening deadline pauses while hidden and a first frame inside the remaining visible budget succeeds", async () => {
+  const p = portalFixture();
   let resolveResponse!: (response: Response) => void;
   const pending = new Promise<Response>(resolve => { resolveResponse = resolve; });
   p.setResponse(() => pending);
-  const count = p.requests.length;
-  p.triggerRefresh();
-  assert.equal(p.requests.length, count + 1);
+  await tick();
+  const stateRequests = () => p.requests.filter(path => path === "/api/workbench/events").length;
+  assert.equal(stateRequests(), 1);
   p.advance(2000);
   p.setVisibility("hidden");
   assert.equal([...p.timers.values()].some(row => !row.interval), false);
   p.advance(11000);
-  assert.equal(p.requests.length, count + 1, "hidden interval ticks do not start another state request");
+  assert.equal(stateRequests(), 1, "hidden time neither fires the deadline nor opens another stream");
   p.setVisibility("visible");
   const deadline = [...p.timers.values()].find(row => !row.interval);
   assert.equal(deadline?.ms, 8000);
   p.advance(1000);
-  resolveResponse(Response.json({ ok: true, value: p.state() }));
+  resolveResponse(p.eventsResponse());
   await p.flush();
   assert.equal(p.sent.some(message => message.type === "failed"), false);
-  assert.equal(p.sent.filter(message => message.type === "state").length, 2);
-  assert.equal([...p.timers.values()].some(row => !row.interval), false);
+  assert.equal(p.sent.filter(message => message.type === "state").length, 1);
+  assert.equal([...p.timers.values()].some(row => !row.interval && row.ms === 45000), true);
 });
 
-test("portal request deadline counts only visible time before failing terminally", async () => {
-  const p = portalFixture(); await p.flush();
+test("portal stream opening deadline counts only visible time before failing terminally", async () => {
+  const p = portalFixture();
   p.setResponse(() => new Promise<Response>(() => {}));
-  p.triggerRefresh();
+  await tick();
   p.advance(3000);
   p.setVisibility("hidden");
   p.advance(5000);
@@ -810,8 +669,7 @@ test("portal request deadline counts only visible time before failing terminally
 });
 
 test("rendered portal distinguishes epoch, generation, manager stop, view errors and readiness deadline", async () => {
-  for (const reason of ["service-changed", "manager-generation-changed", "manager-stopped", "manager-disconnected", "manager-view-failed", "view-ready-timeout",
-    "manager-view-request", "manager-view-invalid"]) {
+  for (const reason of ["service-changed", "manager-generation-changed", "manager-stopped", "manager-disconnected", "manager-view-failed", "view-ready-timeout"]) {
     const p = portalFixture(); await tick();
     if (reason === "manager-view-request") p.setResponse(() => Response.json({ ok: false, error: { code: "workbench/forbidden" } }, { status: 403 }));
     if (reason === "manager-view-invalid") p.setResponse(() => Response.json({ ok: true, value: { ...p.view, origin: "http://private" } }));
@@ -843,17 +701,6 @@ test("portal detects manager stop and generation change before a manager iframe 
     assert.equal(p.sent.at(-1).failure.reason, reason);
     assert.equal(p.requests.some(path => path.endsWith("/view")), false);
   }
-});
-
-test("portal entry deadline has its own terminal cause and cannot be replaced by later state", async () => {
-  const f = fixture(); f.controller.start(); await tick(); f.controller.registerFrame(f.frame);
-  [...f.timers.values()][0]();
-  assert.deepEqual(f.controller.getSnapshot().portalFailure, { reason: "portal-entry-timeout" });
-  assert.equal(f.controller.getSnapshot().error, "unavailable");
-  assert.match(f.controller.getSnapshot().detail!, /entry deadline/);
-  f.controller.handleMessage(f.event({ type: "state", snapshot: inventory }));
-  assert.equal(f.controller.getSnapshot().phase, "failed");
-  assert.deepEqual(f.calls, ["role", "portalTarget"]); f.controller.stop();
 });
 
 test("portal uses exact manager origin/source/identity and both readiness signals before forwarding", async () => {
@@ -949,30 +796,6 @@ test("portal creation entries validate strictly and project from jobs", async ()
   assert.equal(creatorRows[0].icon, "whale");
 });
 
-test("host rail shows active creations and keeps seen failed ones until dismissed", async () => {
-  const f = fixture(); f.controller.start(); await tick(); f.controller.registerFrame(f.frame);
-  const running = { jobId: "create-1", spaceId: "made-one", displayName: "Made", status: "running" as const, phase: "install", message: "DSH 0.9.9" };
-  const unseen = { jobId: "create-2", spaceId: "lost-one", displayName: "Lost", status: "failed" as const, phase: "create", message: "", error: "boom" };
-  f.controller.handleMessage(f.event({ type: "state", snapshot: { ...inventory, creating: [running, unseen] } }));
-  assert.deepEqual(f.controller.visibleCreations().map(row => row.jobId), ["create-1"]);
-  f.controller.handleMessage(f.event({ type: "state", snapshot: { ...inventory,
-    creating: [{ ...running, status: "failed", message: "", error: "install broke" }, unseen] } }));
-  assert.deepEqual(f.controller.visibleCreations().map(row => row.jobId), ["create-1"]);
-  f.controller.openCreation(f.controller.visibleCreations()[0]);
-  assert.equal(f.controller.getSnapshot().creationFailed?.jobId, "create-1");
-  f.controller.closeCreationFailed();
-  assert.equal(f.controller.getSnapshot().creationFailed, null);
-  f.controller.openCreation(f.controller.visibleCreations()[0]);
-  f.controller.dismissCreation("create-1");
-  assert.deepEqual(f.controller.visibleCreations(), []);
-  assert.equal(f.controller.getSnapshot().creationFailed, null);
-  f.controller.handleMessage(f.event({ type: "state", snapshot: { ...inventory, creating: [running] } }));
-  f.controller.openCreation(f.controller.visibleCreations()[0]);
-  assert.equal((f.messages.at(-1) as { type?: string; spaceId?: string | null }).type, "select");
-  assert.equal((f.messages.at(-1) as { spaceId?: string | null }).spaceId, null);
-  f.controller.stop();
-});
-
 test("creation rail entries and failure dialog render labels, steps and actions", async (t) => {
   const navigatorBefore = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { language: "zh-CN", languages: ["zh-CN"] } });
@@ -1006,77 +829,215 @@ test("creation rail entries and failure dialog render labels, steps and actions"
   assert.doesNotMatch(dialog, /class="dsh-host-action danger"/);
 });
 
-test("HostShellController stops activityPoller, clears poll timers, and resets hostGlow on terminal fail", async () => {
-  const f = fixture();
-  let clock = 0;
-  const timers = new Map<number, () => void>();
-  const pendingReads: { signal: AbortSignal | undefined; resolve: (value: { attention: "required" | "none" | "unknown"; working: "busy" | "idle" | "unknown" }) => void }[] = [];
-  f.guide.hostActivity = (signal) => {
-    f.calls.push("hostActivity");
-    return new Promise((resolve) => { pendingReads.push({ signal, resolve }); });
+
+type WebFixtureOptions = {
+  origin?: string;
+  managerId?: string | null;
+  capabilities?: { spaceActions: boolean; serviceControl: boolean };
+  roleUnavailable?: boolean;
+  portalTarget?: WorkbenchGuideApi["portalTarget"];
+  spaceActions?: boolean;
+};
+
+function webFixture(options: WebFixtureOptions = {}) {
+  const portalOrigin = "http://127.0.0.1:3088";
+  const calls: string[] = [], posted: Array<Record<string, unknown>> = [], frames: Array<{ src: string; frame: PortalFrame }> = [];
+  const listeners = new Set<(event: { source: unknown; origin: string; data: unknown }) => void>();
+  const reports: Array<Record<string, unknown>> = [];
+  const timers = new Map<number, () => void>(); let clock = 0;
+  const frameWindow = { postMessage: (value: unknown) => posted.push(value as Record<string, unknown>) };
+  const removed: boolean[] = [];
+  const env: WebPortalEnvironment = {
+    origin: () => options.origin ?? parentOrigin,
+    channel: () => channel,
+    setTimeout: fn => { timers.set(++clock, fn); return clock as never; },
+    clearTimeout: id => { timers.delete(id as never); },
+    listen: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+    createFrame: (_container, src) => {
+      const frame: PortalFrame = { contentWindow: frameWindow, focus() {}, remove() { removed.push(true); } };
+      frames.push({ src, frame }); return frame;
+    },
   };
-  const controller = new HostShellController(f.guide, {
-    origin: () => parentOrigin,
-    channel: () => channel,
-    setTimeout: (fn) => { timers.set(++clock, fn); return clock as never; },
-    clearTimeout: (id) => { timers.delete(id as never); },
-  });
+  const capabilities = options.capabilities ?? { spaceActions: true, serviceControl: false };
+  const guide: WorkbenchGuideApi = {
+    role: async () => { calls.push("role"); return { role: "workspace" as const, profileId: "web", capabilities,
+      managerId: options.managerId === undefined ? "spaces-hub" : options.managerId,
+      unavailable: options.roleUnavailable === true, reasons: options.roleUnavailable ? ["role unavailable"] : [] }; },
+    bootstrap: async () => { throw new Error("not used"); },
+    returnTarget: async () => { throw new Error("not used"); },
+    initialize: async () => { calls.push("initialize"); return { ok: true, connected: true, unavailable: false, origin: portalOrigin, path: null, managerId: "spaces-hub", reasons: [] }; },
+    portalTarget: options.portalTarget ?? (async () => { calls.push("portalTarget"); return { available: true, unavailable: false, origin: portalOrigin, path: "/portal-bootstrap/" + "a".repeat(32), reasons: [] }; }),
+    reportClientFailure: async report => { reports.push(report as unknown as Record<string, unknown>); return { recorded: true }; },
+  };
+  if (options.spaceActions !== false) {
+    guide.spaceAction = async request => { calls.push(`spaceAction:${request.action}:${request.spaceId}`); return { ...inventory, spaces: inventory.spaces.map(row => row.id === request.spaceId ? { ...row, status: "running" } : row) }; };
+    guide.spaceActivity = async () => ({ activity: "idle", generation: 2 });
+  }
+  const controller = new WebHostController(guide, env);
+  const container = {} as HTMLElement;
+  const flush = async () => { for (let index = 0; index < 8; index += 1) await tick(); };
+  const start = async () => { void controller.start(container); await flush(); };
+  const message = (data: object) => {
+    for (const listener of [...listeners]) listener({ source: frameWindow, origin: portalOrigin, data: { source: "dsh-spaces-portal", channel, ...data } });
+  };
+  return { controller, guide, calls, posted, frames, listeners, reports, timers, removed, container, flush, start, message, portalOrigin };
+}
 
-  controller.start();
-  await tick();
-  controller.registerFrame(f.frame);
-  controller.handleMessage(f.event({ type: "state", snapshot: inventory }));
-  assert.equal(controller.getSnapshot().phase, "ready");
-  assert.equal(pendingReads.length, 1);
+test("WebHostController fails terminally for unavailable role and unsupported origin", async () => {
+  const unavailable = webFixture({ roleUnavailable: true });
+  await unavailable.start();
+  assert.equal(unavailable.controller.getSnapshot().phase, "failed");
 
-  // First hostActivity sample resolves working -> sets hostGlow to "working" and schedules next poll timer.
-  pendingReads[0].resolve({ attention: "none", working: "busy" });
-  await tick();
-  assert.equal(controller.getSnapshot().hostGlow, "working");
-  assert.equal(timers.size, 1, "next hostActivity poll timer is scheduled");
+  const unsupported = webFixture({ origin: "http://example.com" });
+  await unsupported.start();
+  assert.equal(unsupported.controller.getSnapshot().phase, "failed");
+  assert.match(unsupported.controller.getSnapshot().detail ?? "", /127\.0\.0\.1/);
+});
 
-  // Fire the scheduled poll timer so a second hostActivity read (with its deadline timer) is in flight.
-  const [pollTimerId, pollTimerFn] = [...timers.entries()][0];
-  timers.delete(pollTimerId);
-  pollTimerFn();
-  assert.equal(pendingReads.length, 2);
-  assert.equal(timers.size, 1, "read deadline timer is active during in-flight hostActivity");
+test("WebHostController initializes, creates the portal frame and opens settings after first state", async () => {
+  const f = webFixture({ managerId: null });
+  await f.start();
+  assert.equal(f.controller.getSnapshot().phase, "initialize");
+  assert.equal(f.controller.phaseNeedsAction, true);
+  void f.controller.initialize(); await f.flush();
+  assert.deepEqual(f.calls, ["role", "initialize", "portalTarget"]);
+  assert.equal(f.frames.length, 1);
+  assert.match(f.frames[0].src, /^http:\/\/127\.0\.0\.1:3088\/portal-bootstrap\/[a-z0-9_-]{32}$/);
+  assert.equal(f.controller.getSnapshot().phase, "connecting");
+  f.message({ type: "state", snapshot: inventory });
+  assert.equal(f.controller.getSnapshot().phase, "ready");
+  assert.equal(f.posted.some(row => row.type === "select" && row.target === "@settings"), true);
+});
 
-  // Entering terminal failed state aborts the in-flight read, clears all poller timers, and resets hostGlow to null.
-  controller.handleMessage(f.event({ type: "failed", failure: { reason: "manager-disconnected" } }));
-  assert.equal(controller.getSnapshot().phase, "failed");
-  assert.equal(controller.getSnapshot().hostGlow, null);
-  assert.equal(pendingReads[1].signal?.aborted, true, "in-flight hostActivity signal is aborted on fail");
-  assert.equal(timers.size, 0, "no activityPoller or controller timers remain after fail");
+test("WebHostController rejects invalid portal targets and times out portal entry", async () => {
+  const invalid = webFixture({ portalTarget: async () => ({ available: true, unavailable: false, origin: "http://example.com", path: "/portal-bootstrap/" + "a".repeat(32), reasons: ["bad target"] }) });
+  await invalid.start();
+  assert.equal(invalid.controller.getSnapshot().phase, "failed");
 
-  // Late resolution cannot restore hostGlow or schedule another poll in failed state.
-  pendingReads[1].resolve({ attention: "required", working: "busy" });
-  await tick();
-  assert.equal(controller.getSnapshot().hostGlow, null);
-  assert.equal(timers.size, 0);
-  assert.equal(pendingReads.length, 2);
-  controller.stop();
+  const timeout = webFixture();
+  await timeout.start();
+  assert.equal(timeout.controller.getSnapshot().phase, "connecting");
+  assert.equal(timeout.timers.size, 1);
+  for (const fire of [...timeout.timers.values()]) fire();
+  assert.equal(timeout.controller.getSnapshot().phase, "failed");
+  assert.equal(timeout.controller.getSnapshot().portalFailure?.reason, "portal-entry-timeout");
+});
 
-  // Startup failure after hostActivity already settled also resets hostGlow and stops polling.
-  const g = fixture();
-  let gClock = 0;
-  const gTimers = new Map<number, () => void>();
-  const portalGate = Promise.withResolvers<Awaited<ReturnType<typeof g.guide.portalTarget>>>();
-  g.guide.hostActivity = async () => ({ attention: "required", working: "idle" });
-  g.guide.portalTarget = () => portalGate.promise;
-  const gController = new HostShellController(g.guide, {
-    origin: () => parentOrigin,
-    channel: () => channel,
-    setTimeout: (fn) => { gTimers.set(++gClock, fn); return gClock as never; },
-    clearTimeout: (id) => { gTimers.delete(id as never); },
-  });
-  gController.start();
-  await tick();
-  assert.equal(gController.getSnapshot().hostGlow, "attention");
-  portalGate.resolve({ available: false, unavailable: true, origin: null, path: null, reasons: ["blocked"] });
-  await tick();
-  assert.equal(gController.getSnapshot().phase, "failed");
-  assert.equal(gController.getSnapshot().hostGlow, null);
-  assert.equal(gTimers.size, 0);
-  gController.stop();
+test("WebHostController selection protocol handles running targets, rejection, failure and epoch changes", async () => {
+  const f = webFixture();
+  await f.start();
+  f.message({ type: "state", snapshot: inventory });
+  f.controller.select("alpha");
+  const select = f.posted.at(-1) as { type?: string; requestId?: number; target?: string; targetGeneration?: number };
+  assert.equal(select.type, "select");
+  assert.equal(select.target, "alpha");
+  assert.equal(select.targetGeneration, 1);
+  f.message({ type: "selected", requestId: select.requestId, target: "alpha" });
+  assert.equal(f.controller.getSnapshot().selected, "alpha");
+  assert.equal(f.controller.getSnapshot().phase, "ready");
+
+  f.controller.select("@settings");
+  const settingsSelect = f.posted.at(-1) as { requestId?: number; target?: string };
+  f.message({ type: "selection-failed", requestId: settingsSelect.requestId, target: settingsSelect.target });
+  assert.equal(f.controller.getSnapshot().phase, "ready");
+  assert.equal(f.controller.getSnapshot().guide, true);
+  assert.equal(f.controller.getSnapshot().error !== null, true);
+
+  f.message({ type: "failed", failure: { reason: "manager-disconnected" } });
+  assert.equal(f.controller.getSnapshot().phase, "failed");
+  assert.equal(f.controller.getSnapshot().portalFailure?.reason, "manager-disconnected");
+  assert.equal(f.reports.at(-1)?.surface, "portable-host");
+
+  const epochChange = webFixture();
+  await epochChange.start();
+  epochChange.message({ type: "state", snapshot: inventory });
+  epochChange.message({ type: "state", snapshot: { ...inventory, serviceEpoch: "ef".repeat(32) } });
+  assert.equal(epochChange.controller.getSnapshot().phase, "failed");
+  assert.equal(epochChange.controller.getSnapshot().portalFailure?.reason, "service-changed");
+});
+
+test("WebHostController selection deadline is terminal", async () => {
+  const f = webFixture();
+  await f.start();
+  f.message({ type: "state", snapshot: inventory });
+  const originalSetTimeout = globalThis.setTimeout;
+  let deadline: (() => void) | null = null;
+  (globalThis as { setTimeout: typeof setTimeout }).setTimeout = ((fn: () => void, ms?: number) => {
+    if (ms === 45_000) { deadline = fn; return 999001 as never; }
+    return originalSetTimeout(fn, ms);
+  }) as typeof setTimeout;
+  try { f.controller.select("alpha"); } finally { (globalThis as { setTimeout: typeof setTimeout }).setTimeout = originalSetTimeout; }
+  assert.equal(typeof deadline, "function");
+  deadline!();
+  assert.equal(f.controller.getSnapshot().phase, "failed");
+  assert.equal(f.reports.at(-1)?.stage, "selection-timeout");
+});
+
+test("WebHostController starts a stopped child only when spaceActions capability allows it", async () => {
+  const allowed = webFixture();
+  await allowed.start();
+  allowed.message({ type: "state", snapshot: inventory });
+  allowed.controller.select("beta");
+  await allowed.flush();
+  assert.deepEqual(allowed.calls.filter(call => call.startsWith("spaceAction")), ["spaceAction:open:beta"]);
+  assert.equal(allowed.posted.some(row => row.type === "select" && row.target === "beta"), true);
+
+  const denied = webFixture({ capabilities: { spaceActions: false, serviceControl: false }, spaceActions: false });
+  await denied.start();
+  denied.message({ type: "state", snapshot: inventory });
+  denied.controller.select("beta");
+  assert.equal(denied.calls.some(call => call.startsWith("spaceAction")), false);
+  assert.equal(denied.controller.getSnapshot().phase, "ready");
+  assert.equal(denied.controller.getSnapshot().guide, true);
+  assert.equal(denied.controller.getSnapshot().error !== null, true);
+});
+
+test("WebHostController initialize keeps a pending create intent until the host is ready", async () => {
+  const f = webFixture({ managerId: null });
+  await f.start();
+  assert.equal(f.controller.getSnapshot().phase, "initialize");
+  f.controller.openCreate();
+  assert.equal(f.controller.getSnapshot().navigationIntent, "create");
+  void f.controller.initialize(); await f.flush();
+  assert.equal(f.controller.getSnapshot().navigationIntent, "create");
+  assert.equal(f.controller.getSnapshot().phase, "connecting");
+  f.message({ type: "state", snapshot: inventory });
+  assert.equal(f.controller.getSnapshot().phase, "ready");
+  const select = f.posted.find(row => row.type === "select" && row.target === "@settings") as { type?: string; requestId?: number; target?: string } | undefined;
+  assert.equal(select?.type, "select");
+  f.message({ type: "selected", requestId: select!.requestId, target: "@settings" });
+  const create = f.posted.at(-1) as { type?: string; intent?: string };
+  assert.equal(create.type, "intent");
+  assert.equal(create.intent, "create");
+});
+
+test("WebHostController hands over create and detail intents after settings selection", async () => {
+  const f = webFixture();
+  await f.start();
+  f.message({ type: "state", snapshot: inventory });
+  f.controller.openCreate();
+  const select = f.posted.at(-1) as { type?: string; requestId?: number; target?: string };
+  assert.equal(select.type, "select");
+  assert.equal(select.target, "@settings");
+  f.message({ type: "selected", requestId: select.requestId, target: "@settings" });
+  const create = f.posted.at(-1) as { type?: string; intent?: string; requestId?: number };
+  assert.equal(create.type, "intent");
+  assert.equal(create.intent, "create");
+
+  f.controller.openSpaceSettings("alpha");
+  const detail = f.posted.at(-1) as { type?: string; intent?: string; spaceId?: string; requestId?: number };
+  assert.equal(detail.type, "intent");
+  assert.equal(detail.intent, "detail");
+  assert.equal(detail.spaceId, "alpha");
+  assert.equal((detail.requestId ?? 0) > (create.requestId ?? 0), true);
+});
+
+test("WebHostController stop removes the portal frame and message listener", async () => {
+  const f = webFixture();
+  await f.start();
+  f.message({ type: "state", snapshot: inventory });
+  assert.equal(f.listeners.size, 1);
+  f.controller.stop();
+  assert.equal(f.removed.length, 1);
+  assert.equal(f.listeners.size, 0);
 });

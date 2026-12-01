@@ -35,7 +35,7 @@ export abstract class PersistencePart extends StatePart {
     if (this.appliedClientDefaults || !this.persistEmpty) return;
     this.appliedClientDefaults = true;
     this.patch({
-      locale: mapLocale(defaults.locale),
+      locale: mapLocale(defaults.locale, this.env.systemLocaleTag()),
       theme: defaults.theme,
     });
     this.writePersist();

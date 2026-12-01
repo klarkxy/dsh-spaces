@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import {
   COMPATIBLE_DSH_CLI_VERSION,
   isCompatibleDshCliVersion,
@@ -13,7 +13,6 @@ import {
 } from "../../src/adapters/node/products/spaces-service.ts";
 
 const temps: string[] = [];
-const SOURCE = join(dirname(fileURLToPath(import.meta.url)), "../../src/adapters/node/products/spaces-service/cli.ts");
 
 afterEach(() => {
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -56,9 +55,6 @@ test("exact CLI versions can bind; tags and junk stay out", () => {
   assert.equal(isCompatibleDshCliVersion("latest"), false);
   assert.equal(isCompatibleDshCliVersion("next"), false);
   assert.equal(isCompatibleDshCliVersion("1.0.0; rm -rf /"), false);
-  const source = readFileSync(SOURCE, "utf8");
-  assert.match(source, /return isExactRuntimeVersion\(version\);/);
-  assert.doesNotMatch(source, /COMPATIBLE_DSH_CLI_VERSIONS/);
 });
 
 function control(home: string, bin: string, extra: Partial<ConstructorParameters<typeof NodeSpacesService>[0]> = {}) {

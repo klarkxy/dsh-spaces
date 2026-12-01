@@ -1,7 +1,6 @@
 # Shared UI foundation
 
-Browser-only building blocks shared by the Workbench, the Desktop host shell
-and the Browser space client.
+Browser-only building blocks shared by the Workbench and the Desktop host shell.
 
 ```ts
 import { UI_TOKENS_CSS } from "../../shared/ui/tokens";

@@ -1,5 +1,4 @@
-import { assertBrowserRelease, profileBase } from '../profile/space-base';
-import { SPACES_BROWSER_SEALED } from '../../../shared/browser-sealed';
+import { profileBase } from '../profile/space-base';
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { lt as semverLt } from "semver";
@@ -12,7 +11,7 @@ import { cliLoadError, unmetProfileDshRequirements } from "../payload/component-
 import type { SpacesComponent } from "../payload/dev-checkout";
 import { alignProfileComponents } from "../profile/profile-component-alignment";
 import type { ProcessManager } from "../runtime/process-manager";
-import { STOP_KEPT_REASON, STOP_NOT_FORCED, WorkbenchPublicError } from "./errors";
+import { STOP_KEPT_REASON, WorkbenchPublicError } from "./errors";
 import type { SupervisorInstanceRecords } from "./instance-records";
 import type { SupervisorLifecycle } from "./lifecycle";
 import type { SpaceRunRegistry } from "./space-runs";
@@ -43,6 +42,8 @@ export interface SupervisorSpaceLifecycleHost {
   readDump: (profile: string) => Promise<string | undefined>;
   pinnedDshVersion: (spaceId: string) => string | undefined;
   resolveSpaceRuntime: (spaceId: string) => { bin: string; version: string };
+  forgetCleanStopUntried: (spaceId: string) => void;
+  releaseDeadLeftover: (spaceId: string) => boolean;
 }
 
 /**
@@ -57,17 +58,15 @@ export class SupervisorSpaceLifecycle {
     ctx.phase("start");
     ctx.cancellable(true);
     const id = this.host.requireSpace(spaceId);
-    if (id === this.host.managerId() && this.host.lifecycle.managerStartFailure) {
-      throw new WorkbenchPublicError("workbench/unavailable", this.host.lifecycle.managerStartFailure);
-    }
-    if (id === "web" || id === "desktop") throw new WorkbenchPublicError("workbench/protected");
-    if (this.host.runs.unmanaged.has(id)) throw new WorkbenchPublicError("workbench/unmanaged");
+    this.host.forgetCleanStopUntried(id);
+    if (id === "web" || id === "desktop" || id === this.host.managerId()) throw new WorkbenchPublicError("workbench/protected");
+    if (this.host.runs.unmanaged.has(id) && !this.host.releaseDeadLeftover(id)) throw new WorkbenchPublicError("workbench/unmanaged");
     if (this.host.statusOf(id) === "running") {
       if (!this.host.runs.views.has(id)) throw new WorkbenchPublicError("workbench/unavailable");
       return { spaceId: id, view: await this.host.view(id) };
     }
-    if (SPACES_BROWSER_SEALED && profileBase(this.host.home, id) === 'browser') throw new WorkbenchPublicError('workbench/unsupported');
-    if (id !== this.host.managerId()) await this.host.ensureViewBridge(id);
+    if (profileBase(this.host.home, id) === 'browser') throw new WorkbenchPublicError('workbench/unsupported', 'Browser spaces are no longer supported by this Spaces version. The space and its data were left unchanged.');
+    await this.host.ensureViewBridge(id);
     const gen = this.host.runs.nextGeneration(id);
     const channel = randomBytes(8).toString("hex");
     const epoch = this.host.requireServiceEpoch();
@@ -89,7 +88,7 @@ export class SupervisorSpaceLifecycle {
       throw new WorkbenchPublicError("workbench/failed");
     }
     current.origin = childOrigin;
-    if (id !== this.host.managerId()) this.host.runs.workspaceOrigins.add(childOrigin);
+    this.host.runs.workspaceOrigins.add(childOrigin);
     this.host.instances().writeInstanceRecord(id, port, gen);
     return {
       spaceId: id,
@@ -110,8 +109,8 @@ export class SupervisorSpaceLifecycle {
     this.host.lifecycle.assertWritable();
     if (!this.host.processes()) throw new WorkbenchPublicError("workbench/read-only");
     if (this.host.runs.unmanaged.has(spaceId)) throw new WorkbenchPublicError("workbench/unmanaged");
-    if (spaceId === "web") throw new WorkbenchPublicError("workbench/protected");
-    const pinned = spaceId === this.host.managerId() ? undefined : this.host.pinnedDshVersion(spaceId);
+    if (spaceId === "web" || spaceId === this.host.managerId()) throw new WorkbenchPublicError("workbench/protected");
+    const pinned = this.host.pinnedDshVersion(spaceId);
     if (pinned && semverLt(pinned, SPACES_MIN_DSH_VERSION)) {
       throw new WorkbenchPublicError(
         "workbench/incompatible",
@@ -121,11 +120,9 @@ export class SupervisorSpaceLifecycle {
     const spaceRuntime = this.host.resolveSpaceRuntime(spaceId);
     this.log.info("space.runtime-selected", "Space runtime selected.", { space: spaceId, version: spaceRuntime.version });
     if (profileBase(this.host.home, spaceId) === 'browser') {
-      if (SPACES_BROWSER_SEALED) throw new WorkbenchPublicError('workbench/unsupported');
-      assertBrowserRelease(this.host.home, spaceId, spaceRuntime.version);
-      const incompatible = unmetProfileDshRequirements(join(this.host.home, 'profiles', spaceId), spaceRuntime.version);
-      if (incompatible.length) throw new WorkbenchPublicError('workbench/incompatible', cliLoadError(spaceRuntime.version, incompatible));
-    } else if (this.host.options.componentPayloadRoot) {
+      throw new WorkbenchPublicError('workbench/unsupported', 'Browser spaces are no longer supported by this Spaces version. The space and its data were left unchanged.');
+    }
+    if (this.host.options.componentPayloadRoot) {
       if (!["stopped", "crashed"].includes(this.host.statusOf(spaceId))) throw new WorkbenchPublicError("workbench/conflict");
       await this.host.lock.run("space.components-align", () => diagnosticStep(this.log, "space.components-align", { space: spaceId }, async () => {
         // Bundled dependencies become profile-level bundle entries; they must
@@ -158,6 +155,7 @@ export class SupervisorSpaceLifecycle {
   }
 
   async stopOwned(spaceId: string): Promise<void> {
+    this.host.forgetCleanStopUntried(spaceId);
     if (!this.host.processes()) return;
     if (this.host.runs.unmanaged.has(spaceId)) return;
     await this.host.processes()!.stop(spaceId);
@@ -166,19 +164,29 @@ export class SupervisorSpaceLifecycle {
     this.host.instances().removeInstanceRecord(spaceId);
   }
 
-  async stopOwnedAll(): Promise<void> {
-    if (!this.host.processes()) return;
+  async stopOwnedAll(): Promise<{ terminated: string[] }> {
+    const processes = this.host.processes();
+    if (!processes) return { terminated: [] };
+    // Terminations belong to this shutdown batch; discard names recorded by an
+    // earlier single-space stop before the batch starts.
+    processes.takeTerminated();
     const names = [...new Set([...this.host.runs.spawned.keys(), ...this.host.runs.views.keys()])]
       .filter((id) => !this.host.runs.unmanaged.has(id));
-    for (const name of names) {
-      try {
-        await this.stopOwned(name);
-      } catch (error) {
-        if (!this.host.lifecycle.reasons.some((row) => row.includes("could not be stopped"))) {
-          this.host.lifecycle.reasons.push(STOP_KEPT_REASON);
-        }
-        throw error instanceof Error ? error : new Error(STOP_NOT_FORCED);
+    const ordinary = names;
+    const failures: Array<{ spaceId: string; error: unknown }> = [];
+    const results = await Promise.allSettled(ordinary.map((spaceId) => this.stopOwned(spaceId)));
+    results.forEach((result, index) => {
+      if (result.status === "rejected") failures.push({ spaceId: ordinary[index]!, error: result.reason });
+    });
+    if (failures.length) {
+      if (!this.host.lifecycle.reasons.some((row) => row.includes("could not be stopped"))) {
+        this.host.lifecycle.reasons.push(STOP_KEPT_REASON);
       }
+      const detail = failures.map(({ spaceId, error }) =>
+        `${spaceId}: ${error instanceof Error ? error.message : String(error)}`,
+      ).join("; ");
+      throw new Error(`Owned processes could not be stopped. ${detail}`);
     }
+    return { terminated: processes.takeTerminated() };
   }
 }

@@ -1,5 +1,4 @@
 import type { SpaceBase, SpaceBaseVersions, SpaceBaseSelection } from '../../../shared/space-base';
-import { SPACES_BROWSER_SEALED } from '../../../shared/browser-sealed';
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -70,13 +69,8 @@ import {
   type WorkbenchProductResult,
   type WorkbenchDiagnostics,
 } from "../../../shared/workbench-product";
+import type { SpaceProvisionInput } from "../supervisor/space-provisioner";
 import { WorkbenchPublicError } from "../supervisor/errors";
-import {
-  BlueprintWorkbench,
-  type BlueprintWorkbenchPorts,
-} from "../blueprint/blueprint-workbench";
-import type { PreparedBlueprintPackage } from "../blueprint/blueprint-package";
-import type { BlueprintPackage } from "@klarkxy/dsh-blueprint/v1/types";
 
 const MAX_PENDING_IMPORTS = 16;
 const PLUGIN_LIBRARY_SCHEMA_VERSION = 1;
@@ -87,10 +81,8 @@ const LIBRARY_SOURCES = new Set<PluginLibrarySource>(["catalog", "manual", "inst
 
 export type WorkbenchProductFetcher = CatalogFetcher & PluginFetcher;
 
-export type WorkbenchProductCreateInput = SpaceBaseSelection & {
-  name: string;
-  displayName?: string;
-  icon?: string;
+export type WorkbenchProductCreateInput = Omit<SpaceProvisionInput, 'base'> & {
+  base?: SpaceBaseSelection['base'];
 };
 
 export interface WorkbenchProductPorts {
@@ -111,15 +103,6 @@ export interface WorkbenchProductPorts {
   writePatch?(spaceId: string, patch: string): void;
   dshVersion?(): string | null;
   spacesVersion?(): string | null;
-  prepareBlueprintPackage?(
-    home: string,
-    pkg: BlueprintPackage,
-    options?: { fetchImpl?: WorkbenchProductFetcher; signal?: AbortSignal },
-  ): Promise<PreparedBlueprintPackage>;
-  runtimeBin?(spaceId?: string): string | undefined;
-  inspectRuntime?: BlueprintWorkbenchPorts["inspectRuntime"];
-  composeRuntime?: BlueprintWorkbenchPorts["composeRuntime"];
-  resolveModule?: BlueprintWorkbenchPorts["resolveModule"];
 }
 
 interface StagedImport {
@@ -141,19 +124,17 @@ interface StagedImport {
 export class WorkbenchProductService {
   private readonly ports: WorkbenchProductPorts;
   private readonly imports = new Map<string, StagedImport>();
-  private readonly blueprints: BlueprintWorkbench;
 
   constructor(ports: WorkbenchProductPorts) {
     assertNotRealHome(ports.home);
     this.ports = ports;
-    this.blueprints = new BlueprintWorkbench(ports as BlueprintWorkbenchPorts);
   }
 
   async read(request: WorkbenchProductRequest): Promise<WorkbenchProductResult> {
     const observation = this.ports.observation();
     switch (request.method) {
       case 'base.versions': {
-        if (SPACES_BROWSER_SEALED && request.base === 'browser') throw new WorkbenchPublicError('workbench/unsupported');
+        if (request.base === 'browser') throw new WorkbenchPublicError('workbench/unsupported');
         if (!this.ports.baseVersions) throw new WorkbenchPublicError('workbench/unavailable');
         return { method: 'base.versions', ...await this.ports.baseVersions(request.base), observation };
       }
@@ -195,31 +176,6 @@ export class WorkbenchProductService {
         return { method: "share.export", ...(await this.exportShare(request.spaceId, request.includeConfig === true)), observation };
       case "share.previewImport":
         return { method: "share.previewImport", ...this.previewImport(request.archiveBase64, observation), observation };
-      case "blueprint.source":
-        return { ...await this.blueprints.source(request.spaceId), observation };
-      case "blueprint.generate":
-        return {
-          ...await this.blueprints.generate({
-            spaceId: request.spaceId,
-            formatVersion: request.formatVersion,
-            selection: request.selection,
-            metadata: request.metadata,
-            bindingOverrides: request.bindingOverrides,
-          }),
-          observation,
-        };
-      case "blueprint.inspect":
-        return { ...await this.blueprints.inspect(request.content), observation };
-      case "blueprint.preview":
-        return {
-          ...await this.blueprints.preview({
-            content: request.content,
-            name: request.name,
-            displayName: request.displayName,
-            values: request.values,
-          }),
-          observation,
-        };
       default: {
         const method = (request as { method: string }).method;
         throw new Error(`Unsupported product request ${method}.`);
@@ -252,8 +208,6 @@ export class WorkbenchProductService {
         return this.deleteTemplate(command, ctx);
       case "space.import":
         return this.importSpace(command, ctx);
-      case "blueprint.apply":
-        return this.blueprints.apply(command.planId, ctx);
       default: {
         const kind = (command as { kind: string }).kind;
         throw new Error(`Unsupported product command ${kind}.`);
@@ -583,7 +537,7 @@ export class WorkbenchProductService {
   private recipePorts(ctx: WorkbenchJobContext) {
     return {
       createSpace: async (input: { name: string; displayName: string; icon?: string } & SpaceBaseSelection) => {
-        await this.ports.createSpace(input, ctx);
+        await this.ports.createSpace({ ...input, modelSource: 'local' }, ctx);
       },
       installPlugin: (spaceId: string, spec: string) => this.ports.installPlugin(spaceId, spec),
       writePatch: this.ports.writePatch ?? ((spaceId: string, patch: string) => {

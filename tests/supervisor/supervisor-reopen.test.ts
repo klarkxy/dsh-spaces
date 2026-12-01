@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { HomeLease, type HomeControlOwner } from "../../src/adapters/node/home/home-lease.ts";
 import { retirePreviousSupervisor } from "../../src/adapters/node/home/supervisor-launch.ts";
+import { inspectHomeToolchain } from "../../src/adapters/node/home/control-residue.ts";
 import { attachExistingSupervisor } from "../../packages/plugin/src/host/supervisor-attach.ts";
 import { WorkbenchJobStore } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
 import { SpaceMessageRouter } from "../../src/adapters/node/message-bus/router.ts";
@@ -15,6 +16,7 @@ import { SupervisorPlans } from "../../src/adapters/node/supervisor/plans.ts";
 import { HomeOperationLock } from "../../src/adapters/node/home/home-operation-lock.ts";
 import { ProfileRegistry } from "../../src/adapters/node/profile/profile-registry.ts";
 import { createDiagnosticLogger } from "../../src/adapters/node/diagnostics/rotating-log.ts";
+import { emptyModelSyncCleanup } from "../../src/adapters/node/llm/main-model-sync.ts";
 
 const homes: string[] = [];
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
@@ -94,7 +96,7 @@ test("a dead owner with unfinished maintenance retains its lease, endpoint and e
   const ownerBytes = readFileSync(ownerFile), endpointBytes = readFileSync(endpointFile);
   for (const relative of [
     ".dsh-spaces-mutation.json", ".dsh-spaces-control/plugin-mutation.json",
-    ".dsh-spaces-control/workbench-upgrade.json", ".dsh-spaces-control/manager-bootstrap.json",
+    ".dsh-spaces-control/workbench-upgrade.json",
     ".dsh-spaces-lock/owner.json",
   ]) {
     const marker = join(home, relative);
@@ -242,11 +244,11 @@ test("an earlier queued plan cannot authorize shutdown using its own persisted s
       },
       requireSpace: (spaceId) => spaceId, requireManaged: (spaceId) => spaceId,
       protectSpecial: () => {}, statusOf: () => "stopped", ownedSpaceIds: () => [],
-      stopOwned: async () => {}, stopOwnedAll: async () => {},
+      stopOwned: async () => {}, stopOwnedAll: async () => ({ terminated: [] }),
       captureCleanStop: () => [], writeCleanStop: () => {},
       startSpace: async () => undefined,
       mainProfile: () => "web",
-      prepareModelSync: async () => { const summary = { mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }; return { summary, snapshot: { providers: {}, deepseek: false, refs: {}, records: {}, skipped: [], missingCredentials: [] }, apply: async () => summary }; },
+      prepareModelSync: async () => { const summary = { mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }; return { summary, snapshot: { providers: {}, deepseek: false, refs: {}, records: {}, skipped: [], missingCredentials: [] }, cleanup: emptyModelSyncCleanup(), writeProvenance: () => undefined, apply: async () => summary }; },
       currentServiceEpoch: () => "", stateRevision: () => "",
       productObservation: () => ({ serviceEpoch: "", expectedRevision: "" }),
       assertLiveContext: () => {},
@@ -306,11 +308,11 @@ test("shutdown persistence diagnostics distinguish failure before stopping from 
       dropWritable: () => { throw new Error("must retain ownership"); },
       requireSpace: id => id, requireManaged: id => id, protectSpecial: () => {},
       statusOf: () => "running", ownedSpaceIds: () => ["spaces-hub"],
-      stopOwned: async () => {}, stopOwnedAll: async () => { stopCalls++; },
+      stopOwned: async () => {}, stopOwnedAll: async () => { stopCalls++; return { terminated: [] }; },
       captureCleanStop: () => [], writeCleanStop: () => {},
       startSpace: async () => undefined,
       mainProfile: () => "web",
-      prepareModelSync: async () => { const summary = { mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }; return { summary, snapshot: { providers: {}, deepseek: false, refs: {}, records: {}, skipped: [], missingCredentials: [] }, apply: async () => summary }; },
+      prepareModelSync: async () => { const summary = { mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }; return { summary, snapshot: { providers: {}, deepseek: false, refs: {}, records: {}, skipped: [], missingCredentials: [] }, cleanup: emptyModelSyncCleanup(), writeProvenance: () => undefined, apply: async () => summary }; },
       currentServiceEpoch: () => epoch,
       stateRevision: () => "revision",
       productObservation: () => ({ serviceEpoch: epoch, expectedRevision: "revision" }),
@@ -334,4 +336,39 @@ test("shutdown persistence diagnostics distinguish failure before stopping from 
     else assert.match(lifecycle.reasons.join(" "), /Owned processes stopped/);
     handle.release();
   }
+});
+
+test("a legacy toolchain record with snapshotRoot is verified or stale, never invalid merely for that key", () => {
+  const home = tempHome();
+  const lease = new HomeLease(home);
+  mkdirSync(lease.controlDir, { recursive: true });
+  const cliRoot = join(home, "cli");
+  const bin = join(cliRoot, "lib", "bin.js");
+  mkdirSync(join(cliRoot, "lib"), { recursive: true });
+  writeFileSync(join(cliRoot, "package.json"), JSON.stringify({ name: "@deepseek-ai/dsh", version: "0.2.0-rc.2" }));
+  writeFileSync(bin, "export {};");
+  writeFileSync(join(lease.controlDir, "toolchain.json"), JSON.stringify({
+    version: 1,
+    bin,
+    nodeExe: process.execPath,
+    dshVersion: "0.2.0-rc.2",
+    snapshotRoot: join(home, "legacy-snapshots"),
+  }));
+  assert.equal(inspectHomeToolchain(home).kind, "verified");
+  writeFileSync(join(lease.controlDir, "toolchain.json"), JSON.stringify({
+    version: 1,
+    bin: join(home, "missing", "bin.js"),
+    nodeExe: process.execPath,
+    dshVersion: "0.2.0-rc.2",
+    snapshotRoot: join(home, "legacy-snapshots"),
+  }));
+  assert.equal(inspectHomeToolchain(home).kind, "stale");
+  writeFileSync(join(lease.controlDir, "toolchain.json"), JSON.stringify({
+    version: 1,
+    bin,
+    nodeExe: process.execPath,
+    dshVersion: "0.2.0-rc.2",
+    snapshotRoot: "relative-snapshots",
+  }));
+  assert.equal(inspectHomeToolchain(home).kind, "invalid");
 });

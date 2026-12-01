@@ -1,5 +1,5 @@
 /**
- * Styles of the desktop (Electron) host shell.
+ * Additional styles of the shared host shell. Windows-caption rules remain desktop-scoped.
  *
  * The native guest is a child of `.dsh-native-container`, and the container is
  * measured by the host to place the native view. Nothing in this file may
@@ -111,7 +111,3 @@ ${ATTENTION_RING_CSS}
 `;
 
 /** Styles of the official Browser tab inside a native space. */
-export const NATIVE_BROWSER_CSS = `
-.dsh-native-browser-tab { position: absolute; display: flex; border: 0; background: #fff; z-index: 1; }
-.dsh-native-browser-tab[hidden] { display: none; }
-`;

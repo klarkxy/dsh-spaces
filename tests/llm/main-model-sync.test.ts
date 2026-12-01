@@ -1,6 +1,8 @@
 import { test } from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
@@ -14,6 +16,9 @@ import {
   MODEL_SYNC_DETAIL_MAX,
   readMainModelSnapshot,
   syncMainModels,
+  MODEL_SYNC_PROVENANCE_FILE,
+  readModelSyncProvenance,
+  writeModelSyncProvenance,
 } from "../../src/adapters/node/llm/main-model-sync.ts";
 
 const DUMP = `# == @deepseek-ai/dsh-base
@@ -50,6 +55,8 @@ const DUMP = `# == @deepseek-ai/dsh-base
     root: !!js dshHomePath('sessions')
 - id: llm-deepseek
   name: '@deepseek-ai/dsh-llm-deepseek-api-key'
+  config:
+    apiKeyEnv: DEEPSEEK_API_KEY
 `;
 
 const MAIN_CREDENTIALS = `version: 1
@@ -65,6 +72,26 @@ records:
 
 function home(): string {
   return mkdtempSync(join(tmpdir(), "dsh-spaces-model-sync-"));
+}
+
+function target(homePath: string): { patch: string; credentials: string; provenance: string } {
+  const profile = join(homePath, "profiles", "space-a");
+  mkdirSync(profile, { recursive: true });
+  const patch = join(profile, "cordis.patch.yml");
+  if (!existsSync(patch)) writeFileSync(patch, "[]\n");
+  writeFileSync(join(homePath, ".credentials.yaml"), MAIN_CREDENTIALS);
+  return {
+    patch,
+    credentials: join(homePath, "hub", "space-a", ".credentials.yaml"),
+    provenance: join(homePath, "hub", "space-a", MODEL_SYNC_PROVENANCE_FILE),
+  };
+}
+
+function syncDump(routes: Record<string, Record<string, unknown>>, defaults = true): string {
+  const providers = Object.keys(routes).length
+    ? `  config:\n    providers:\n${Object.entries(routes).map(([name, value]) => `      ${name}: ${JSON.stringify(value)}`).join("\n")}\n`
+    : "";
+  return `${defaults ? `- id: agent-default-model\n  config: ${JSON.stringify(defaults)}\n` : ""}${providers ? `- id: llm-pi-ai\n${providers}` : ""}`;
 }
 
 test("snapshot copies config routes, the DeepSeek key and the default; skips grants and expressions", () => {
@@ -199,6 +226,199 @@ test("the persistent model card reads the target's own routes, default and missi
 
 test("the main profile is never a sync target", async () => {
   await assert.rejects(syncMainModels({ home: "H:/x", mainProfile: "web", spaceId: "web", dumpConfig: async () => DUMP }), /main space/);
+});
+
+test("first sync keeps historical routes and refs while writing a secret-free atomic provenance ledger", async () => {
+  const dir = home();
+  const files = target(dir);
+  writeFileSync(files.patch, `- id: llm-pi-ai
+  config:
+    providers:
+      history: { api: openai-completions, baseURL: http://history.invalid, apiKeyEnv: HISTORY_KEY }
+`);
+  mkdirSync(join(dir, "hub", "space-a"), { recursive: true });
+  writeFileSync(files.credentials, "version: 1\nrefs:\n  HISTORY_KEY: history-secret\n");
+  const summary = await syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => DUMP });
+  const patch = parse(readFileSync(files.patch, "utf8")) as Array<Record<string, any>>;
+  const providers = patch.find(row => row.id === "llm-pi-ai")?.config.providers;
+  assert.ok(providers.history);
+  assert.equal(parse(readFileSync(files.credentials, "utf8")).refs.HISTORY_KEY, "history-secret");
+  assert.deepEqual(summary.cleanup, {
+    removedRoutes: [], removedCredentials: [], removedDefaults: [],
+    retainedRoutes: [], retainedCredentials: [], retainedDefaults: [], unsupportedRecords: [],
+  });
+  const raw = readFileSync(files.provenance, "utf8");
+  const ledger = JSON.parse(raw);
+  assert.equal(ledger.schemaVersion, 1);
+  assert.equal(ledger.spaceId, "space-a");
+  assert.deepEqual(Object.keys(ledger.routes).sort(), ["env-only", "gw"]);
+  assert.deepEqual(Object.keys(ledger.refs).sort(), ["DEEPSEEK_API_KEY", "GW_KEY"]);
+  assert.equal(Object.hasOwn(ledger.routes.gw, "digest"), true);
+  assert.equal(Object.hasOwn(ledger.routes.gw, "config"), false);
+  assert.equal(Object.hasOwn(ledger.refs.GW_KEY, "digest"), true);
+  for (const row of [
+    ...Object.values(ledger.routes), ...Object.values(ledger.deepseek), ...Object.values(ledger.refs), ...Object.values(ledger.records), ledger.defaultModel,
+  ].filter(Boolean)) {
+    assert.deepEqual(Object.keys(row as object).sort(), ["digest", "salt"]);
+    assert.match((row as { digest: string }).digest, /^[a-f0-9]{64}$/);
+    assert.match((row as { salt: string }).salt, /^[a-f0-9]{64}$/);
+  }
+  for (const secret of ["test-gw-value", "test-deepseek-value", "history-secret", "other", "record-secret"]) {
+    assert.equal(raw.includes(secret), false, `ledger leaked ${secret}`);
+  }
+  assert.deepEqual(readModelSyncProvenance(dir, "space-a"), ledger);
+  assert.equal(readdirSync(join(dir, "hub", "space-a")).some(name => name.startsWith(`${MODEL_SYNC_PROVENANCE_FILE}.`) && name.endsWith(".tmp")), false);
+});
+
+test("a second stopped sync deletes only unchanged obsolete routes, defaults, DeepSeek fields and unreferenced refs", async () => {
+  const dir = home();
+  const files = target(dir);
+  await syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => DUMP });
+  writeFileSync(files.credentials, `${readFileSync(files.credentials, "utf8")}  PERSONAL_KEY: personal-secret\n`);
+  const summary = await syncMainModels({
+    home: dir, mainProfile: "web", spaceId: "space-a",
+    dumpConfig: async () => syncDump({ next: { api: "openai-completions", baseURL: "http://next.invalid", apiKeyEnv: "GW_KEY" } }, false),
+  });
+  assert.deepEqual(summary.cleanup?.removedRoutes.sort(), ["env-only", "gw"]);
+  assert.deepEqual(summary.cleanup?.removedCredentials, []);
+  assert.ok(summary.cleanup?.removedDefaults.includes("agent-default-model"));
+  assert.ok(summary.cleanup?.removedDefaults.includes("llm-deepseek.apiKeyEnv"));
+  const rows = parse(readFileSync(files.patch, "utf8")) as Array<Record<string, any>>;
+  assert.deepEqual(rows.find(row => row.id === "llm-pi-ai")?.config.providers, { next: { api: "openai-completions", baseURL: "http://next.invalid", apiKeyEnv: "GW_KEY" } });
+  assert.equal(rows.some(row => row.id === "agent-default-model"), false);
+  const deepseekRow = rows.find(row => row.id === "llm-deepseek");
+  assert.ok(deepseekRow);
+  assert.equal(deepseekRow.config, undefined);
+  const credentials = parse(readFileSync(files.credentials, "utf8"));
+  assert.deepEqual(credentials.refs, { GW_KEY: "test-gw-value", DEEPSEEK_API_KEY: "test-deepseek-value", PERSONAL_KEY: "personal-secret" });
+  assert.deepEqual(summary.cleanup?.retainedCredentials, []);
+});
+
+test("a user-changed stopped ref is retained without leaking its old or new value", async () => {
+  const dir = home();
+  const files = target(dir);
+  writeFileSync(join(dir, ".credentials.yaml"), "version: 1\nrefs:\n  OLD_KEY: synced-old-secret\n");
+  const dump = "- id: llm-pi-ai\n  config:\n    providers:\n      old: { api: openai-completions, baseURL: http://old.invalid, apiKeyEnv: OLD_KEY }\n";
+  await syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => dump });
+  writeFileSync(files.credentials, "version: 1\nrefs:\n  OLD_KEY: user-takeover-secret\n");
+  const summary = await syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => "" });
+  assert.deepEqual(summary.cleanup?.removedCredentials, []);
+  assert.deepEqual(summary.cleanup?.retainedCredentials, [{ name: "OLD_KEY", reason: "changed" }]);
+  assert.equal(parse(readFileSync(files.credentials, "utf8")).refs.OLD_KEY, "user-takeover-secret");
+  const ledgerRaw = readFileSync(files.provenance, "utf8");
+  assert.equal(ledgerRaw.includes("synced-old-secret"), false);
+  assert.equal(ledgerRaw.includes("user-takeover-secret"), false);
+});
+
+test("stopped provider records are ledgered and removed only while their exact record still matches", async () => {
+  const dir = home();
+  const files = target(dir);
+  writeFileSync(join(dir, ".credentials.yaml"), "version: 1\nrefs: {}\nrecords:\n  llm-pi-ai/old:\n    kind: api-key\n    key: record-sync-secret\n");
+  const dump = "- id: llm-pi-ai\n  config:\n    providers:\n      old: { api: openai-completions, baseURL: http://old.invalid }\n";
+  await syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => dump });
+  const summary = await syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => "" });
+  assert.deepEqual(summary.cleanup?.removedRoutes, ["old"]);
+  assert.deepEqual(summary.cleanup?.removedCredentials, ["llm-pi-ai/old"]);
+  assert.deepEqual(summary.cleanup?.unsupportedRecords, []);
+  assert.equal(parse(readFileSync(files.credentials, "utf8")).records["llm-pi-ai/old"], undefined);
+  assert.equal(readFileSync(files.provenance, "utf8").includes("record-sync-secret"), false);
+});
+
+test("a removed custom DeepSeek key is deleted only after its ledger value and final reference projection match", async () => {
+  const dir = home();
+  const files = target(dir);
+  writeFileSync(join(dir, ".credentials.yaml"), "version: 1\nrefs:\n  CUSTOM_DEEPSEEK_KEY: custom-deepseek-secret\n");
+  await syncMainModels({
+    home: dir, mainProfile: "web", spaceId: "space-a",
+    dumpConfig: async () => "- id: llm-deepseek\n  config:\n    apiKeyEnv: CUSTOM_DEEPSEEK_KEY\n    baseURL: http://deepseek.invalid\n",
+  });
+  const summary = await syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => "" });
+  assert.deepEqual(summary.cleanup?.removedCredentials, ["CUSTOM_DEEPSEEK_KEY"]);
+  assert.deepEqual(summary.cleanup?.removedDefaults.sort(), ["llm-deepseek.apiKeyEnv", "llm-deepseek.baseURL"]);
+  const credentials = parse(readFileSync(files.credentials, "utf8"));
+  assert.equal(credentials.refs?.CUSTOM_DEEPSEEK_KEY, undefined);
+  const patch = readFileSync(files.patch, "utf8");
+  assert.equal(patch.includes("CUSTOM_DEEPSEEK_KEY"), false);
+  assert.equal(patch.includes("baseURL"), false);
+});
+
+test("a second sync retains user-changed routes and refs still used by another route", async () => {
+  const dir = home();
+  const files = target(dir);
+  await syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => DUMP });
+  const original = parse(readFileSync(files.patch, "utf8")) as Array<Record<string, any>>;
+  const pi = original.find(row => row.id === "llm-pi-ai")!;
+  pi.config.providers.gw.baseURL = "http://user-takeover.invalid";
+  pi.config.providers.mine = { api: "openai-completions", baseURL: "http://mine.invalid", apiKeyEnv: "GW_KEY" };
+  writeFileSync(files.patch, `${JSON.stringify(original, null, 2)}\n`);
+  const summary = await syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => syncDump({}, false) });
+  assert.deepEqual(summary.cleanup?.removedRoutes, ["env-only"]);
+  assert.deepEqual(summary.cleanup?.removedCredentials, []);
+  assert.ok(summary.cleanup?.retainedRoutes.some(row => row.name === "gw" && row.reason === "changed"));
+  assert.ok(summary.cleanup?.retainedCredentials.some(row => row.name === "GW_KEY" && row.reason === "referenced"));
+  const rows = parse(readFileSync(files.patch, "utf8")) as Array<Record<string, any>>;
+  const routes = rows.find(row => row.id === "llm-pi-ai")!.config.providers;
+  assert.equal(routes.gw.baseURL, "http://user-takeover.invalid");
+  assert.equal(routes.mine.apiKeyEnv, "GW_KEY");
+  assert.equal(parse(readFileSync(files.credentials, "utf8")).refs.GW_KEY, "test-gw-value");
+});
+
+test("stopped sync reads both model files and provenance back, and damaged provenance is preserved without target writes", async () => {
+  const dir = home();
+  const files = target(dir);
+  await syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => DUMP });
+  const patchBefore = readFileSync(files.patch, "utf8");
+  const credentialsBefore = readFileSync(files.credentials, "utf8");
+  const damaged = "{ definitely not valid provenance\n";
+  writeFileSync(files.provenance, damaged);
+  await assert.rejects(
+    syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => syncDump({}, false) }),
+    /model sync provenance/i,
+  );
+  assert.equal(readFileSync(files.patch, "utf8"), patchBefore);
+  assert.equal(readFileSync(files.credentials, "utf8"), credentialsBefore);
+  assert.equal(readFileSync(files.provenance, "utf8"), damaged);
+  await assert.rejects(syncMainModels({ home: dir, mainProfile: "web", spaceId: "../space-a", dumpConfig: async () => DUMP }), /space id|not allowed/i);
+});
+
+test("provenance publication rejects unknown fields and leaves a temporary file unpublished", async () => {
+  const dir = home();
+  const files = target(dir);
+  await syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => DUMP });
+  const ledger = readModelSyncProvenance(dir, "space-a")!;
+  assert.throws(() => writeModelSyncProvenance(dir, "space-a", { ...ledger, unexpected: true } as never), /schema/i);
+  const extraEntryField = JSON.parse(JSON.stringify(ledger)) as typeof ledger;
+  extraEntryField.routes.gw = { ...extraEntryField.routes.gw, refs: ["GW_KEY"] } as never;
+  assert.throws(() => writeModelSyncProvenance(dir, "space-a", extraEntryField), /schema/i);
+  const missingSalt = JSON.parse(JSON.stringify(ledger)) as typeof ledger;
+  delete (missingSalt.routes.gw as { salt?: string }).salt;
+  assert.throws(() => writeModelSyncProvenance(dir, "space-a", missingSalt), /schema/i);
+  assert.equal(readFileSync(files.provenance, "utf8"), `${JSON.stringify(ledger, null, 2)}\n`);
+  assert.equal(readFileSync(files.patch, "utf8"), readFileSync(files.patch, "utf8"));
+});
+
+test("provenance atomic rename failure keeps the old bytes and makes one attempt", async (t) => {
+  const dir = home();
+  const files = target(dir);
+  await syncMainModels({ home: dir, mainProfile: "web", spaceId: "space-a", dumpConfig: async () => DUMP });
+  const ledger = readModelSyncProvenance(dir, "space-a")!;
+  const before = readFileSync(files.provenance, "utf8");
+  const original = fs.renameSync;
+  let calls = 0;
+  const failure = new Error("controlled provenance rename failure");
+  try {
+    fs.renameSync = (() => { calls++; throw failure; }) as typeof fs.renameSync;
+    syncBuiltinESMExports();
+    assert.throws(() => writeModelSyncProvenance(dir, "space-a", ledger), error => error === failure);
+    assert.equal(calls, 1);
+    assert.equal(readFileSync(files.provenance, "utf8"), before);
+    const temporary = readdirSync(join(dir, "hub", "space-a")).filter(name => name.startsWith(`${MODEL_SYNC_PROVENANCE_FILE}.`) && name.endsWith(".tmp"));
+    assert.equal(temporary.length, 1, "one unpublished temp file remains as failure evidence");
+    assert.equal(readFileSync(join(dir, "hub", "space-a", temporary[0]!), "utf8"), before);
+  } finally {
+    fs.renameSync = original;
+    syncBuiltinESMExports();
+  }
 });
 
 test("a long sync summary folds into counts and keeps the skipped route names", () => {

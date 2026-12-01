@@ -26,7 +26,6 @@ export interface SupervisorStateHost {
   lock: HomeOperationLock;
   cli: () => BoundCli | null;
   managerId: () => string | null;
-  managerInstall: () => "missing" | "manager" | "ordinary" | "damaged";
   jobs: () => WorkbenchJobStore | undefined;
   spaces: () => NodeSpacesService | undefined;
   listSpaces: () => WorkbenchSpace[];
@@ -100,19 +99,14 @@ export class SupervisorState {
   }
 
   availability(): WorkbenchState["availability"] {
-    const managerId = this.host.managerId();
     return this.host.lifecycle.availability({
       cli: Boolean(this.host.cli()),
-      managerUsable: !(managerId && this.host.managerInstall() !== "manager"),
-      unmanaged: this.host.runs.unmanaged.size,
+      unmanaged: this.host.runs.unmanaged.has("unknown-records") ? 1 : 0,
     });
   }
 
   role(): WorkbenchState["role"] {
-    if (!this.host.managerId()) return "uninitialized";
-    if (this.host.managerInstall() === "manager") return "manager";
-    if (this.host.managerInstall() === "ordinary") return "workspace";
-    return "uninitialized";
+    return this.host.managerId() ? "manager" : "uninitialized";
   }
 
   productObservation(): { serviceEpoch: string; expectedRevision: string } {
@@ -168,11 +162,7 @@ export class SupervisorState {
     }
 
     if (!this.host.cli()) extra.push(WORKBENCH_ERROR["workbench/incompatible"]);
-    const managerId = this.host.managerId();
-    if (managerId && this.host.managerInstall() !== "manager") {
-      extra.push("The manager profile cannot be used.");
-    }
-    if (this.host.runs.unmanaged.size) extra.push("Leftover processes were not adopted.");
+    if (this.host.runs.unmanaged.has("unknown-records")) extra.push("Leftover processes were not adopted.");
     if (this.host.lifecycle.maintenanceBlocked && !this.host.lifecycle.shutdownFailure) extra.push(STOP_KEPT_REASON);
     this.host.lifecycle.applyDerivedReasons(extra, latchBlock);
   }

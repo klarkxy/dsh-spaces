@@ -1,8 +1,7 @@
 import type { ConfigBackupMeta } from "../../../../shared/diagnostics";
 import { pluginAliases } from "../../../../shared/plugin";
 import { isExactRuntimeVersion } from "../../../../shared/runtime";
-import type { SnapshotMeta } from "../../../../shared/snapshots";
-import type { WorkbenchBackup, WorkbenchPlugin, WorkbenchSnapshot } from "../../../../shared/workbench";
+import type { WorkbenchBackup, WorkbenchPlugin } from "../../../../shared/workbench";
 import { listProfilePlugins } from "../../products/plugin-ops";
 
 export function publicPlugin(row: WorkbenchPlugin): WorkbenchPlugin {
@@ -17,31 +16,8 @@ export function publicPlugin(row: WorkbenchPlugin): WorkbenchPlugin {
   };
 }
 
-export function publicSnapshot(meta: SnapshotMeta): WorkbenchSnapshot {
-  return {
-    id: meta.id,
-    createdAt: meta.createdAt,
-    reason: meta.reason,
-    runtimeVersion: meta.runtimeVersion,
-    spaceIds: [...meta.profiles],
-    bytes: meta.size,
-    restorable: meta.runtimeMissing !== true,
-  };
-}
-
 export function publicBackup(meta: ConfigBackupMeta): WorkbenchBackup {
   return { id: meta.id, createdAt: meta.createdAt, reason: "configuration" };
-}
-
-export function snapshotFingerprint(meta: SnapshotMeta): unknown {
-  return {
-    id: meta.id,
-    createdAt: meta.createdAt,
-    runtimeVersion: meta.runtimeVersion,
-    profiles: meta.profiles,
-    size: meta.size,
-    restorable: meta.runtimeMissing !== true,
-  };
 }
 
 export function spacesUsing(

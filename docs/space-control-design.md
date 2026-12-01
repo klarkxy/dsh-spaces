@@ -11,7 +11,7 @@
 
 ### 非目标与硬性边界
 
-- **主空间限定**：`spaces-hub` 管理空间与普通子空间永远不注册 Creator 或 space-control 工具；`spaces-hub` patch 与 Browser base 显式将该子入口设为 `disabled: true`。
+- **主空间限定**：Supervisor 托管的工作台与普通子空间永远不注册 Creator 或 space-control 工具。旧版 `spaces-hub` profile 保留原隔离 patch，新版本不再改写或启动它。
 - **受保护目标**：`web`、`desktop`、`spaces-hub` 与未纳入 Spaces 注册表的目录一律拒绝控制面写操作（返回 `control/protected` 或 `control/not-found`）。
 - **单写者与不恢复**：所有空间与插件变更均经 Supervisor 串行作业队列与 epoch/revision CAS 执行；任何失败保留现场与证据，不自动重试、不回滚、不代为恢复。
 - **凭据不入上下文**：Creator scope、control scope 与子空间认证 cookie 仅保存在宿主或 Supervisor 进程内存中，绝不进入模型上下文、工具返回值、日志或磁盘记录。
@@ -22,15 +22,14 @@
 可信主空间 Agent（web / desktop）
    ├─ Creator 工具（spaces_context / spaces_create_preview / spaces_create_execute / spaces_job）
    │    └─ MainSpaceCreatorService ──► POST /internal/creator/v1/<op>（creator scope bearer）
-   └─ 空间总控工具（spaces_overview / spaces_inspect / spaces_logs / spaces_templates / spaces_import_preview / spaces_plan / spaces_execute / spaces_control_job / spaces_ui_*）
+   └─ 空间总控工具（spaces_overview / spaces_inspect / spaces_logs / spaces_templates / spaces_import_preview / spaces_plan / spaces_execute / spaces_control_job）
         └─ dsh-spaces/space-control 子入口
              └─ inject: spacesMainChannel ──► MainSpaceControlService ──► POST /internal/control/v1/<op>（control scope bearer）
                                                                                 │
                                                                                 ▼
                                                                    Supervisor（每 Home 唯一管理写者）
                                                                      ├─ 串行作业与计划（controlPlan / jobs / maintenance）
-                                                                     ├─ 运行中子空间 @Remote 代理（ChildSessionClient）
-                                                                     └─ 子空间界面自动化（UiAutomationManager + playwright-core）
+                                                                     └─ 运行中子空间 @Remote 代理（ChildSessionClient）
 ```
 
 - **双 scope 同源签发**：主空间身份确认后，向 Supervisor 发起一次注册并同时签发 `scopes.creator` 与 `scopes.control`（绑定当前 `serviceEpoch`，仅存 SHA-256 摘要）。
@@ -42,11 +41,9 @@
 ### 3.1 预设门（Preset Gate）与审批
 
 - **只读工具**（`spaces_overview`、`spaces_inspect`、`spaces_logs`、`spaces_templates`）：在可信主空间的任意会话中可用，无需审批。
-- **Creator 与空间总控变更/作业/界面工具**（`spaces_context`、`spaces_create_preview`、`spaces_create_execute`、`spaces_job`、`spaces_import_preview`、`spaces_plan`、`spaces_execute`、`spaces_control_job`、`spaces_ui_*`）：调用会话的预设必须为 `cordis`（防止在默认免批的 `danger-full-access` 会话中绕过人工确认）。
+- **Creator 与空间总控变更/作业工具**（`spaces_context`、`spaces_create_preview`、`spaces_create_execute`、`spaces_job`、`spaces_import_preview`、`spaces_plan`、`spaces_execute`、`spaces_control_job`）：调用会话的预设必须为 `cordis`（防止在默认免批的 `danger-full-access` 会话中绕过人工确认）。
 - **人工审批（`approveEscalation`）**：
   - `spaces_create_execute` 与 `spaces_execute`：每次执行冻结计划前触发一次审批，审批文案必须完整列出操作类型、目标空间、精确插件来源、`approvedBuilds` 构建脚本白名单、受影响空间及忙碌状态警告；`models.sync` 另展示路由、默认模型、Key 名称、跳过项、缺失 Key 与停止/恢复启动语义。
-  - `spaces_ui_open`：打开子空间自动化页面前触发一次审批，授权绑定 `(spaceId, generation, serviceEpoch)`；空间停止、重启或调用 `spaces_ui_close` 后授权立即失效。授权期内 `spaces_ui_act` 不逐次弹窗。
-  - `spaces_ui_eval`：在子空间页面上下文执行脚本属调试操作，不被 `spaces_ui_open` 授权覆盖，**每次调用均须单独审批**，并在审批文案中展示完整脚本内容与同源数据读取提示。
 
 ### 3.2 Creator 工具（`dsh-spaces`）
 
@@ -81,20 +78,12 @@
   - `plugin.live.install`（`installBundle`）、`plugin.live.update`（`updateBundle`）、`plugin.live.remove`（`removeBundle`）、`plugin.live.entry`（`setPluginEnabled`，仅按 `entryId` 修改该条目 `disabled` 状态，不改变插件顺序）。
   - 模型配置同步（`running`）：`models.sync` 通过目标自身的 `settings` / `credentials` 接口写入并读回，保持运行，下一次模型请求使用新配置。两条模型写入路径都先读取主空间、冻结并非密摘要，执行前重新读取并深比较；`starting` / `stopping` 拒绝，首处失败保留现场并列出逐项结果。
 
-### 3.5 子空间界面操控工具（`dsh-spaces/space-control`）
+### 3.5 已移除：子空间界面操控工具
 
-界面自动化由 Supervisor 内的 `UiAutomationManager` 驱动（使用 `playwright-core` 连接本机已安装的 Chrome 或 Edge，固定 1280×720 视口，不自动下载浏览器）。Supervisor 将子空间 launch token 交换为会话 cookie 后注入隔离的 `BrowserContext`，再导航至子空间根路径；URL、端口与 cookie 均不暴露给模型。
-
-| 工具 | 审批 | 语义 |
-| --- | --- | --- |
-| `spaces_ui_open` | 一次审批 | 为运行中的目标空间打开或复用隔离自动化页面，返回 `{ uiSessionId, spaceId, generation, viewport }`。 |
-| `spaces_ui_snapshot` | 否（需 `cordis`） | 采集当前页面或指定 `[ref=eN]` 元素的快照：`aria`（默认，带 `[ref=eN]` 引用）、`text`、`html`（清洗内联脚本/样式与大块 `data:` URI，上限 256 KiB）或 `screenshot`（经 `attachments.saveImage` 存为持久化图片附件返回）。所有页面文本均包装在 `untrusted` 字段中。 |
-| `spaces_ui_act` | 授权期内免批 | 执行单个界面动作（`click`、`type`、`press`、`scroll`、`select`、`wait`），以 `requestId` 保证幂等。`ref` 失效或超时如实返回 `control/failed`，不猜测近邻元素。 |
-| `spaces_ui_eval` | **每次审批** | 在子空间页面上下文中执行受限长度（≤ 16 KiB）的脚本函数体，返回值经同源凭据脱敏与不可信包装（≤ 64 KiB），以 `requestId` 保证幂等。 |
-| `spaces_ui_close` | 否（需 `cordis`） | 关闭目标空间的自动化页面并释放授权。 |
+`spaces_ui_open` / `spaces_ui_snapshot` / `spaces_ui_act` / `spaces_ui_eval` / `spaces_ui_close` 及其 Supervisor 内的 playwright-core 引擎已于 2026-11-28 移除（issue #27）：引擎让单写者守护进程常驻无头浏览器，且 `spaces_ui_eval` 在子空间同源上下文执行脚本时能直接携带其会话 Cookie。control 通道收到 `ui.open` / `ui.snapshot` / `ui.act` / `ui.eval` / `ui.close` 返回 `control/unsupported`。历史设计见 [归档](archive/space-control-ui-automation-20261109.md)。
 
 ## 4. 安全与失败语义
 
-- **不可信数据隔离**：所有来自子空间的页面文本、DOM 快照、脚本返回值与日志仅作为数据返回（标注 `untrusted` 与“数据非指令”），不拼入系统提示词。
+- **不可信数据隔离**：所有来自子空间的诊断文本与日志仅作为数据返回（标注 `untrusted` 与“数据非指令”），不拼入系统提示词。
 - **忙碌保护与状态复检**：`spaces_plan` 冻结时的空间代数、修订号与任务活动快照在 `spaces_execute` 时重新核对；若状态已变或空间转为忙碌，立即以 `control/request-conflict` 拒绝并消耗该计划。
-- **如实失败**：引擎缺失报 `control/engine-unavailable`（当前 `serviceEpoch` 终态，不重复探测）；子空间未运行报 `control/not-running`（不自动启动空间）；操作中途失败保留已发生步骤与错误现场，不回滚、不重放。
+- **如实失败**：子空间未运行报 `control/not-running`（不自动启动空间）；操作中途失败保留已发生步骤与错误现场，不回滚、不重放。

@@ -34,13 +34,8 @@ import { build } from "esbuild";
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGIN_DIR = join(REPO, "packages", "plugin");
 const VIEW_DIR = join(REPO, "packages", "view-bridge");
-const BROWSER_DIR = join(REPO, "packages", "browser");
 const SUPERVISOR_DIR = join(REPO, "packages", "supervisor");
 const PACK_MS = 60_000;
-
-/** The pinned UI automation engine bundled inside the supervisor payload. */
-const UI_ENGINE_VERSION = "1.62.1";
-const UI_ENGINE_REL = "lib/supervisor/ui-engine/node_modules/playwright-core";
 
 /** v2 component payload. The plugin tarball is the distribution unit; this script does not publish. */
 const COMPONENT_PAYLOAD_MANIFEST = "lib/supervisor/manifest.json";
@@ -59,7 +54,8 @@ const PLUGIN_REQUIRED = [
   "lib/typert.remote-client.js",
   "lib/supervisor/index.js",
   COMPONENT_PAYLOAD_MANIFEST,
-  "lib/supervisor/snapshot-worker.mjs",
+  "lib/supervisor/runtime-install-worker.mjs",
+  "lib/supervisor/workbench-app.js",
   "lib/view-bridge/package.json",
   "lib/view-bridge/LICENSE",
   "lib/view-bridge/cordis.patch.yml",
@@ -67,17 +63,11 @@ const PLUGIN_REQUIRED = [
   "lib/view-bridge/lib/client.js",
   "lib/view-bridge/lib/settings.js",
   "lib/view-bridge/lib/typert.host.js",
-  "lib/browser/package.json",
-  "lib/browser/LICENSE",
-  "lib/browser/cordis.patch.yml",
-  "lib/browser/lib/index.js",
-  "lib/browser/lib/client.js",
-  "lib/browser/lib/typert.host.js",
   "lib/space-control.js",
-  `${UI_ENGINE_REL}/package.json`,
-  `${UI_ENGINE_REL}/index.mjs`,
-  `${UI_ENGINE_REL}/index.js`,
+  "lib/view-bridge.tgz",
 ];
+
+const PLUGIN_PACKED_TARBALLS = ["lib/view-bridge.tgz"];
 
 const VIEW_REQUIRED = [
   "package.json",
@@ -90,19 +80,13 @@ const VIEW_REQUIRED = [
   "lib/typert.host.js",
 ];
 
-const BROWSER_REQUIRED = [
-  "package.json", "README.md", "LICENSE", "cordis.patch.yml",
-  "lib/index.js", "lib/client.js", "lib/typert.host.js",
-];
 
 const FORBIDDEN_PACKED = [
   /\.tgz$/i,
   /(^|\/)\.sandbox(\/|$)/,
   /(^|\/)\.env(\.|$)/,
   /(^|\/)src\//,
-  // node_modules stays forbidden except the one deliberately bundled
-  // playwright-core payload inside the supervisor component.
-  /(^|\/)node_modules\/(?!.*playwright-core\/)/,
+  /(^|\/)node_modules\//,
 ];
 
 function info(m) {
@@ -117,7 +101,7 @@ function assertDistributionLogLevel() {
     join(PLUGIN_DIR, "lib", "index.js"),
     join(PLUGIN_DIR, "lib", "supervisor", "index.js"),
   ]) {
-    if (!readFileSync(file, "utf8").includes('DEFAULT_DIAGNOSTIC_LOG_LEVEL = true ? "info" : "debug"')) {
+    if (!/DEFAULT_DIAGNOSTIC_LOG_LEVEL\s*=\s*(?:true\s*\?\s*)?"info"/.test(readFileSync(file, "utf8"))) {
       throw new Error(`Package logging must default to info; rebuild with pnpm run pack:plugin: ${file}`);
     }
   }
@@ -283,16 +267,22 @@ function normalizePacked(entry) {
   return entry.replaceAll("\\", "/").replace(/^package\//, "");
 }
 
-function assertPackedFiles(label, files, required) {
+function assertPackedFiles(label, files, required, allowedTarballs = []) {
   const set = new Set(files.map(normalizePacked));
   const missing = required.filter((rel) => !set.has(rel));
   if (missing.length) {
     throw new Error(`${label} tarball contents missing: ${missing.join(", ")}`);
   }
-  const forbidden = [...set].filter((rel) => FORBIDDEN_PACKED.some((re) => re.test(rel)));
+  const allowed = new Set(allowedTarballs);
+  const forbidden = [...set].filter((rel) => !allowed.has(rel) && FORBIDDEN_PACKED.some((re) => re.test(rel)));
   if (forbidden.length) {
     throw new Error(`${label} tarball contains forbidden paths: ${forbidden.join(", ")}`);
   }
+}
+
+function unexpectedTarballs(files, allowedTarballs) {
+  const allowed = new Set(allowedTarballs);
+  return files.map(normalizePacked).filter((rel) => rel.toLowerCase().endsWith(".tgz") && !allowed.has(rel));
 }
 
 function assertManifest(pkg, { name, directory, keywords }) {
@@ -375,12 +365,6 @@ function preflightOnDisk() {
     directory: "packages/view-bridge",
     keywords: ["dsh-plugin", "deepseek-harness"],
   });
-  const browserPkg = readPkg(BROWSER_DIR);
-  assertManifest(browserPkg, {
-    name: "@dsh-spaces/browser",
-    directory: "packages/browser",
-    keywords: ["dsh-plugin", "deepseek-harness"],
-  });
   // space-control ships as a subpath entry inside the plugin package, never
   // as a dependency: a file:/link:/workspace: spec inside the tarball would
   // resolve against the installing profile and fail the whole install (the
@@ -398,17 +382,6 @@ function preflightOnDisk() {
   if (controlRow?.[1] !== "dsh-spaces/space-control") {
     throw new Error(`packages/plugin cordis.patch.yml must name dsh-space-control dsh-spaces/space-control, got ${controlRow?.[1] ?? "(row missing)"}`);
   }
-  const engineManifest = readPkg(join(PLUGIN_DIR, "lib", "supervisor", "ui-engine", "node_modules", "playwright-core"));
-  if (engineManifest.name !== "playwright-core" || engineManifest.version !== UI_ENGINE_VERSION) {
-    throw new Error(`supervisor ui-engine must be playwright-core@${UI_ENGINE_VERSION}, got ${engineManifest.name}@${engineManifest.version}`);
-  }
-  const rootManifest = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
-  if (rootManifest.devDependencies?.["playwright-core"] !== UI_ENGINE_VERSION) {
-    throw new Error(`root devDependencies playwright-core must stay pinned at ${UI_ENGINE_VERSION}, got ${String(rootManifest.devDependencies?.["playwright-core"])}`);
-  }
-  if ("playwright-core" in (pluginPkg.dependencies ?? {}) || "playwright-core" in (supervisorPkg.dependencies ?? {})) {
-    throw new Error("playwright-core must ship inside the component payload, not as a package dependency");
-  }
   if (supervisorPkg.private !== true) {
     throw new Error("@dsh-spaces/supervisor must stay private; the plugin tarball is the distribution unit");
   }
@@ -422,17 +395,13 @@ function preflightOnDisk() {
   for (const rel of VIEW_REQUIRED) {
     if (!existsSync(join(VIEW_DIR, rel))) missing.push(`packages/view-bridge/${rel}`);
   }
-  for (const rel of BROWSER_REQUIRED) {
-    if (!existsSync(join(BROWSER_DIR, rel))) missing.push(`packages/browser/${rel}`);
-  }
   if (missing.length) {
     throw new Error(`prebuilt entries missing (run pnpm run build:spaces from the repo root): ${missing.join(", ")}`);
   }
   const pluginStray = warnStrayTarballs(PLUGIN_DIR, "packages/plugin");
   const viewStray = warnStrayTarballs(VIEW_DIR, "packages/view-bridge");
-  warnStrayTarballs(BROWSER_DIR, "packages/browser");
   const dest = defaultPackDest();
-  if (inside(PLUGIN_DIR, dest) || inside(VIEW_DIR, dest) || inside(BROWSER_DIR, dest) || inside(SUPERVISOR_DIR, dest)) {
+  if (inside(PLUGIN_DIR, dest) || inside(VIEW_DIR, dest) || inside(SUPERVISOR_DIR, dest)) {
     throw new Error(`pack destination is inside a package tree: ${dest}`);
   }
   nestedTgzFixture();
@@ -440,11 +409,12 @@ function preflightOnDisk() {
   return { pluginPkg, viewPkg, dest, pluginStray, viewStray };
 }
 
-function packOne(nodeExe, npmCli, packageDir, dest, required, label) {
+function packOne(nodeExe, npmCli, packageDir, dest, required, label, allowedTarballs = []) {
   const dry = runNpmPack(nodeExe, npmCli, packageDir, dest, { dryRun: true });
-  assertPackedFiles(label, dry.files, required);
-  if (dry.files.some((rel) => rel.toLowerCase().endsWith(".tgz"))) {
-    throw new Error(`${label} would nest a .tgz (dry-run file list)`);
+  assertPackedFiles(label, dry.files, required, allowedTarballs);
+  const dryTarballs = unexpectedTarballs(dry.files, allowedTarballs);
+  if (dryTarballs.length) {
+    throw new Error(`${label} would nest a .tgz (dry-run file list): ${dryTarballs.join(", ")}`);
   }
   const packed = runNpmPack(nodeExe, npmCli, packageDir, dest, { dryRun: false });
   if (!existsSync(packed.path)) throw new Error(`${label} npm pack filename missing on disk: ${packed.path}`);
@@ -452,9 +422,10 @@ function packOne(nodeExe, npmCli, packageDir, dest, required, label) {
     throw new Error(`${label} wrote the tarball back into the package directory`);
   }
   const entries = listTarEntries(packed.path).map(normalizePacked);
-  assertPackedFiles(label, entries, required);
-  if (entries.some((rel) => rel.toLowerCase().endsWith(".tgz"))) {
-    throw new Error(`${label} tarball contents include a nested .tgz`);
+  assertPackedFiles(label, entries, required, allowedTarballs);
+  const nestedTarballs = unexpectedTarballs(entries, allowedTarballs);
+  if (nestedTarballs.length) {
+    throw new Error(`${label} tarball contents include a nested .tgz: ${nestedTarballs.join(", ")}`);
   }
   const sha256 = createHash("sha256").update(readFileSync(packed.path)).digest("hex");
   pass(`${label} packed ${packed.filename} sha256=${sha256} files=${entries.length}`);
@@ -472,28 +443,24 @@ async function main() {
   if (preflightOnly) {
     const pluginDry = runNpmPack(nodeExe, npmCli, PLUGIN_DIR, dest, { dryRun: true });
     const viewDry = runNpmPack(nodeExe, npmCli, VIEW_DIR, dest, { dryRun: true });
-    const browserDry = runNpmPack(nodeExe, npmCli, BROWSER_DIR, dest, { dryRun: true });
-    assertPackedFiles("dsh-spaces", pluginDry.files, PLUGIN_REQUIRED);
+    assertPackedFiles("dsh-spaces", pluginDry.files, PLUGIN_REQUIRED, PLUGIN_PACKED_TARBALLS);
     assertPackedFiles("@dsh-spaces/view-bridge", viewDry.files, VIEW_REQUIRED);
-    assertPackedFiles("@dsh-spaces/browser", browserDry.files, BROWSER_REQUIRED);
-    pass("preflight dry-run file lists include prebuilt payload and exclude nested tarballs");
+    pass("preflight dry-run file lists include prebuilt payload and no undeclared nested tarballs");
     const preview = join(dest, pluginDry.filename);
     printAddCommand(preview);
     console.log("(preflight: command path is the destination filename; tarball is not written)");
-    return { status: "preflight", dest, plugin: pluginDry, view: viewDry, browser: browserDry };
+    return { status: "preflight", dest, plugin: pluginDry, view: viewDry };
   }
 
-  const plugin = packOne(nodeExe, npmCli, PLUGIN_DIR, dest, PLUGIN_REQUIRED, "dsh-spaces");
+  const plugin = packOne(nodeExe, npmCli, PLUGIN_DIR, dest, PLUGIN_REQUIRED, "dsh-spaces", PLUGIN_PACKED_TARBALLS);
   verifyPackedPayload(plugin.path, payload);
   const view = packOne(nodeExe, npmCli, VIEW_DIR, dest, VIEW_REQUIRED, "@dsh-spaces/view-bridge");
-  const browser = packOne(nodeExe, npmCli, BROWSER_DIR, dest, BROWSER_REQUIRED, "@dsh-spaces/browser");
   const command = printAddCommand(plugin.path);
   const report = {
     status: "packed",
     dest,
     plugin,
     view,
-    browser,
     add: command,
     unpublished: true,
     componentDigest: payload.digest,

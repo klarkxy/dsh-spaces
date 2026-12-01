@@ -13,11 +13,11 @@ import { PressButton } from "../../../../../src/shared/ui/motion";
 import { SpaceGlyph } from "../../workbench/space-glyph";
 import { HostRailButton } from "./host-rail";
 import { NativeDialog } from "./native-dialog";
-import { nativeTexts } from "./native-texts";
+import { hostTexts } from "./host-texts";
 
 /** Rail label and tooltip for one creation entry. */
 export function creationRailLabel(creation: PortalCreation): string {
-  const texts = nativeTexts();
+  const texts = hostTexts();
   const fill = (template: string) => template.replace("{name}", creation.displayName);
   if (creation.status === "failed") return fill(texts.creationFailed).replace("{error}", creation.error ?? "");
   if (creation.status === "queued") return fill(texts.creationQueued);
@@ -69,7 +69,7 @@ export function CreationFailureDialog({
   onDismiss: () => void;
   onClose: () => void;
 }): ReactElement {
-  const texts = nativeTexts();
+  const texts = hostTexts();
   const title = texts.creationFailedTitle.replace("{name}", creation.displayName);
   return (
     <NativeDialog label={title} onCancel={onClose}>

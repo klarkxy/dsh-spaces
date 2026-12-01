@@ -2,9 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import type { ResumeSpacesMode } from "../../../../../src/shared/types";
 import type { WorkbenchServiceRestartPreview } from "../../types";
 import { publicGuideDetail } from "../guide-detail";
-import { inferSpacesLocale } from "../i18n";
+import { resolveUiLocale } from "../../../../../src/shared/i18n/locale";
 import type { NativeHostController } from "./native-controller";
-import { nativeTexts } from "./native-texts";
+import { hostTexts } from "./host-texts";
 import { PressButton } from "../../../../../src/shared/ui/motion";
 import { NativeDialog } from "./native-dialog";
 
@@ -15,8 +15,8 @@ export function useServiceRestart(controller: NativeHostController, onRestarted:
   const [error, setError] = useState<string | null>(null);
   const [resumeMode, setResumeMode] = useState<ResumeSpacesMode>("running-and-policy");
   const mounted = useRef(false), inFlight = useRef(false), lastRequest = useRef(0);
-  const locale = inferSpacesLocale();
-  const texts = nativeTexts(locale);
+  const locale = resolveUiLocale();
+  const texts = hostTexts(locale);
   useEffect(() => {
     mounted.current = true;
     setPreview(null); setBusy(null); setError(null); setResumeMode("running-and-policy"); lastRequest.current = 0;

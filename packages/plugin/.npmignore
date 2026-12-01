@@ -1,5 +1,6 @@
 *.tgz
 **/*.tgz
+!lib/view-bridge.tgz
 src
 *.tsbuildinfo
 .sandbox

@@ -6,7 +6,6 @@ import type {
   WorkbenchPlanRequest,
   WorkbenchPlugin,
   WorkbenchRuntime as WorkbenchRuntimeDto,
-  WorkbenchSnapshot,
 } from "../../../shared/workbench";
 import type { ResumeSpacesMode } from "../../../shared/types";
 import type { PidAliveFn } from "../home/home-lease";
@@ -23,8 +22,6 @@ export interface WorkbenchMaintenance {
   execute(planId: string, ctx: WorkbenchJobContext): Promise<WorkbenchJob["result"] | void>;
   admitPlan?(planId: string): { scope: WorkbenchPlan["scope"]; affectedSpaceIds: string[] };
   plugins(query: string): Promise<WorkbenchPlugin[]>;
-  snapshots(): Promise<WorkbenchSnapshot[]>;
-  snapshot(id: string): Promise<WorkbenchSnapshot>;
   runtimes(): Promise<WorkbenchRuntimeDto[]>;
   backups(spaceId: string): Promise<WorkbenchBackup[]>;
 }
@@ -36,17 +33,16 @@ export interface WorkbenchSupervisorOptions {
   port?: number;
   controlToolRoot?: string;
   supervisorAssetRoot?: string;
-  pluginArtifact?: string;
   viewBridgeArtifact?: string;
-  browserArtifact?: string;
-  snapshotWorkerFile?: string;
-  snapshotRoot?: string;
+  runtimeInstallWorkerFile?: string;
   /** Selected v2 payload `lib` root (`--component-payload`). */
   componentPayloadRoot?: string;
   /** Source checkout root (`--dev-checkout`): components link in place instead of installing tarballs. */
   devCheckoutRoot?: string;
   /** CLI-only: process may exit after a durable shutdown. */
   onNormalExit?: () => void | Promise<void>;
+  /** CLI-only: a fatal shutdown failure exits non-zero after evidence is written. */
+  onFatalExit?: (error: unknown) => void | Promise<void>;
   /** Test seam forwarded to WorkbenchJobStore. */
   jobsInject?: WorkbenchJobsInject;
   runtimeRoot?: string;

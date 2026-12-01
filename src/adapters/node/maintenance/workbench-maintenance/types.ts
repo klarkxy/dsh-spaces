@@ -37,8 +37,6 @@ export type ResolvedCommand =
   | { kind: "plugin.remove"; spaceId: string; packageName: string }
   | { kind: "plugin.toggle"; spaceId: string; pluginId: string; packageName: string; enabled: boolean }
   | { kind: "plugin.cleanup-manager"; spaceId: string; packageName: string }
-  | { kind: "snapshot.create" }
-  | { kind: "snapshot.delete"; snapshotId: string }
   | { kind: "space.runtime.set"; spaceId: string; version: string }
   | { kind: "runtime.remove"; version: string };
 

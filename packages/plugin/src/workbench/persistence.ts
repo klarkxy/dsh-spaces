@@ -53,19 +53,19 @@ export function persistWasEmpty(storage: StorageLike): boolean {
   return raw === null || raw === "";
 }
 
-export function readPersist(storage: StorageLike): WorkbenchPersist {
+export function readPersist(storage: StorageLike, systemTag?: string): WorkbenchPersist {
   const raw = storage.getItem(WORKBENCH_STORAGE_KEY);
-  if (!raw) return { selectedId: HOME_ID, locale: defaultWorkbenchLocale(), theme: "system" };
+  if (!raw) return { selectedId: HOME_ID, locale: defaultWorkbenchLocale(systemTag), theme: "system" };
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const locale: WorkbenchLocale = parsed.locale === "en" ? "en" : "zh";
+    const locale: WorkbenchLocale = parsed.locale === "en" || parsed.locale === "zh" ? parsed.locale : defaultWorkbenchLocale(systemTag);
     const selectedId =
       typeof parsed.selectedId === "string" && parsed.selectedId.length > 0
         ? parsed.selectedId
         : HOME_ID;
     return { selectedId, locale, theme: parseTheme(parsed.theme) };
   } catch {
-    return { selectedId: HOME_ID, locale: defaultWorkbenchLocale(), theme: "system" };
+    return { selectedId: HOME_ID, locale: defaultWorkbenchLocale(systemTag), theme: "system" };
   }
 }
 

@@ -18,14 +18,10 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { after, afterEach, before, test } from "node:test";
+import { afterEach, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { build } from "esbuild";
 import { RuntimeStore, type RunProcessFn } from "../../src/adapters/node/runtime/runtime-store.ts";
 import { isForbiddenFetchPort } from "../../src/adapters/node/server/workbench-http.ts";
-import { runSnapshotWorker, SnapshotExecutor } from "../../src/adapters/node/snapshots/snapshot-executor.ts";
-import { retargetTree, SnapshotStore } from "../../src/adapters/node/snapshots/snapshot-store.ts";
-import { RESTORE_STAGE_DIR, type SnapshotRuntime } from "../../src/shared/snapshots.ts";
 
 const FILE_COUNT = 900;
 const FILE_BYTES = 8192;
@@ -35,57 +31,9 @@ const BASE = "@deepseek-ai/dsh-base";
 const WEB = "@deepseek-ai/dsh-web-app";
 const temps: string[] = [];
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-let workerFile = "";
 
 afterEach(() => {
   for (const dir of temps.splice(0)) rmChecked(dir);
-});
-
-after(() => {
-  if (workerFile) rmChecked(dirname(workerFile));
-});
-
-before(async () => {
-  workerFile = await compileWorker();
-});
-
-test("sync snapshot create stalls the HTTP heartbeat; worker create does not", async () => {
-  const worker = requireWorker();
-  const sync = snapshotCreateFixture("dsh-sync-create-");
-  fillTree(join(sync.home, "profiles", "coding", "payload"), FILE_COUNT);
-  const syncPulse = await withHeartbeat(() => {
-    sync.store.create(sync.runtime);
-  });
-  const asyncFix = snapshotCreateFixture("dsh-async-create-");
-  fillTree(join(asyncFix.home, "profiles", "coding", "payload"), FILE_COUNT);
-  const executor = new SnapshotExecutor({ home: asyncFix.home, root: asyncFix.root, workerFile: worker });
-  const asyncPulse = await withHeartbeat(async () => { await executor.create(asyncFix.runtime, "upgrade"); });
-
-  assert.equal(executor.list().length, 1);
-  assert.ok(asyncPulse.elapsed >= 0);
-  if (syncPulse.elapsed >= STALL_MS) {
-    assert.equal(syncPulse.during, 0, `sync snapshot create must block the loop (${syncPulse.elapsed}ms, hits=${syncPulse.during})`);
-  }
-  if (asyncPulse.elapsed >= STALL_MS) {
-    assert.ok(
-      asyncPulse.during > 0,
-      `worker snapshot create must keep HTTP responding (${asyncPulse.elapsed}ms, hits=${asyncPulse.during})`,
-    );
-  }
-});
-
-test("missing snapshot worker keeps pending restore evidence", async () => {
-  const worker = requireWorker();
-  const { home, root, store } = pendingStageFixture("dsh-fail-restore-");
-  const pendingPath = join(root, "pending-restore.json");
-  const pendingBytes = readFileSync(pendingPath);
-  assert.deepEqual(readFileSync(pendingPath), pendingBytes);
-  assert.equal(existsSync(join(home, RESTORE_STAGE_DIR)), true);
-
-  const missingWorker = join(dirname(worker), "missing-snapshot-worker.mjs");
-  const missing = new SnapshotExecutor({ home, root, workerFile: missingWorker });
-  await assert.rejects(() => missing.delete("59ca7cee-0c06-4610-bc95-e86849247cef"), /Snapshot worker exited|Cannot find|ENOENT|not found/i);
-  assert.deepEqual(readFileSync(pendingPath), pendingBytes);
 });
 
 test("runtime leftover staging rm keeps the HTTP heartbeat and still installs", async () => {
@@ -183,104 +131,6 @@ test("sync rename of a large published runtime tree stalls HTTP; install publish
     await pendingInstall.then(() => undefined, () => undefined);
   }
 });
-
-test("sync retargetTree stalls HTTP; worker retarget keeps the heartbeat and rewrites junctions", async () => {
-  const worker = requireWorker();
-  const syncRoot = fakeDirPath("dsh-retarget-sync-");
-  fillTree(syncRoot, FILE_COUNT);
-  const syncPulse = await withHeartbeat(() => {
-    retargetTree(syncRoot, join(syncRoot, "old"), syncRoot);
-  });
-
-  const home = fakeDirPath("dsh-retarget-async-");
-  const live = join(home, "profiles");
-  const staged = join(home, "stage-profiles");
-  mkdirSync(join(live, "coding", "node_modules"), { recursive: true });
-  fillTree(join(live, "coding", "payload"), FILE_COUNT);
-  const linked = join(live, "coding", "node_modules", "linked");
-  linkDir(join(live, "coding", "payload"), linked);
-  const pulse = await withHeartbeat(async () => {
-    await runSnapshotWorker(worker, {
-      home,
-      operation: "retargetTree",
-      dir: live,
-      oldRoot: staged,
-      newRoot: live,
-    });
-  });
-  assert.equal(existsSync(join(live, "coding", "payload", "b0", "f0.dat")), true);
-  if (syncPulse.elapsed >= STALL_MS) {
-    assert.equal(syncPulse.during, 0, `sync retargetTree must block the loop (${syncPulse.elapsed}ms, hits=${syncPulse.during})`);
-  }
-  if (pulse.elapsed >= STALL_MS) {
-    assert.ok(pulse.during > 0, `worker retargetTree blocked HTTP (${pulse.elapsed}ms, hits=${pulse.during})`);
-  }
-});
-
-function requireWorker(): string {
-  assert.ok(workerFile, "snapshot worker was not compiled");
-  return workerFile;
-}
-
-async function compileWorker(): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), "dsh-snap-worker-"));
-  assertTempPath(dir);
-  const outfile = join(dir, "snapshot-worker.mjs");
-  const src = join(repoRoot, "src", "adapters/node/snapshots", "snapshot-worker.ts");
-  const bundle = await build({
-    absWorkingDir: repoRoot,
-    entryPoints: [src],
-    outfile,
-    write: false,
-    bundle: true,
-    platform: "node",
-    format: "esm",
-    target: "es2022",
-    logLevel: "silent",
-    banner: {
-      js: 'import { createRequire as __spacesCreateRequire } from "node:module"; const require = __spacesCreateRequire(import.meta.url);',
-    },
-  });
-  // Keep the temporary-file write in the process that created its directory.
-  if (bundle.outputFiles.length !== 1) throw new Error("Expected one snapshot worker module");
-  writeFileSync(outfile, bundle.outputFiles[0].contents, { flag: "wx" });
-  return outfile;
-}
-
-function snapshotCreateFixture(prefix: string): {
-  home: string;
-  root: string;
-  store: SnapshotStore;
-  runtime: SnapshotRuntime;
-} {
-  const home = fakeDirPath(prefix);
-  const root = fakeDirPath(`${prefix}snaps-`);
-  const runtimeDir = fakeDirPath(`${prefix}rt-`);
-  mkdirSync(join(home, "profiles", "coding"), { recursive: true });
-  writeFileSync(join(runtimeDir, "bin.js"), "cli\n");
-  const runtime: SnapshotRuntime = { version: "1.0.0", root: runtimeDir, binRelative: "bin.js" };
-  return { home, root, store: new SnapshotStore({ home, root }), runtime };
-}
-
-function pendingStageFixture(prefix: string): { home: string; root: string; store: SnapshotStore } {
-  const home = fakeDirPath(prefix);
-  const root = fakeDirPath(`${prefix}snaps-`);
-  mkdirSync(join(home, "profiles"), { recursive: true });
-  const store = new SnapshotStore({ home, root });
-  writeFileSync(
-    join(root, "pending-restore.json"),
-    `${JSON.stringify({
-      snapshotId: "59ca7cee-0c06-4610-bc95-e86849247cef",
-      beforeRestoreId: "ae95e8a4-691a-4aeb-852b-876076372daa",
-      runtimeVersion: "1.0.0",
-      binRelative: "bin.js",
-      startedAt: new Date().toISOString(),
-      planId: "59ca7cee-0c06-4610-bc95-e86849247cef",
-    })}\n`,
-  );
-  fillTree(join(home, RESTORE_STAGE_DIR, "backup"), FILE_COUNT);
-  return { home, root, store };
-}
 
 function deferred(): {
   promise: Promise<void>;

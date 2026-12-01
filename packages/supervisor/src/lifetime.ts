@@ -48,7 +48,9 @@ export function bindSupervisorLifetime(input: {
           report((reporter) => reporter.recordNormalStop({ exit: 0, signal: "host-exit" }));
           deps.exit(0);
         } catch (error) {
-          report((reporter) => reporter.recordFailure(error, { signal: "host-exit" }));
+          report((reporter) => reporter.recordFailure(error, { exit: 1, signal: "host-exit" }));
+          deps.writeStderr?.(`${error instanceof Error ? error.message : "supervisor stop failed"}\n`);
+          deps.exit(1);
         }
         return;
       }

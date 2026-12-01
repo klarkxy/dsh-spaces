@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { compareScannedProfiles, defaultSpaceMeta } from "../../../core/domain/registry";
 import { redactPublicReason } from "../../../shared/public-reason";
 import type { SpaceDetail } from "../../../shared/spaces-control";
 import type { ProfileStatus } from "../../../shared/types";
@@ -22,6 +21,7 @@ export interface SupervisorSpacesHost {
   runs: SpaceRunRegistry;
   processes: () => ProcessManager | undefined;
   managerId: () => string | null;
+  workbenchSurfaceReady: () => boolean;
   /** Presentation-only attention read; never consulted for authority. */
   attentionOf?: (id: string) => SpaceAttention;
   /** Presentation-only working read; never consulted for authority. */
@@ -40,23 +40,12 @@ export class SupervisorSpaces {
     let records: ReturnType<ProfileRegistry["scan"]> = [];
     try {
       records = this.host.registry.scan();
-      const managerId = this.host.managerId();
-      if (managerId && this.host.registry.has(managerId) && !records.some((row) => row.name === managerId)) {
-        const spaces = this.host.registry.readSpaces();
-        const path = join(this.host.registry.profilesDir(), managerId);
-        records.push({
-          name: managerId,
-          path,
-          hasWebApp: this.host.registry.hasWebApp(path),
-          meta: spaces.meta[managerId] ?? defaultSpaceMeta(managerId),
-          status: "stopped",
-        });
-        records.sort((a, b) => compareScannedProfiles(a, b, spaces.order));
-      }
     } catch (error) {
       throw this.registryReadFailure(error);
     }
-    return records
+    const managerId = this.host.managerId();
+    const rows = records
+      .filter((row) => row.name !== managerId)
       .map((row) => {
         const leftover = this.host.runs.unmanaged.has(row.name);
         const status = leftover ? "unknown" : this.publicStatus(row.name);
@@ -64,7 +53,7 @@ export class SupervisorSpaces {
         return {
           id: row.name,
           displayName: row.meta.displayName || row.name,
-          isHost: row.name === this.host.managerId(),
+          isHost: false,
           hasWebApp: row.hasWebApp,
           icon: row.meta.icon ?? "",
           base: row.meta.base,
@@ -75,9 +64,24 @@ export class SupervisorSpaces {
           managed: Boolean(this.host.lifecycle.handle) && !leftover,
           attention: status === "running" ? this.host.attentionOf?.(row.name) ?? "unknown" : "unknown",
           working: status === "running" ? this.host.workingOf?.(row.name) ?? "unknown" : "unknown",
-          dshVersion: row.name === this.host.managerId() ? null : (row.meta.dshVersion ?? null),
+          dshVersion: row.meta.dshVersion ?? null,
         } satisfies WorkbenchSpace;
       });
+    if (!managerId) return rows;
+    return [{
+      id: managerId,
+      displayName: "Spaces",
+      isHost: true,
+      hasWebApp: true,
+      icon: "",
+      startWithDesktop: false,
+      status: this.host.workbenchSurfaceReady() ? "running" as const : "stopped" as const,
+      generation: this.host.runs.generation(managerId),
+      managed: true,
+      attention: "unknown" as const,
+      working: "unknown" as const,
+      dshVersion: null,
+    }, ...rows];
   }
 
   assertRegistryReadable(): void {
@@ -98,6 +102,7 @@ export class SupervisorSpaces {
   }
 
   publicStatus(name: string): WorkbenchSpace["status"] {
+    if (name === this.host.managerId()) return this.host.workbenchSurfaceReady() ? "running" : "stopped";
     const processes = this.host.processes();
     if (!processes) return "stopped";
     const status = processes.statusOf(name);
@@ -109,12 +114,13 @@ export class SupervisorSpaces {
   }
 
   statusOf(name: string): ProfileStatus {
+    if (name === this.host.managerId()) return this.host.workbenchSurfaceReady() ? "running" : "stopped";
     return this.host.processes()?.statusOf(name) ?? "stopped";
   }
 
   ownedSpaceIds(): string[] {
     return this.listSpaces()
-      .filter((row) => row.managed && !this.host.runs.unmanaged.has(row.id))
+      .filter((row) => row.managed && row.id !== this.host.managerId() && !this.host.runs.unmanaged.has(row.id))
       .map((row) => row.id);
   }
 

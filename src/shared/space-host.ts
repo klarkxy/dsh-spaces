@@ -1,7 +1,6 @@
 /** Presentation contracts only. Neither an application name nor these DTOs grant management rights. */
 export const PORTAL_SOURCE = "dsh-spaces-portal";
 export const PORTAL_PARENT_SOURCE = "dsh-spaces-portal-parent";
-export const CONTAINED_MANAGEMENT_PARAM = "dsh-spaces-contained";
 /** First child-origin document that requests an origin-keyed agent cluster, then replaces itself with `/`. */
 export const VIEW_ENTRY_PATH = "/__dsh-spaces/view-entry";
 export const PORTAL_CHANNEL_RE = /^[a-f0-9]{32}$/;
@@ -81,7 +80,7 @@ export const PORTAL_FAILURE_CODES = [
   "workbench/unsupported", "workbench/busy", "workbench/conflict", "workbench/incompatible",
   "workbench/locked", "workbench/maintenance", "workbench/protected", "workbench/read-only",
   "workbench/recovery-required", "workbench/unmanaged",
-  "portal/request-deadline", "portal/transport-failed", "portal/response-invalid",
+  "portal/request-deadline", "portal/transport-failed", "portal/response-invalid", "portal/stream-stalled",
 ] as const;
 /** Closed presentation diagnostics. Never forward an exception, URL or server message. */
 export interface PortalFailure {

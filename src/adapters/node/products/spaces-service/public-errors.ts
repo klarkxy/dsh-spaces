@@ -48,14 +48,6 @@ export const DIAGNOSTIC = {
     code: "LOCK_RESIDUE",
     message: "A home operation lock is incomplete or ambiguous and was not stolen.",
   },
-  snapshotsUnavailable: {
-    code: "SNAPSHOTS_UNAVAILABLE",
-    message: "Snapshot metadata is unavailable because no snapshot root is configured.",
-  },
-  snapshotsUnreadable: {
-    code: "SNAPSHOTS_UNREADABLE",
-    message: "Configured snapshot root could not be read safely.",
-  },
   registryCorrupt: {
     code: "REGISTRY_CORRUPT",
     message: "The spaces registry could not be read safely.",

@@ -1,11 +1,12 @@
 /**
  * Facade for the workbench maintenance service.
  *
- * The implementation lives in focused parts under `./workbench-maintenance/`:
- * shared state and helpers (`core`), plugin batch operations
- * (`plugin-batch`), snapshot flows (`snapshots`), runtime and toolchain
- * switching (`runtime`), preview and plan construction (`plans`), guarded
- * execution phases (`execution`), and the public service (`service`).
+ * The implementation lives in focused collaborators under
+ * `./workbench-maintenance/`: shared context (`context`), plan persistence
+ * (`plan-store`), plugin source resolution (`plugin-source`), mutation evidence
+ * (`plugin-mutation-journal`), plugin batch operations (`plugin-batch`),
+ * runtime switching (`runtime`), plan construction (`plans`), and the public
+ * service (`service`).
  */
 export {
   FULL_SPACES_PACKAGE,

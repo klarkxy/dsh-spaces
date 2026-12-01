@@ -437,6 +437,85 @@ test("HostActivityPoller aborts timed-out reads, clears timers on stop, and igno
   assert.deepEqual(applied, ["working", null, "attention", null]);
 });
 
+test("HostActivityPoller pauses while hidden and resumes immediately when visible", async () => {
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  const timers = new Map<number, { fn: () => void; ms: number }>();
+  let nextTimerId = 0;
+  const fakeTimers = {
+    setTimeout: (fn: () => void, ms: number) => {
+      const id = ++nextTimerId;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout: (id: unknown) => { timers.delete(id as number); },
+  };
+  let hidden = true;
+  const listeners = new Set<() => void>();
+  const visibility = {
+    hidden: () => hidden,
+    onChange: (listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+  const setVisibility = (next: boolean) => {
+    hidden = next;
+    for (const listener of [...listeners]) listener();
+  };
+  const applied: HostGlow[] = [];
+  const reads: { signal: AbortSignal; resolve: (value: unknown) => void }[] = [];
+  const poller = new HostActivityPoller(
+    (signal) => new Promise((resolve) => { reads.push({ signal, resolve }); }),
+    (glow) => { applied.push(glow); },
+    fakeTimers,
+    1500,
+    5000,
+    visibility,
+  );
+
+  poller.start();
+  assert.equal(poller.active, true);
+  assert.equal(listeners.size, 1);
+  assert.equal(reads.length, 0, "hidden at start does not read");
+  assert.equal(timers.size, 0);
+
+  setVisibility(false);
+  assert.equal(reads.length, 1, "becoming visible reads immediately");
+  reads[0].resolve({ attention: "none", working: "busy" });
+  await flush();
+  assert.deepEqual(applied, ["working"]);
+  const intervalEntry = [...timers.entries()].find(([, item]) => item.ms === 1500);
+  assert.ok(intervalEntry, "visible cadence resumes after the immediate read");
+
+  timers.delete(intervalEntry[0]);
+  intervalEntry[1].fn();
+  assert.equal(reads.length, 2);
+  assert.ok([...timers.values()].some(item => item.ms === 5000), "second read has its deadline");
+  setVisibility(true);
+  assert.equal(reads[1].signal.aborted, true, "hidden aborts the in-flight read");
+  assert.equal(timers.size, 0, "hidden clears interval and deadline timers");
+  assert.deepEqual(applied, ["working", null], "hidden clears a stale light");
+  reads[1].resolve({ attention: "required", working: "busy" });
+  await flush();
+  assert.equal(reads.length, 2, "the aborted read cannot resume polling while hidden");
+  assert.equal(timers.size, 0);
+
+  setVisibility(false);
+  assert.equal(reads.length, 3, "visible again starts a fresh immediate read");
+  reads[2].resolve({ attention: "required", working: "busy" });
+  await flush();
+  assert.deepEqual(applied, ["working", null, "attention"]);
+  assert.ok([...timers.values()].some(item => item.ms === 1500), "normal cadence resumes");
+
+  poller.stop();
+  assert.equal(listeners.size, 0, "stop unsubscribes visibility");
+  assert.equal(timers.size, 0);
+  const readCount = reads.length;
+  setVisibility(true);
+  setVisibility(false);
+  assert.equal(reads.length, readCount, "visibility changes after stop do nothing");
+});
+
 test("LlmActivity deduplicates consecutive identical state pushes while replying to observe requests", () => {
   const transport = fakeTransport();
   let agentList: readonly { status: "running" | "idle" }[] | undefined;

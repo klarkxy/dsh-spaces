@@ -1,30 +1,32 @@
-import { createElement, type CSSProperties, type ReactElement } from "react";
+import { createElement, useSyncExternalStore, type CSSProperties, type ReactElement } from "react";
 import type { Context } from "@deepseek-ai/cordis";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
+import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import { MotionRoot } from "../../../../src/shared/ui/motion";
-import { WorkbenchApp } from "../workbench";
-import { WORKBENCH_CSS } from "../workbench/styles";
 import { mountStaticClientStyle } from "./client-style";
 import { readViewHint } from "../../../view-bridge/src/env";
-import { CONTAINED_MANAGEMENT_PARAM } from "../../../../src/shared/space-host";
-import { HostShellController } from "./host-shell-state";
-import { desktopBrowserBridge, NativeHostController, type DesktopBrowserBridge } from "./ui/native-controller";
+import { NativeHostController } from "./ui/native-controller";
+import { desktopBrowserBridge, type DesktopBrowserBridge } from "./ui/native-guest-transport";
 import { NativeHostShell } from "./ui/native-shell";
-import { NATIVE_HOST_CSS, NATIVE_BROWSER_CSS } from "./ui/native-styles";
-import { PortableHostShell, HostShellPanel, HOST_SHELL_CSS } from "./host-shell";
-import { homeViewUrl, isHomeView } from "./home-view";
-import { guideText, inferSpacesLocale, type SpacesLocale } from "./i18n";
+import { NATIVE_HOST_CSS } from "./ui/native-styles";
+import { WebHostShell, HOST_SHELL_CSS } from "./host-shell";
+import { WebHostController } from "./ui/web-host-controller";
+import { isHomeView } from "./home-view";
+import { hostTexts } from "./ui/host-texts";
+import type { UiLocale } from "../../../../src/shared/i18n/locale";
 import { publicGuideDetail } from "./guide-detail";
 import { SpacesPanelIcon } from "./icon";
-import { registerSpacesBranding } from "./branding";
 import type { WorkbenchGuideApi } from "../types";
+import type { PortalSnapshot } from "../../../../src/shared/space-host";
+import { publicWorkbenchErrorMessage } from "../../../../src/shared/workbench-errors";
+import { TYPERT_REMOTE } from "../typert.remote-client";
 import {
   createWorkbenchGuideRemote,
-  createWorkbenchRemote,
   readHostHint,
+  WorkbenchRemoteError,
 } from "./workbench-remote";
 /** Panel identity shared by the sidebar entry and the main panel key. */
 export const SPACES_PANEL_ID = "dsh-spaces";
@@ -38,48 +40,57 @@ export const inject = ["slots", "connection"];
  * clients add an in-place rail without replacing their root or gaining manager Remotes.
  * Embedded workspace children retain only their lightweight view bridge.
  */
-export function apply(ctx: Context): void {
+export async function apply(ctx: Context): Promise<(() => Promise<void>) | void> {
   const connection: ConnectionHandle = ctx.get("connection");
   const hint = readHostHint();
   // Presentation markers do not grant rights. Manager identity still comes from the Host.
   const embedded = typeof window !== "undefined" && window.parent !== window;
-  if (hint?.role === "manager" && !hint.unavailable) registerSpacesBranding(ctx);
   if (typeof window !== "undefined" && isHomeView(window.location.href)) return;
-  if (hint?.role !== "manager" && embedded && readViewHint()) return;
-  if (hint?.role === "manager" && !hint.unavailable) {
-    // The embedded home uses this profile's unmodified DSH root. Do not
-    // recursively mount Spaces inside it or change the profile on disk.
-    if (typeof window !== "undefined" && window.location && isHomeView(window.location.href)) return;
-    // Native plugin styles have an explicit owner and lifetime. Do not depend
-    // on resource tags rendered inside the replaceable root slot.
-    if (typeof document !== "undefined") {
-      for (const [name, css] of [["workbench.css", WORKBENCH_CSS]] as const) {
-        ctx.effect(() => mountStaticClientStyle(document, "dsh-spaces", name, css));
-      }
-    }
-    const api = createWorkbenchRemote(connection);
-    const homeUrl = typeof window !== "undefined" && window.location ? homeViewUrl(window.location.href) : undefined;
-    ctx.slots.inject("root", () =>
-      ctx.slots.register({ name: "root", priority: -1 }, () => createElement(WorkbenchApp, { api, homeUrl, surfaceView: readViewHint() ?? undefined,
-        contained: embedded && new URL(window.location.href).searchParams.get(CONTAINED_MANAGEMENT_PARAM) === "1" && !!readViewHint(),
-        nativeSurface: embedded && new URL(window.location.href).searchParams.get("dsh-spaces-native") === "1" && !!readViewHint(),
-      })),
-    );
-    return;
-  }
-
+  if (hint?.role === "manager") return;
+  if (embedded && readViewHint()) return;
   const guide = createWorkbenchGuideRemote(connection);
   const nativeBridge = desktopBrowserBridge();
   if (nativeBridge) {
-    mountNativeHostOverlay(ctx, guide, nativeBridge);
+    let unmountRemote: (() => Promise<void>) | undefined;
+    let mountedGuide: { dispose(): Promise<void> } | undefined;
+    const native = ctx.inject(["remote"], async (remoteCtx) => {
+      unmountRemote = await remoteCtx.remote.$mount(TYPERT_REMOTE);
+      mountedGuide = remoteCtx.inject(["remote.workbenchGuide"], inner => {
+        const streamed: WorkbenchGuideApi = {
+          ...guide,
+          observePresentation: signal => observePresentationStream(inner.remote.workbenchGuide, signal),
+        };
+        mountNativeHostOverlay(inner, streamed, nativeBridge);
+      });
+      try {
+        await mountedGuide;
+      } catch (error) {
+        await mountedGuide.dispose();
+        await unmountRemote();
+        throw error;
+      }
+      remoteCtx.effect(() => async () => {
+        await mountedGuide?.dispose();
+        await unmountRemote?.();
+      });
+    });
+    try {
+      await native;
+    } catch (error) {
+      await native.dispose();
+      throw error;
+    }
+    ctx.effect(() => async () => {
+      await native.dispose();
+    });
     return;
   }
-  const host = new HostShellController(guide);
-  if (typeof document !== "undefined") ctx.effect(() => mountStaticClientStyle(document, "dsh-spaces", "host-shell.css", HOST_SHELL_CSS));
+  const host = new WebHostController(guide);
+  if (typeof document !== "undefined") ctx.effect(() => mountStaticClientStyle(document, "dsh-spaces", "host-shell.css", HOST_SHELL_CSS + NATIVE_HOST_CSS));
   // The host keeps its own root, branding, native chrome and live conversation.
   ctx.slots.inject("shell.overlay", () => ctx.slots.register(
     { name: "shell.overlay", id: "dsh-spaces-host-shell" }, () =>
-      createElement(MotionRoot, null, createElement(PortableHostShell, { controller: host })),
+      createElement(MotionRoot, null, createElement(WebHostShell, { controller: host })),
   ));
   ctx.slots.inject("sidebar.panellist", () =>
     ctx.slots.register(
@@ -87,7 +98,7 @@ export function apply(ctx: Context): void {
         name: "sidebar.panellist",
         id: SPACES_PANEL_ID,
         order: 100,
-        label: () => (inferSpacesLocale() === "zh" ? "工作台" : SPACES_PANEL_LABEL),
+        label: () => hostTexts().panelLabel,
       },
       SpacesPanelIcon,
     ),
@@ -97,6 +108,37 @@ export function apply(ctx: Context): void {
       createElement(MotionRoot, null, createElement(ReturnToWorkbenchPanel, { host })),
     ),
   );
+}
+
+type PresentationStreamItem = { type: "snapshot"; snapshot: PortalSnapshot } | { type: "ping" };
+type ObservePresentationRemote = {
+  observePresentation(signal?: AbortSignal): AsyncIterable<PresentationStreamItem> & { dispose(): void };
+};
+
+function presentationStreamError(error: unknown): WorkbenchRemoteError {
+  const endpoint = "workbenchGuide/observePresentation";
+  if (error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string") {
+    const code = (error as { code: string }).code;
+    const message = publicWorkbenchErrorMessage(code, (error as { message?: unknown }).message);
+    if (message !== null) return new WorkbenchRemoteError(code, message, { endpoint, failureKind: "backend-error" });
+  }
+  return new WorkbenchRemoteError(null, "The workbench request failed.", { endpoint, failureKind: "rpc-transport" });
+}
+
+async function* observePresentationStream(remote: ObservePresentationRemote, signal: AbortSignal): AsyncGenerator<PresentationStreamItem> {
+  let handle: (AsyncIterable<PresentationStreamItem> & { dispose(): void }) | null = null;
+  try {
+    handle = remote.observePresentation(signal);
+    for await (const item of handle) {
+      if (signal.aborted) return;
+      yield item;
+    }
+  } catch (error) {
+    if (signal.aborted) return;
+    throw presentationStreamError(error);
+  } finally {
+    handle?.dispose();
+  }
 }
 
 /**
@@ -114,7 +156,7 @@ export function mountNativeHostOverlay(
   };
   ctx.effect(() => () => active.stop());
   if (typeof document !== "undefined") {
-    ctx.effect(() => mountStaticClientStyle(document, "dsh-spaces", "host-shell.css", HOST_SHELL_CSS + NATIVE_HOST_CSS + NATIVE_BROWSER_CSS));
+    ctx.effect(() => mountStaticClientStyle(document, "dsh-spaces", "host-shell.css", HOST_SHELL_CSS + NATIVE_HOST_CSS));
   }
   ctx.slots.inject("shell.overlay", () => ctx.slots.register(
     { name: "shell.overlay", id: "dsh-spaces-native-shell" }, () => {
@@ -169,7 +211,7 @@ const copyButtonStyle: CSSProperties = {
 export type GuidePanelMode = "loading" | "failed" | "blocked" | "init" | "init-failed" | "enter" | "enter-failed";
 
 export interface GuidePanelViewProps {
-  locale: SpacesLocale;
+  locale: UiLocale;
   mode: GuidePanelMode;
   error: string | null;
   status: string | null;
@@ -188,21 +230,21 @@ export function GuidePanelView({
   onEnter,
   onInitialize,
 }: GuidePanelViewProps): ReactElement {
-  const copy = (key: Parameters<typeof guideText>[1]) => guideText(locale, key);
+  const copy = hostTexts(locale);
   const detail = error ? publicGuideDetail(error) : null;
   const action =
     mode === "init" || mode === "enter-failed"
       ? {
           name: "initialize" as const,
           label:
-            busy === "initialize" ? copy("initBusy") : mode === "enter-failed" ? copy("startAction") : copy("initAction"),
+            busy === "initialize" ? copy.initBusy : mode === "enter-failed" ? copy.startWorkbench : copy.initialize,
           onClick: onInitialize,
           busy: busy === "initialize",
         }
       : mode === "enter"
         ? {
             name: "enter" as const,
-            label: busy === "enter" ? copy("enterBusy") : copy("enterAction"),
+            label: busy === "enter" ? copy.enterBusy : copy.enterAction,
             onClick: onEnter,
             busy: busy === "enter",
           }
@@ -216,7 +258,7 @@ export function GuidePanelView({
     },
     createElement("h1", { style: { fontSize: "20px", margin: "0 0 8px" } }, guideTitle(locale, mode)),
     createElement("p", { style: bodyStyle }, guideBody(locale, mode)),
-    mode === "loading" ? createElement("p", { role: "status" }, copy("loading")) : null,
+    mode === "loading" ? createElement("p", { role: "status" }, copy.guideChecking) : null,
     action
       ? createElement(
           "button",
@@ -247,7 +289,7 @@ export function GuidePanelView({
                 void clipboard?.writeText(detail);
               },
             },
-            copy("copyDetails"),
+            copy.copyDetails,
           ),
         )
       : null,
@@ -255,23 +297,51 @@ export function GuidePanelView({
 }
 
 /** In-place panel sharing the rail's presentation client; never navigates the outer document. */
-export function ReturnToWorkbenchPanel({ host }: { host: HostShellController }): ReactElement {
-  return createElement(HostShellPanel, { controller: host });
+export function ReturnToWorkbenchPanel({ host }: { host: WebHostController }): ReactElement {
+  const ui = useSyncExternalStore(host.subscribe, host.getSnapshot, host.getSnapshot);
+  const copy = hostTexts();
+  const status = ui.phase === "initialize" ? copy.guideInitBody
+    : ui.phase === "start" ? copy.startBody
+    : ui.phase === "ready" ? copy.enterTitle
+    : ui.phase === "stopping" ? copy.guideStopping
+    : ui.phase === "service-stopped" ? copy.guideStopped
+    : ui.phase === "failed" ? copy.serviceUnavailable
+    : copy.connecting;
+  return createElement(
+    "section",
+    { className: "dsh-spaces-return", "data-dsh-spaces-guide": ui.phase, style: panelStyle },
+    createElement("h1", { style: { fontSize: "20px", margin: "0 0 8px" } }, copy.title),
+    createElement("p", { style: bodyStyle }, status),
+    ui.error ? createElement("p", { role: "alert", style: alertStyle }, ui.error) : null,
+    ui.detail ? createElement("pre", { style: { ...alertStyle, whiteSpace: "pre-wrap" } }, ui.detail) : null,
+    host.phaseNeedsAction ? createElement("button", {
+      type: "button",
+      "data-dsh-spaces-action": "initialize",
+      onClick: () => void host.initialize(),
+      style: primaryButtonStyle(false),
+    }, ui.phase === "start" ? copy.startWorkbench : copy.initialize) : null,
+    ui.phase === "ready" ? createElement("button", {
+      type: "button",
+      "data-dsh-spaces-action": "enter",
+      onClick: () => host.select("@settings"),
+      style: primaryButtonStyle(false),
+    }, copy.enterAction) : null,
+  );
 }
 
-function guideTitle(locale: SpacesLocale, mode: GuidePanelMode): string {
-  if (mode === "blocked" || mode === "enter-failed") return guideText(locale, "blockedTitle");
-  if (mode === "enter") return guideText(locale, "enterTitle");
-  if (mode === "failed") return guideText(locale, "blockedTitle");
-  return guideText(locale, "initTitle");
+function guideTitle(locale: UiLocale, mode: GuidePanelMode): string {
+  if (mode === "blocked" || mode === "enter-failed") return hostTexts(locale).blockedTitle;
+  if (mode === "enter") return hostTexts(locale).enterTitle;
+  if (mode === "failed") return hostTexts(locale).blockedTitle;
+  return hostTexts(locale).initialize;
 }
 
-function guideBody(locale: SpacesLocale, mode: GuidePanelMode): string {
-  if (mode === "blocked") return guideText(locale, "blockedBody");
-  if (mode === "failed") return guideText(locale, "roleFailed");
-  if (mode === "init-failed") return guideText(locale, "unavailable");
-  if (mode === "enter-failed") return guideText(locale, "enterBody");
-  if (mode === "enter") return guideText(locale, "enterBody");
-  if (mode === "loading") return guideText(locale, "loading");
-  return guideText(locale, "initBody");
+function guideBody(locale: UiLocale, mode: GuidePanelMode): string {
+  if (mode === "blocked") return hostTexts(locale).blockedBody;
+  if (mode === "failed") return hostTexts(locale).roleFailed;
+  if (mode === "init-failed") return hostTexts(locale).guideUnavailable;
+  if (mode === "enter-failed") return hostTexts(locale).startBody;
+  if (mode === "enter") return hostTexts(locale).startBody;
+  if (mode === "loading") return hostTexts(locale).guideChecking;
+  return hostTexts(locale).guideInitBody;
 }

@@ -23,7 +23,6 @@ import { HomeOperationLock, HomeLockBusyError } from "../../../../src/adapters/n
 import { retirePreviousSupervisor, beginLaunchDiagnostics, readLaunchMarker, readLastSupervisorDiagnostics } from "../../../../src/adapters/node/home/supervisor-launch";
 import { readSupervisorDiagnostics, reportSupervisorLaunchFailure, reportSupervisorExit } from "../../../../src/adapters/node/diagnostics/supervisor-diagnostics";
 import { hostProcessDiagnosticLogger } from "../../../../src/adapters/node/diagnostics/host-log";
-import { packLocalArtifacts, validateSnapshotRoot, type PackOneRequest } from "./supervisor-pack";
 import { attachExistingSupervisor, type SupervisorAttachResult } from "./supervisor-attach";
 import {
   diagnoseEndpointResidue,
@@ -38,20 +37,15 @@ export type { SupervisorEndpoint } from "../../../../src/adapters/node/home/supe
 export { readLastSupervisorDiagnostics } from "../../../../src/adapters/node/home/supervisor-launch";
 
 export const SUPERVISOR_PAYLOAD_DIRNAME = "supervisor";
-export const VIEW_BRIDGE_PAYLOAD_DIRNAME = "view-bridge";
-export const BROWSER_PAYLOAD_DIRNAME = "browser";
 
 /** Matches parseSupervisorArgs in src/adapters/node/workbench-supervisor.ts. */
 export const SUPERVISOR_CLI_FLAGS = {
   home: "--home",
   bin: "--bin",
   node: "--node",
-  pluginArtifact: "--plugin-artifact",
   viewBridgeArtifact: "--view-bridge-artifact",
-  browserArtifact: "--browser-artifact",
   controlToolRoot: "--control-tool-root",
-  snapshotWorker: "--snapshot-worker",
-  snapshotRoot: "--snapshot-root",
+  runtimeInstallWorker: "--runtime-install-worker",
   exitWithHost: "--exit-with-host",
   resumeMode: "--resume-mode",
 } as const;
@@ -95,7 +89,6 @@ export interface SupervisorBootstrapOptions {
   execPath?: string;
   payloadRoot?: string;
   toolsRoot?: string;
-  snapshotRoot?: string;
   allowRealHome?: boolean;
   allowColdStart?: boolean;
   exitWithHost?: boolean;
@@ -105,7 +98,6 @@ export interface SupervisorBootstrapOptions {
   pollMs?: number;
   fetch?: WorkbenchHttpFetch;
   spawn?: (request: SupervisorSpawnRequest) => ChildProcess | void;
-  pack?: (request: PackOneRequest) => Promise<string>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** Fine-grained startup stages emitted while this caller launches the supervisor. */
@@ -120,8 +112,8 @@ export interface SupervisorBootstrapOptions {
 /**
  * Attach a live supervisor if the private endpoint authenticates and the
  * HomeLease matches. Otherwise, for allowed roles, validate and
- * stage the full v2 component group outside Home, pack plugin/view-bridge/
- * browser tarballs from the selected package, and cold-start the supervisor CLI.
+ * stage the full v2 component group outside Home, pass its prebuilt
+ * view-bridge archive, and cold-start the supervisor CLI.
  */
 export async function bootstrapSupervisor(
   options: SupervisorBootstrapOptions,
@@ -199,11 +191,6 @@ export async function bootstrapSupervisor(
   const toolsRoot = realOrCreateToolsRoot(options.toolsRoot ?? defaultToolsRoot(home), home);
   if (!toolsRoot) return fail(["Supervisor tools directory could not be created outside Home."]);
 
-  const snapshotRoot = options.snapshotRoot ? validateSnapshotRoot(home, options.snapshotRoot) : undefined;
-  if (options.snapshotRoot && !snapshotRoot) {
-    return fail(["snapshotRoot must be a real directory outside snapshot-replaced Home entries."]);
-  }
-
   let selectedPayloadDir: string | undefined;
   try {
     const pointerDigest = readSelectedPointerDigest(home, toolsRoot, access);
@@ -246,7 +233,7 @@ export async function bootstrapSupervisor(
       options.progress?.("prepare");
       diagnosticFile = beginLaunchDiagnostics(home, toolsRoot);
       diagnostic.info("supervisor.prepare-started", "A user-requested Supervisor cold start entered preparation.");
-      retirePreviousSupervisor(home, "missing" in attached ? attached.previousOwner : undefined, access.allowRealHome, snapshotRoot ?? undefined);
+      retirePreviousSupervisor(home, "missing" in attached ? attached.previousOwner : undefined, access.allowRealHome);
       let bundled: ValidatedComponentPayload;
       try {
         bundled = validateComponentPayload(payloadRoot);
@@ -288,40 +275,20 @@ export async function bootstrapSupervisor(
         return fail(["Selected supervisor entry is missing or not a real file."]);
       }
       if (!isRealFile(destWorker) || !inside(selected.packageRoot, destWorker)) {
-        return fail(["Selected snapshot-worker.mjs is missing or not a real file."]);
+        return fail(["Selected runtime-install-worker.mjs is missing or not a real file."]);
       }
 
       const artifactArgv: string[] = [];
       if (devCheckout) {
         artifactArgv.push(DEV_CHECKOUT_ARGV_FLAG, devCheckout);
       } else {
-        const viewRoot = realDirectory(join(selected.payloadRootLib, VIEW_BRIDGE_PAYLOAD_DIRNAME));
-        const browserRoot = realDirectory(join(selected.payloadRootLib, BROWSER_PAYLOAD_DIRNAME));
-        if (!viewRoot || !browserRoot) {
-          return fail(["Installed plugin package, view-bridge, or browser payload is missing."]);
-        }
-        const packedArtifacts = await packLocalArtifacts({
-          pluginPackageRoot: selected.packageRoot,
-          viewBridgeRoot: viewRoot,
-          browserRoot,
-          artifactDir: join(toolsRoot, "artifacts"),
-          home,
-          execPath,
-          env,
-          timeoutMs: options.timeoutMs ?? DEFAULT_SUPERVISOR_TIMEOUT_MS,
-          pack: options.pack,
-        });
-        if ("reasons" in packedArtifacts) return fail(packedArtifacts.reasons);
-        if (!packedArtifacts.browserArtifact) {
-          return fail(["browser artifact was not packed from the selected payload."]);
+        const viewBridgeArtifact = join(selected.payloadRootLib, "view-bridge.tgz");
+        if (!isRealFile(viewBridgeArtifact) || !inside(selected.payloadRootLib, viewBridgeArtifact)) {
+          return fail(["Selected view-bridge archive is missing or not a real file inside the selected payload."]);
         }
         artifactArgv.push(
-          SUPERVISOR_CLI_FLAGS.pluginArtifact,
-          packedArtifacts.pluginArtifact,
           SUPERVISOR_CLI_FLAGS.viewBridgeArtifact,
-          packedArtifacts.viewBridgeArtifact,
-          SUPERVISOR_CLI_FLAGS.browserArtifact,
-          packedArtifacts.browserArtifact,
+          viewBridgeArtifact,
         );
       }
       diagnostic.info("supervisor.artifacts-ready", "The Supervisor and child component artifacts are ready.", { devCheckout: Boolean(devCheckout) });
@@ -339,12 +306,11 @@ export async function bootstrapSupervisor(
         ...artifactArgv,
         SUPERVISOR_CLI_FLAGS.controlToolRoot,
         toolsRoot,
-        SUPERVISOR_CLI_FLAGS.snapshotWorker,
+        SUPERVISOR_CLI_FLAGS.runtimeInstallWorker,
         destWorker,
         COMPONENT_PAYLOAD_ARGV_FLAG,
         selected.payloadRootLib,
       ];
-      if (snapshotRoot) childArgv.push(SUPERVISOR_CLI_FLAGS.snapshotRoot, snapshotRoot);
       if (options.resumeMode) childArgv.push(SUPERVISOR_CLI_FLAGS.resumeMode, options.resumeMode);
 
       const observation: { failure?: string; diagnosticFile: string } = { diagnosticFile };

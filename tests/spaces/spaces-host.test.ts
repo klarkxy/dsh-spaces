@@ -18,7 +18,6 @@ import {
 } from "../../src/adapters/node/products/spaces-service";
 import { HomeOperationLock } from "../../src/adapters/node/home/home-operation-lock";
 import { writeRegisteredSpace } from "../fixtures/space.ts";
-import { SpacesRemote } from "../../packages/plugin/src/host/spaces-service";
 import { SPACES_REMOTE_CODES, WORKBENCH_REMOTE_CODES } from "../../packages/plugin/src/host/remote-errors";
 import { clientFailureReportSchema, TYPERT, workbenchCommandSchema } from "../../packages/plugin/src/typert.host";
 import { TYPERT_REMOTE } from "../../packages/plugin/src/typert.remote-client";
@@ -296,55 +295,6 @@ test("redirected profiles root is recovery-only and blocks create", async () => 
   });
 });
 
-test("snapshots require matching home, space membership, and ISO createdAt", async () => {
-  const home = tempDir("dsh-spaces-host-snap-");
-  writeWeb(home);
-  writeRegisteredSpace(home, "space-notes");
-  const root = tempDir("dsh-spaces-host-snap-root-");
-  const id = "11111111-1111-1111-1111-111111111111";
-  mkdirSync(join(root, id));
-  writeFileSync(
-    join(root, id, "manifest.json"),
-    `${JSON.stringify({
-      id,
-      createdAt: "yesterday",
-      home,
-      profiles: ["space-notes"],
-      runtimeVersion: "0.1.5-rc.1",
-    })}\n`,
-  );
-  const bad = await control(home, { snapshotRoot: root }).detail("space-notes");
-  assert.deepEqual(bad.snapshots, []);
-
-  writeFileSync(
-    join(root, id, "manifest.json"),
-    `${JSON.stringify({
-      id,
-      createdAt: "2026-09-11T12:00:00.000Z",
-      home: join(home, "other"),
-      profiles: ["space-notes"],
-      runtimeVersion: "0.1.5-rc.1",
-    })}\n`,
-  );
-  const otherHome = await control(home, { snapshotRoot: root }).detail("space-notes");
-  assert.deepEqual(otherHome.snapshots, []);
-
-  writeFileSync(
-    join(root, id, "manifest.json"),
-    `${JSON.stringify({
-      id,
-      createdAt: "2026-09-11T12:00:00.000Z",
-      home,
-      profiles: ["space-notes"],
-      runtimeVersion: "0.1.5-rc.1",
-    })}\n`,
-  );
-  const ok = await control(home, { snapshotRoot: root }).detail("space-notes");
-  assert.deepEqual(ok.snapshots, [{ id, createdAt: "2026-09-11T12:00:00.000Z", runtimeVersion: "0.1.5-rc.1" }]);
-  const web = await control(home, { snapshotRoot: root }).detail("web");
-  assert.deepEqual(web.snapshots, []);
-});
-
 test("an interrupted create keeps the mutation journal and requires recovery", async () => {
   const home2 = tempDir("dsh-spaces-host-verify-int-");
   writeWeb(home2);
@@ -419,8 +369,7 @@ test("bound CLI timeout waits for the child and caps output", async () => {
   assert.equal(result.stdout.length, CLI_OUTPUT_CAP);
 });
 
-test("Typert descriptors are strict spaces remotes and Host injects loader", () => {
-  assert.deepEqual(SpacesRemote.inject, ["loader"]);
+test("Typert descriptors expose only the trusted host guide surface", () => {
   assert.equal(TYPERT.package, "dsh-spaces");
   assert.equal(TYPERT.face, "host");
   assert.deepEqual(
@@ -430,6 +379,7 @@ test("Typert descriptors are strict spaces remotes and Host injects loader", () 
       "workbenchGuide/presentationSnapshot",
       "workbenchGuide/spaceActivity",
       "workbenchGuide/spaceAction",
+      "workbenchGuide/observePresentation",
       "workbenchGuide/bootstrap",
       "workbenchGuide/returnTarget",
       "workbenchGuide/portalTarget",
@@ -442,22 +392,6 @@ test("Typert descriptors are strict spaces remotes and Host injects loader", () 
       "workbenchGuide/desktopLaunchState",
       "workbenchGuide/hostActivity",
       "workbenchGuide/reportClientFailure",
-      "spaces/overview",
-      "spaces/detail",
-      "workbench/state",
-      "workbench/startupStatus",
-      "workbench/detail",
-      "workbench/submit",
-      "workbench/job",
-      "workbench/cancel",
-      "workbench/view",
-    "workbench/preview",
-    "workbench/product",
-      "workbench/plugins",
-      "workbench/snapshots",
-      "workbench/snapshot",
-      "workbench/runtimes",
-      "workbench/backups",
     ],
   );
   assert.equal(TYPERT_REMOTE.package, "dsh-spaces");
@@ -490,7 +424,8 @@ test("Typert descriptors are strict spaces remotes and Host injects loader", () 
   assert.equal(
     clientFailureReportSchema.safeParse({
       surface: "desktop-native",
-      stage: "directory-poll",
+      channel: "b".repeat(32),
+      stage: "directory-stream",
       detail: "Host RPC interrupted",
       failedAt: "2026-11-24T02:30:00.000Z",
       rpcEndpoint: "workbenchGuide/presentationSnapshot",
@@ -506,6 +441,14 @@ test("Typert descriptors are strict spaces remotes and Host injects loader", () 
     { surface: "desktop-native", stage: "role", detail: "x".repeat(501), failedAt: "2026-11-24T02:30:00.000Z" },
     { surface: "desktop-native", stage: "role", detail: null, failedAt: "2026-11-24T02:30:00.000Z", extra: true },
     { surface: "desktop-native", stage: "role", detail: null, failedAt: "2026-11-24T02:30:00.000Z", rpcEndpoint: "http://127.0.0.1/secret" },
+    { surface: "desktop-native", channel: "not-a-channel", stage: "role", detail: null, failedAt: "2026-11-24T02:30:00.000Z" },
+    {
+      surface: "desktop-native",
+      stage: "portal",
+      detail: null,
+      failedAt: "2026-11-24T02:30:00.000Z",
+      navTrail: [{ v: 1, src: "portal", seq: 1, t: 0, ev: "fail" }],
+    },
     {
       surface: "desktop-native",
       stage: "portal",

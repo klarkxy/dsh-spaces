@@ -47,7 +47,7 @@ function writeRel(root: string, rel: string, content: string): void {
 
 function writeCheckout(root: string): string {
   writeRel(root, "package.json", `${JSON.stringify({ name: "dsh-spaces", private: true })}\n`);
-  for (const dir of ["plugin", "view-bridge", "browser"] as const) {
+  for (const dir of ["plugin", "view-bridge"] as const) {
     const dependencies: Record<string, string> = {};
     if (dir === "plugin" || dir === "view-bridge") dependencies[DEV_INDEX] = DEV_INDEX_VERSION;
     writeRel(root, `packages/${dir}/package.json`, `${JSON.stringify({
@@ -169,7 +169,7 @@ function tempInstallAnchor(): string {
   return dir;
 }
 
-test("dev-manager align links the checkout's dev-index copy once, at the declared version", async () => {
+test("dev view-bridge ensure links the checkout's dev-index copy once, at the declared version", async () => {
   const boot = await appBoot();
   const home = tempDir("dsh-devidx-home-");
   const checkout = writeCheckout(tempDir("dsh-devidx-co-"));
@@ -183,21 +183,20 @@ test("dev-manager align links the checkout's dev-index copy once, at the declare
     pluginLink: hooks.pluginLink,
     pluginAdd: hooks.pluginAdd,
   }));
-  linkInto(home, "spaces-hub", devComponentDir(checkout, "plugin"), "dsh-spaces");
   linkInto(home, "spaces-hub", devComponentDir(checkout, "view-bridge"), "@dsh-spaces/view-bridge");
 
   // Before the ensure the patch-row package does not resolve through the
   // profile anchor — the real failure surface.
   assert.equal(await resolves(boot, DEV_INDEX, profile), undefined);
 
-  await toolchain.alignManagerPlugin("spaces-hub");
+  await toolchain.ensureBundledDependencies("spaces-hub");
   assert.equal(added.filter((a) => a.kind === "link" && a.target === devIndexDir).length, 1);
   assert.equal(added.filter((a) => a.kind === "add").length, 0, "the local checkout copy is linked, never fetched");
   assert.ok(await resolves(boot, DEV_INDEX, profile), "dev-index now resolves through the profile anchor");
   assert.equal(readManifest(home, "spaces-hub").dependencies?.[DEV_INDEX], `link:${devIndexDir}`);
 
   added.length = 0;
-  await toolchain.alignManagerPlugin("spaces-hub");
+  await toolchain.ensureBundledDependencies("spaces-hub");
   assert.deepEqual(added, [], "aligned components and a resolvable dev-index install nothing");
 });
 
@@ -243,10 +242,9 @@ test("a profile's own dev-index choice is never rewritten", async () => {
     pluginLink: hooks.pluginLink,
     pluginAdd: hooks.pluginAdd,
   }));
-  linkInto(home, "spaces-hub", devComponentDir(checkout, "plugin"), "dsh-spaces");
   linkInto(home, "spaces-hub", devComponentDir(checkout, "view-bridge"), "@dsh-spaces/view-bridge");
 
-  await toolchain.alignManagerPlugin("spaces-hub");
+  await toolchain.ensureBundledDependencies("spaces-hub");
   assert.equal(added.filter((a) => a.name === DEV_INDEX).length, 0, "the user's declared dev-index stays untouched");
   assert.equal(readManifest(home, "spaces-hub").dependencies?.[DEV_INDEX], "0.1.0");
 });
@@ -264,11 +262,10 @@ test("a declared-but-missing dev-index fails clearly instead of being repaired",
     pluginLink: hooks.pluginLink,
     pluginAdd: hooks.pluginAdd,
   }));
-  linkInto(home, "spaces-hub", devComponentDir(checkout, "plugin"), "dsh-spaces");
   linkInto(home, "spaces-hub", devComponentDir(checkout, "view-bridge"), "@dsh-spaces/view-bridge");
 
   await assert.rejects(
-    toolchain.alignManagerPlugin("spaces-hub"),
+    toolchain.ensureBundledDependencies("spaces-hub"),
     /declares @klarkxy\/dsh-dev-index.*not installed.*not repaired/i,
   );
   assert.deepEqual(added, [], "no install or repair was attempted");
@@ -287,35 +284,13 @@ test("a checkout without the declared dev-index copy fails instead of fetching",
     pluginLink: hooks.pluginLink,
     pluginAdd: hooks.pluginAdd,
   }));
-  linkInto(home, "spaces-hub", devComponentDir(checkout, "plugin"), "dsh-spaces");
   linkInto(home, "spaces-hub", devComponentDir(checkout, "view-bridge"), "@dsh-spaces/view-bridge");
 
   await assert.rejects(
-    toolchain.alignManagerPlugin("spaces-hub"),
+    toolchain.ensureBundledDependencies("spaces-hub"),
     /require @klarkxy\/dsh-dev-index@0\.2\.8 but the checkout provides none/i,
   );
   assert.deepEqual(added, [], "nothing was fetched from a registry");
-});
-
-test("browser-base profiles never gain a dev-index dependency", async () => {
-  const home = tempDir("dsh-devidx-browser-home-");
-  const checkout = writeCheckout(tempDir("dsh-devidx-browser-co-"));
-  writeCheckoutDevIndex(checkout);
-  const added: AddedSpec[] = [];
-  const hooks = installHooks(added);
-  writeProfile(home, "space-browser", { "@dsh-spaces/browser": "link:x", "@dsh-spaces/view-bridge": `link:${devComponentDir(checkout, "view-bridge")}` }, "browser");
-  const dest = join(home, "profiles", "space-browser", "node_modules", "@dsh-spaces", "view-bridge");
-  mkdirSync(dirname(dest), { recursive: true });
-  createDirectoryLink(devComponentDir(checkout, "view-bridge"), dest);
-  const toolchain = new SupervisorToolchain(toolchainHost(home, {
-    devCheckoutRoot: checkout,
-    pluginLink: hooks.pluginLink,
-    pluginAdd: hooks.pluginAdd,
-  }));
-
-  await toolchain.ensureBundledDependencies("space-browser");
-  assert.deepEqual(added, []);
-  assert.equal(readManifest(home, "space-browser").dependencies?.[DEV_INDEX], undefined);
 });
 
 test("a corrupt linked component manifest fails the ensure itself, before any write", async () => {
@@ -331,8 +306,8 @@ test("a corrupt linked component manifest fails the ensure itself, before any wr
     pluginLink: hooks.pluginLink,
     pluginAdd: hooks.pluginAdd,
   }));
-  linkInto(home, "spaces-hub", devComponentDir(checkout, "plugin"), "dsh-spaces");
-  writeFileSync(join(checkout, "packages", "plugin", "package.json"), "{ not json\n");
+  linkInto(home, "spaces-hub", devComponentDir(checkout, "view-bridge"), "@dsh-spaces/view-bridge");
+  writeFileSync(join(checkout, "packages", "view-bridge", "package.json"), "{ not json\n");
 
   await assert.rejects(
     toolchain.ensureBundledDependencies("spaces-hub"),
@@ -354,37 +329,12 @@ test("a profile manifest that cannot be inspected rejects before any write", asy
     pluginLink: hooks.pluginLink,
     pluginAdd: hooks.pluginAdd,
   }));
-  linkInto(home, "spaces-hub", devComponentDir(checkout, "plugin"), "dsh-spaces");
   // A manifest that can no longer be parsed fails the ensure itself (the
   // profile base cannot be read); nothing is written.
   writeFileSync(join(profile, "package.json"), "{ broken\n");
 
   await assert.rejects(toolchain.ensureBundledDependencies("spaces-hub"));
   assert.deepEqual(added, [], "a corrupt profile manifest never triggers an install");
-});
-
-test("space-control is no bundled dependency: the subpath file needs no profile install", async () => {
-  // dsh-spaces/space-control resolves inside the linked plugin
-  // package itself, so ensureBundledDependencies only still handles dev-index.
-  const home = tempDir("dsh-ctl-home-");
-  const checkout = writeCheckout(tempDir("dsh-ctl-co-"));
-  writeCheckoutDevIndex(checkout);
-  writeCheckoutSpaceControl(checkout);
-  const added: AddedSpec[] = [];
-  const hooks = installHooks(added);
-  writeProfile(home, "space-main", {});
-  const toolchain = new SupervisorToolchain(toolchainHost(home, {
-    devCheckoutRoot: checkout,
-    pluginLink: hooks.pluginLink,
-    pluginAdd: hooks.pluginAdd,
-  }));
-  linkInto(home, "space-main", devComponentDir(checkout, "plugin"), "dsh-spaces");
-
-  await toolchain.ensureBundledDependencies("space-main");
-  const links = added.filter((a) => a.kind === "link");
-  assert.deepEqual(links.map((a) => a.name), [DEV_INDEX], "only dev-index is linked as a bundled dependency");
-  assert.equal(existsSync(join(checkout, "packages", "plugin", "lib", "space-control.js")), true,
-    "the space-control entry rides inside the linked plugin package");
 });
 
 test("a non-exact bundled dependency spec is rejected", async () => {
@@ -400,71 +350,13 @@ test("a non-exact bundled dependency spec is rejected", async () => {
     pluginLink: hooks.pluginLink,
     pluginAdd: hooks.pluginAdd,
   }));
-  linkInto(home, "space-main", devComponentDir(checkout, "plugin"), "dsh-spaces");
-  const manifestPath = join(checkout, "packages", "plugin", "package.json");
+  linkInto(home, "space-main", devComponentDir(checkout, "view-bridge"), "@dsh-spaces/view-bridge");
+  const manifestPath = join(checkout, "packages", "view-bridge", "package.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { dependencies: Record<string, string> };
   manifest.dependencies[DEV_INDEX] = "latest";
   writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
 
   await assert.rejects(toolchain.ensureBundledDependencies("space-main"), /not an exact registry version/);
-  assert.deepEqual(added.filter((a) => a.name === DEV_INDEX), []);
-});
-
-test("the manager patch gains a disabled dsh-space-control row exactly once", async () => {
-  const home = tempDir("dsh-ctldisable-home-");
-  const checkout = writeCheckout(tempDir("dsh-ctldisable-co-"));
-  writeCheckoutDevIndex(checkout);
-  writeCheckoutSpaceControl(checkout);
-  const added: AddedSpec[] = [];
-  const hooks = installHooks(added);
-  writeProfile(home, "spaces-hub", {});
-  writeFileSync(join(home, "profiles", "spaces-hub", "cordis.patch.yml"), "[]\n");
-  const toolchain = new SupervisorToolchain(toolchainHost(home, {
-    devCheckoutRoot: checkout,
-    pluginLink: hooks.pluginLink,
-    pluginAdd: hooks.pluginAdd,
-  }));
-  linkInto(home, "spaces-hub", devComponentDir(checkout, "plugin"), "dsh-spaces");
-  linkInto(home, "spaces-hub", devComponentDir(checkout, "view-bridge"), "@dsh-spaces/view-bridge");
-
-  await toolchain.alignManagerPlugin("spaces-hub");
-  const patch = readFileSync(join(home, "profiles", "spaces-hub", "cordis.patch.yml"), "utf8");
-  assert.match(patch, /id: dsh-space-control\n  disabled: true/);
-  const rows = patch.match(/id: dsh-space-control/g);
-  assert.equal(rows?.length, 1, "the disable row is appended once");
-
-  // Second align adds nothing: everything is already aligned.
-  added.length = 0;
-  await toolchain.alignManagerPlugin("spaces-hub");
-  assert.deepEqual(added, []);
-  assert.equal(readFileSync(join(home, "profiles", "spaces-hub", "cordis.patch.yml"), "utf8"), patch);
-});
-
-test("a profile-declared space-control package is left untouched, not repaired", async () => {
-  // @dsh-spaces/space-control is no longer a bundled dependency: a profile
-  // that happens to declare it is not a requirement we resolve or repair —
-  // the row is main-host-only and its patch stays disabled on the manager.
-  const home = tempDir("dsh-ctlown-home-");
-  const checkout = writeCheckout(tempDir("dsh-ctlown-co-"));
-  writeCheckoutDevIndex(checkout);
-  writeCheckoutSpaceControl(checkout);
-  const added: AddedSpec[] = [];
-  const hooks = installHooks(added);
-  writeProfile(home, "spaces-hub", { [DEV_INDEX]: "0.4.0" });
-  writeFileSync(join(home, "profiles", "spaces-hub", "cordis.patch.yml"), "- id: dsh-space-control\n  disabled: true\n");
-  const toolchain = new SupervisorToolchain(toolchainHost(home, {
-    devCheckoutRoot: checkout,
-    pluginLink: hooks.pluginLink,
-    pluginAdd: hooks.pluginAdd,
-  }));
-  linkInto(home, "spaces-hub", devComponentDir(checkout, "plugin"), "dsh-spaces");
-  linkInto(home, "spaces-hub", devComponentDir(checkout, "view-bridge"), "@dsh-spaces/view-bridge");
-
-  // A declared-but-missing bundled dep still fails clearly, nothing installed.
-  await assert.rejects(
-    toolchain.alignManagerPlugin("spaces-hub"),
-    /declares @klarkxy\/dsh-dev-index.*not installed/i,
-  );
   assert.deepEqual(added.filter((a) => a.name === DEV_INDEX), []);
 });
 

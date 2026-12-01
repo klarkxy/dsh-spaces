@@ -78,14 +78,12 @@ function parseArgv(argv: string[]): { command: string | undefined; flags: Record
       token === "--home" ||
       token === "--cli" ||
       token === "--profile" ||
-      token === "--snapshot" ||
-      token === "--snapshot-root" ||
       token === "--runtime-root"
     ) {
       const value = argv[i + 1];
       if (!value || value.startsWith("-")) throw fail(EXIT.usage, "USAGE", `Missing value for ${token}.`);
       const key =
-        token === "--snapshot-root" ? "snapshotRoot" : token === "--runtime-root" ? "runtimeRoot" : token.slice(2);
+        token === "--runtime-root" ? "runtimeRoot" : token.slice(2);
       flags[key] = value;
       i += 1;
       continue;

@@ -4,11 +4,11 @@
 
 ## 1. 产品边界
 
-DSH Spaces 是安装进兼容 DSH Web 或 Desktop 的多空间插件，没有独立客户端，也不修改官方 SDK。Git 仓库根包和预构建插件 tarball 均携带完整组件组；蓝图协议包可以独立安装和使用的边界见 [BLUEPRINT](blueprint.md)。
+DSH Spaces 是安装进兼容 DSH Web 或 Desktop 的多空间插件，没有独立客户端，也不修改官方 SDK。Git 仓库根包和预构建插件 tarball 均携带完整组件组。
 
 产品面向单机、单用户和同一 OS 用户信任域。空间隔离用于分离插件组合、会话、工作数据和管理权限，不构成恶意插件沙箱、多租户隔离或跨机器高可用。
 
-普通空间先确定 base 及其产品版本，再组合扩展插件。当前只开放 Web base，对应官方 DSH Web 发行版。Browser base 的独立产品版本、框架依赖及扩展实现保留，但创建、启动和原生展示入口封存，不属于本次发行开放能力。模板和分享保留 base 身份，不进行旧空间迁移。
+普通空间先确定 base 及其产品版本，再组合扩展插件。当前只有 Web base，对应官方 DSH Web 发行版。Browser base 已于 2026-11-28 移除：既有 Browser 空间仍显示在列表中并可删除，启动时返回 `workbench/unsupported`，空间与数据原样保留。模板和分享保留 base 身份，不进行旧空间迁移。
 
 ## 2. 角色与职责
 
@@ -16,29 +16,32 @@ DSH Spaces 是安装进兼容 DSH Web 或 Desktop 的多空间插件，没有独
 | --- | --- | --- |
 | 主应用宿主 | 展示原应用、承载 Spaces 入口；主空间的模型配置是一次性同步的来源，并在 Creator preset 下持有受权创建/总控工具 | 不因此获得普通空间的管理写权 |
 | Supervisor | 每个 Home 一个；持有 Spaces 管理写权、监督子进程、执行任务、提供稳定管理入口和受权路由 | 不收养外部进程，不自动恢复失败环境 |
-| 管理空间 `spaces-hub` | 承载管理工作台和受认证的管理转接 | 不是主空间，不复制一套后台 |
+| 管理工作台 | Supervisor 在自己的回环 HTTP 服务上直接托管的工作台页面（身份仍记为 `spaces-hub` 等 manager id） | 不是 DSH 进程或 profile，不是主空间，不复制一套后台 |
 | 普通空间 | 独立 DSH 进程、插件组合、会话和工作数据 | 不暴露管理 Remote，不启动第二个 Supervisor |
 | view bridge | 视图握手和受权的空间间消息能力 | 不承担管理或模型配置职责 |
 | Creator channel | 身份确认主空间经受权工具发起一次空间创建 | 不开放任意管理命令、任意现有空间目标或模型数据面 |
-| Browser bridge | Browser Space 的界面与受权浏览器能力 | 不提供任意网页读取、脚本执行或管理通道 |
 
-主应用、`spaces-hub` 和普通注册空间是不同角色。普通空间成员资格只认 Spaces 注册项；不能仅凭目录存在或名称相似把其他 profile 当作普通空间。
+主应用、管理工作台和普通注册空间是不同角色。普通空间成员资格只认 Spaces 注册项；不能仅凭目录存在或名称相似把其他 profile 当作普通空间。
+
+自 2026-11-28 起（issue #27）Supervisor 不再创建、对齐或启动 `spaces-hub` DSH profile：工作台前端是 Supervisor 随包分发的独立浏览器 bundle，以同源 `/api/workbench/*` 和 HttpOnly 会话 Cookie 调用管理接口。未打开子空间时只有主宿主与 Supervisor 两个进程。旧版本留下的 `profiles/spaces-hub*` 目录原样保留，不再使用；旧的 `manager-bootstrap.json` 移入 `.dsh-spaces-control/failures/` 并报告。
 
 ### 2.1 Creator 空间创建
 
 主空间（web/desktop profile）在 Creator（`cordis` preset）下获得四个宿主工具：`spaces_context`、`spaces_create_preview`、`spaces_create_execute`、`spaces_job`。它们只通过 Supervisor 的独立 Creator scope 调用，不走管理 Remote，也不依赖 LLM 服务；scope 只对 `context`/`createPreview`/`createExecute`/`job` 有效，不进会话、日志或端点记录。
 
+同一 Home 同时只服务一个主宿主。另一个 web/desktop 宿主接入时以 `creator/conflict` 失败，错误指明占用 Home 的宿主 profile；只有旧宿主身份端点拒绝连接或身份证明失败时才回收注册。不支持多个主宿主共用同一 Home。
+
 创建语义是单个不可取消的组合作业：prepare（含运行时安装）→ create → view-bridge → models-sync（仅 `main` 模型源：从主空间复制一次模型配置）→ 逐项插件安装并读回校验 → 可选 start。预览把输入冻结成一次性计划，绑定服务纪元、状态版本和过期时间；执行在独立 `approveEscalation` 闸门后按 requestId 串行。首个失败即停止：已完成步骤保留为真实结果，未运行步骤保持 `not-run`，不重试、不回滚、不续跑。插件来源只允许 npm 精确版本或 GitHub 完整 commit（可带安全子目录），install script 只在审批明确列出的 `allowBuilds` 键下运行。
 
 ### 2.2 主空间空间总控
 
-主空间在同一 `cordis` preset 下另有空间总控工具组：`spaces_overview`、`spaces_inspect`、`spaces_logs`、`spaces_templates`、`spaces_import_preview` 只读；`spaces_plan` / `spaces_execute` / `spaces_control_job` 走两阶段生命周期、插件、运行时和模型同步；`spaces_ui_open` / `spaces_ui_snapshot` / `spaces_ui_act` / `spaces_ui_eval` / `spaces_ui_close` 只对运行中的受管空间工作。它们经独立 control scope 调用，不进入管理 Remote；运行中插件操作由子空间自己的 `pluginManager` 执行，执行前重新核对服务纪元、运行代次、状态版本和计划指纹。首处失败即停止，不重试、不回滚、不续跑。
+主空间在同一 `cordis` preset 下另有空间总控工具组：`spaces_overview`、`spaces_inspect`、`spaces_logs`、`spaces_templates`、`spaces_import_preview` 只读；`spaces_plan` / `spaces_execute` / `spaces_control_job` 走两阶段生命周期、插件、运行时和模型同步。它们经独立 control scope 调用，不进入管理 Remote；运行中插件操作由子空间自己的 `pluginManager` 执行，执行前重新核对服务纪元、运行代次、状态版本和计划指纹。首处失败即停止，不重试、不回滚、不续跑。
 
 ## 3. 控制面与展示面
 
 ### 3.1 管理读取与写入
 
-管理工作台经认证 Host 转接访问 Supervisor。普通空间和其他宿主不能因展示空间栏而调用管理写入。
+管理工作台由 Supervisor 的同源 HTTP 页面直接调用 `/api/workbench/*`，使用 HttpOnly 会话 Cookie；宿主只转接入口和门户展示，不再转接工作台管理 RPC。普通空间和其他宿主不能因展示空间栏而调用管理写入。
 
 普通写入携带服务纪元、预期状态版本和请求 ID。比较发生在实际串行执行边界；相同请求 ID 只能对应同一命令，刷新只读取原任务。危险操作先预览，执行时再次检查服务纪元、状态版本、目标指纹和计划有效期。
 
@@ -49,24 +52,24 @@ DSH Spaces 是安装进兼容 DSH Web 或 Desktop 的多空间插件，没有独
 展示链为：
 
 ```text
-外层宿主 → Supervisor 受限展示页 → contained manager → 普通空间视图
+外层宿主 → Supervisor 受限展示页 → Supervisor 托管的工作台页面 → 普通空间视图
 ```
 
 Supervisor 签发有期限、单次使用并绑定父来源和通道的入口票据。浏览器不取得 Node 管理 bearer。各层校验窗口来源、精确 origin 和通道；空间视图还校验服务纪元、空间 ID 和运行代次。
 
-展示链各层都在 `127.0.0.1` 的不同端口上，Chromium 默认按站点（不含端口）把它们放进同一渲染进程。普通空间视图的首个文档因此是该空间 view-bridge 提供的入口路由 `/__dsh-spaces/view-entry`：它带 `Origin-Agent-Cluster: ?1` 并立即替换到 `/`，使该空间在本次展示中按 origin 获得独立渲染进程。某个空间页面崩溃或长时间占用主线程，只影响该空间的视图，不再拖垮门户与管理空间。管理空间保持原入口。子空间渲染进程崩溃时只在该空间位置显示浏览器崩溃页，展示层目前不感知、不留证。门户的状态与视图请求期限只累计页面可见时间；耗尽后仍按门户失败终止，不重试。
+工作台页面与 Supervisor 同源，普通空间视图位于 `127.0.0.1` 的其他端口。Chromium 默认按站点（不含端口）放置同站页面，因此普通空间视图的首个文档是该空间 view-bridge 提供的入口路由 `/__dsh-spaces/view-entry`：它带 `Origin-Agent-Cluster: ?1` 并立即替换到 `/`，使该空间在本次展示中按 origin 获得独立渲染进程。某个空间页面崩溃或长时间占用主线程，只影响该空间的视图，不再拖垮门户与工作台。子空间渲染进程崩溃时只在该空间位置显示浏览器崩溃页，展示层目前不感知、不留证。门户与工作台不再周期轮询 `state`：两者通过 Supervisor 的 `GET /api/workbench/events` Server-Sent Events 流接收状态，服务端只在有订阅者时按状态活跃度读取一次并扇出，变化才推送，心跳保活。门户首个状态握手允许在页面隐藏时到达；已有快照后隐藏会关闭流，重新可见时新建流。打开流的首帧期限与后续 45 秒无帧 watchdog 只累计可见时间；流结束、错误或静默都按终态失败报告，不自动重连。门户的视图请求期限仍只累计页面可见时间；耗尽后按门户失败终止，不重试。Desktop 原生侧栏不再周期调用 `presentationSnapshot`：宿主进程用 bearer 订阅同一 SSE 状态流，并把快照与心跳作为 typert stream Remote 转发给渲染层；渲染层隐藏时关闭订阅，重新可见时新建订阅，流断或 45 秒无帧即终态失败，不自动重连。启动阶段 `desktopLaunchState` 的短轮询以及错误页手动仅界面重载的一次性 `presentationSnapshot` 读取仍保留。
 
-官方 Desktop 空间栏点击即打开：先核实当前状态，已运行时直接进入，已停止时发起一次正常启动，正在启动时只等待已有操作。侧栏显示运行状态，右键提供启动、关闭、重启和打开空间设置。这个入口仅限身份已验证的 Desktop 宿主和受管子空间，写入仍由 Supervisor 校验服务纪元、状态版本、计划与单写者权限。通用嵌入空间栏仍只选择已运行视图；展示权限不授予管理权。关闭标签不会停止空间或 Supervisor。由官方 Desktop 启动的 Supervisor 跟随该 Desktop 退出：Desktop 宿主进程结束时，Supervisor 执行一次正常关闭（停止它管理的空间、释放运行权后退出）；关闭失败时保持原样并保留运行权，不强杀、不重试。由 Web 启动的 Supervisor 不受影响；Desktop 附着到已有 Supervisor 时不改变它的生命周期。
+官方 Desktop 与 Web 主宿主共用同一个宿主控制内核（`HostShellCore`）和空间栏（`SpacesRail`），两者只在呈现通道上不同：Desktop 用原生 guest 与门户 URL 片段，目录来自宿主转发的 typert 状态流；Web 用门户 iframe 与 postMessage，目录来自门户转发的状态消息。两种门户都把工作台作为系统界面载入（Desktop `?native=1`，Web `?system=1`）：⚙ 打开设置页，新建空间与空间详情经门户的封闭意图消息转交。空间栏点击即打开：先核实当前状态，已运行时直接进入，已停止时发起一次正常启动，正在启动时只等待已有操作。侧栏显示运行状态，右键提供启动、关闭、重启和打开空间设置。这个入口仅限身份已验证的主宿主（`workbenchGuide/role` 的 `capabilities.spaceActions`）和受管子空间，宿主在每次调用时重新校验，写入仍由 Supervisor 校验服务纪元、状态版本、计划与单写者权限。整个服务的停止、手动启动/重启与仅界面重载只限 Desktop（`capabilities.serviceControl`）；Web 设置页的停止服务走工作台自己的停止流程。其他兼容宿主没有空间操作能力，只选择已运行视图；展示权限不授予管理权。关闭标签不会停止空间或 Supervisor。由官方 Desktop 启动的 Supervisor 跟随该 Desktop 退出：Desktop 宿主进程结束时，Supervisor 执行一次正常关闭（停止它管理的空间、释放运行权后退出）；关闭失败时记录失败并以非零退出码退出，不写正常停机账本，遗留的运行租约由下一次用户启动按死亡租约退休。由 Web 启动的 Supervisor 不受影响；Desktop 附着到已有 Supervisor 时不改变它的生命周期。
 
-三种空间栏为每个空间按钮提供各自的状态光效：空间正在运行任务（且无待处理审批/提问）时显示静态绿光；有待处理的工具审批或 `ask_user_question` 提问时显示呼吸黄光，黄光优先。子空间状态只来自 view bridge 沿私有 IPC 推送的只读注意力与活动状态（待处理/无/未知 与 忙碌/空闲/未知）；当前原生 DSH 空间（web/desktop 可信主宿主）由只读 Remote `workbenchGuide/hostActivity` 提供同样的两个原始字段，客户端以 1.5 秒节奏、5 秒可中止期限采样并合成按钮光效（未配置可信采样器或读取失败/未知时一律不发光）。所有光效仅绘制在侧边栏对应空间按钮自身边缘，不绘制全屏边缘光或整条侧边栏竖边光条，不参与运行状态、代次或计划指纹，也不授予任何管理权。
+宿主空间栏与工作台空间栏为每个空间按钮提供各自的状态光效：空间正在运行任务（且无待处理审批/提问）时显示静态绿光；有待处理的工具审批或 `ask_user_question` 提问时显示呼吸黄光，黄光优先。子空间状态只来自 view bridge 沿私有 IPC 推送的只读注意力与活动状态（待处理/无/未知 与 忙碌/空闲/未知）；当前原生 DSH 空间（web/desktop 可信主宿主）由只读 Remote `workbenchGuide/hostActivity` 提供同样的两个原始字段，客户端以 1.5 秒节奏、5 秒可中止期限采样并合成按钮光效（未配置可信采样器、读取失败/未知或页面隐藏时一律不发光）；页面隐藏会暂停采样并中止进行中的读取，重新可见时立即读取一次后恢复节奏。所有光效仅绘制在侧边栏对应空间按钮自身边缘，不绘制全屏边缘光或整条侧边栏竖边光条，不参与运行状态、代次或计划指纹，也不授予任何管理权。
 
 ### 3.3 Desktop 管理服务的一次启动
 
-受管空间正常停止时，Supervisor 只发送一次协作停止请求，并等待最多 30 秒确认进程退出。超时仍如实失败并保留服务运行权；随后观察到同一进程以退出码 0 结束，只更新该进程为已停止并追加延迟退出记录，不改写失败作业、不解除服务保护、不再次停止或启动。延迟错误退出仍报告停止阶段失败。
+受管空间正常停止时，Supervisor 先发送一次协作停止请求，并等待最多 30 秒确认进程退出。超时后，只对本 Supervisor 本次亲自派生、仍持有句柄的子进程终止进程树，并记录“协作停止超时，已终止”；终止失败时停止如实失败。Supervisor 关闭时并行停止普通空间。关闭失败按 [let it crash](let-it-crash.md) 的“致命失败就退出”处理。受管子进程与 Supervisor 的私有 IPC 断开时自行正常停止，不遗留为无人管理的进程。
 
-子空间的“打开 Desktop 时启动”偏好随新的 Desktop 打开请求，或确认框选择“恢复运行中的空间”/“仅按启动设置”的手动服务启动／重启传入；Web 启动不启用该偏好。正常停机时，所有受管空间都停止成功后，Supervisor 才把停机前运行中的普通空间写入 `.dsh-spaces-control/clean-stop-spaces.json`。任何非维护状态的启动都会读取并删除它一次；Home 设置 `restoreRunningSpacesOnLaunch`（默认开启）或手动服务操作的恢复方式决定是否启动其中的空间。两类目标在管理空间就绪后按注册顺序去重，作为 `auto-resume-*` 作业串行启动，每个空间一次，失败不重试。进度与失败项只读投影在 `WorkbenchState.autoResume`。
+子空间的“打开 Desktop 时启动”偏好随新的 Desktop 打开请求，或确认框选择“恢复运行中的空间”/“仅按启动设置”的手动服务启动／重启传入；Web 启动不启用该偏好。正常停机时，所有受管空间都停止成功后，Supervisor 才把停机前运行中的普通空间写入 `.dsh-spaces-control/clean-stop-spaces.json`。任何非维护状态的启动都会读取它；Home 设置 `restoreRunningSpacesOnLaunch`（默认开启）或手动服务操作的恢复方式决定是否启动其中的空间，只有采用“恢复运行中的空间”时才删除账本，其他方式保留到下一次正常停机覆盖。两类目标在工作台就绪后按注册顺序去重，作为 `auto-resume-*` 作业串行启动，每个空间一次，失败不重试。进度与失败项只读投影在 `WorkbenchState.autoResume`。
 
-官方 Desktop 打开应用时，宿主按当前 Home 发起或加入一次后台管理服务启动，并保存该次终态。界面刷新只重新加入这份记录，不构成另一次启动。失败和正常停止都不自动重启。同一宿主进程内，停止后的服务保持停止。正常再次打开应用是一份新启动；已有的确认式手动服务操作也建立一份新操作；错误页上的“重新加载空间界面”仅在后台 `Supervisor`、管理空间与既有启动记录仍就绪时，以只读方式新建前端控制器重新挂载界面，不启停后端或子空间。管理服务就绪后，对在自己的空间设置中开启“打开 Desktop 时启动”的普通空间（默认关闭），以及按上述设置采用的正常停机账本空间，各自启动一次；已在运行或正在启停的空间不重复启动，单个空间启动失败只记录该空间的失败，不重试，也不阻止其他空间。
+官方 Desktop 打开应用时，宿主按当前 Home 发起或加入一次后台管理服务启动，并保存该次终态。界面刷新只重新加入这份记录，不构成另一次启动。失败和正常停止都不自动重启。同一宿主进程内，停止后的服务保持停止。正常再次打开应用是一份新启动；已有的确认式手动服务操作也建立一份新操作；错误页上的“重新加载空间界面”仅在后台 `Supervisor`、工作台与既有启动记录仍就绪时，以只读方式新建前端控制器重新挂载界面，不启停后端或子空间。管理服务就绪后，对在自己的空间设置中开启“打开 Desktop 时启动”的普通空间（默认关闭），以及按上述设置采用的正常停机账本空间，各自启动一次；已在运行或正在启停的空间不重复启动，单个空间启动失败只记录该空间的失败，不重试，也不阻止其他空间。
 
 设置与新建只记录最后一次导航意图，回到主空间取消这次跳转，不取消后台启动。原始失败、随后的停止结果和进程记录是否保留分开显示，并去掉路径、命令和秘密。健康的旧服务可以连接。未提供启动观察的宿主是明确兼容失败，不改走自动恢复，也不能据此断定服务没有启动。普通 Web 仍是用户点击的一次初始化。
 
@@ -83,7 +86,7 @@ Supervisor 签发有期限、单次使用并绑定父来源和通道的入口票
 | 本地轮换诊断日志 | `<Home>/.dsh-spaces-control/logs/` | 同步追加、脱敏、单进程源写入；7 天/100 MiB 滚动，归档按保留上限清理 |
 | 组件制品与选择 | Home 外的受控工具区域 | 同组制品校验与正常启动/维护 |
 
-Spaces 不扫描并收养其他 profile。直接创建、普通模板和 `.dshspace` 分享导入可以复用创建语义，但格式解析、空间定义发布、插件安装、配置写入和空间启动仍是不同阶段。Spaces 内蓝图创建工作流当前封存，不参与这些入口。
+Spaces 不扫描并收养其他 profile。直接创建、普通模板和 `.dshspace` 分享导入可以复用创建语义，但格式解析、空间定义发布、插件安装、配置写入和空间启动仍是不同阶段。
 
 ## 5. 身份、并发与失败
 
@@ -94,7 +97,7 @@ Spaces 不扫描并收养其他 profile。直接创建、普通模板和 `.dshsp
 - 只读发现不清锁、不退休记录、不触发启动或写入。
 - 提交前失败不发布新结果；提交后失败保留真实现场和部分改变。
 - 中断任务不重放。超时或响应丢失不证明副作用没有发生。
-- 单个空间失败不连带停止健康空间；管理进程致命失败按自身边界退出。
+- 单个空间失败不连带停止健康空间，也不锁住整个 Home；单空间插件变更、组件对齐中断和遗留进程只影响该空间。管理进程致命失败按自身边界退出。
 
 完整政策和唯一手动服务启动/重启例外见 [let it crash](let-it-crash.md)。
 
@@ -111,12 +114,14 @@ Spaces 不扫描并收养其他 profile。直接创建、普通模板和 `.dshsp
 
 Supervisor 用主空间绑定的 CLI 执行 `dsh --profile <main> --dump-config` 读取组合配置，主空间身份取自 Creator 注册。复制内容：
 
-- `llm-pi-ai` 的供应商路由，同名路由以主空间为准，空间自己添加的路由保留；
+- `llm-pi-ai` 的供应商路由，同名路由以主空间为准；首次同步不按名称删除空间的历史路由或 Key，空间自己添加的配置保留；
 - `llm-deepseek` 的原生配置；
 - `agent-default-model` 的默认模型；
 - 上述路由引用的 API Key，写入目标空间隔离的 `hub/<id>/.credentials.yaml`。
 
-预览先展示路由名、默认模型、Key 名称与数量、跳过项及缺失 Key 名称。执行时重新读取主空间并与预览摘要直接深比较；摘要变化、主空间未连接或配置读取失败均在任何写入之前拒绝。摘要与错误不含 Key 的值。运行中调用绑定目标的空间、generation 与 serviceEpoch，凭据值只进入内存和本机回环请求体；读回只核对名称、配置项与是否已设置。首处写入或读回失败即停，保留真实现场，并逐项记录已写入、失败和未执行项。同步完成后两份配置各自独立，主空间之后的修改要再同步一次才会进入该空间。
+每次同步成功后在目标自己的 `hub/<id>/model-sync-provenance.json` 原子写入并严格读回一份来源账本。账本严格限制 schema、条目数和普通文件/非符号链接路径，只记录路由名、默认模型/DeepSeek 字段名、refs/records 键和逐项带随机盐的比较摘要；不含秘密明文、配置原值或未加盐配置摘要，不进入预览、日志或分享归档。损坏账本原样保留并使后续同步在任何目标写入前失败。只有上次账本证明由同步写入、这次主空间已删除且目标当前仍保持该同步状态的项才精确清理：路由和默认模型/DeepSeek 字段按逐项加盐比较摘要核对当前值，停机 refs/records 也同样核对；仍被其它配置引用、被用户修改/接管或无法证明的项保留并给出原因。停机文件路径可按账本删除结构化 records；官方运行中 Remote 没有 provider-record 写入/删除接口，这类同步在运行中预览即拒绝。运行中旧 ref 无法通过 Remote 读取旧秘密值，也没有可证明旧值未变的条件删除能力，因此同步只报告保留，不猜删。
+
+预览先展示路由名、默认模型、Key 名称与数量、跳过项及缺失 Key 名称；有账本时还展示计划精确删除的旧同步项、保留原因和运行中不支持项。执行时重新读取主空间并与预览摘要直接深比较；运行中目标还重新只读读取 Remote 设置，并以已批准预览核对清理计划。摘要变化、主空间未连接或配置读取失败均在任何写入之前拒绝。运行中目标的 `snapshot.records` 非空或计划步数超过 64 时，Workbench 与 `models.sync` 都在预览阶段明确拒绝；Creator 创建时的 models sync 走 stopped 文件路径，不套用该 Remote 上限。摘要与错误不含 Key 的值。运行中调用绑定目标的空间、generation 与 serviceEpoch，凭据值只进入内存和本机回环请求体；读回只核对名称、配置项与是否已设置。首处写入或读回失败即停，保留真实现场，并逐项记录已写入、失败和未执行项。同步完成后两份配置各自独立，主空间之后的修改要再同步一次才会进入该空间。
 
 登录授权型（OAuth/grant）路由和使用表达式（`!!js`）的路由按原样跳过，并在预览与作业结果里逐项列出。详情页的模型卡片只读取目标空间自己的配置与凭据引用，持续显示“已配置 / 配置不完整 / 未配置”、默认模型和路由数量；它表示配置文件的保存状态，不探测模型连通性。停机修改类确认框在正文显示任务中断、先停止和完成后恢复启动的影响，不把这些信息只放在折叠详情中。
 
@@ -133,23 +138,23 @@ Supervisor 用主空间绑定的 CLI 执行 `dsh --profile <main> --dump-config`
 | 通道 | 用途 | 语义 |
 | --- | --- | --- |
 | 管理 RPC | 状态、任务、计划和产品 | 认证、封闭方法、管理 Origin、epoch/revision |
-| 视图门户 | 宿主、manager 与空间视图展示 | 单次入口、精确来源、展示与管理分权 |
+| 视图门户 | 宿主、工作台与空间视图展示 | 单次入口、精确来源、展示与管理分权 |
 | 空间消息总线 | 普通空间之间的单结果请求/响应 | 私有 IPC、目标白名单、有界内存、无重放 |
 | Creator channel | 主空间创建空间的 scope 调用与身份挑战 | loopback-only、无 Cookie/Origin、单注册（旧主宿主身份端点拒绝连接或 nonce 证明失败时才可回收）、一次性计划 |
-| 空间总控通道 | 主空间 lifecycle/plugin/runtime/models.sync/UI 工具 | 独立 control scope、原生请求、计划指纹、运行代次校验 |
+| 空间总控通道 | 主空间 lifecycle/plugin/runtime/models.sync 工具 | 独立 control scope、原生请求、计划指纹、运行代次校验 |
 | 空间注意通道 | 子空间 view bridge 向 Supervisor 推送注意力状态 | 私有 IPC、身份绑定、单调修订、只读布尔级投影、无凭据无会话内容 |
 
 通用能力平台、持久消息、广播、跨机器传输和任意 `ctx.*` 远程调用不是现行能力。
 
 ## 8. 制品、版本与升级
 
-主发行包保持项目级身份 `dsh-spaces`。默认直接安装 Git 仓库根地址：安装器在获得本插件构建授权后运行根包 `prepare`，生成完整组件组并按 `files` 白名单安装。构建依赖留在准备阶段，安装后的主包不依赖被排除的源码目录或本地 Blueprint workspace。Git 安装路径位于 `node_modules`，不会触发开发检出模式；Supervisor 仍按组件摘要暂存并使用同组制品。具体命令见[标准安装](plugin-standard-install.md#git-source-install)。npm 发行包由已发布 GitHub Release 触发，在标签提交完成 CI、打包、发布及公开字节核对；正式版使用 latest，预发布版使用 next。手动打包继续提供可审阅的 tarball，流程见 [npm 发布](npm-publishing.md)。公共插件清单保存在本仓库 `catalog/`，接受独立作者提交；目录贡献无需核心包发布权限。目录生成只读取 npm 元数据，不运行插件代码；收录不代表实际兼容性认证。
+主发行包保持项目级身份 `dsh-spaces`。默认直接安装 Git 仓库根地址：安装器在获得本插件构建授权后运行根包 `prepare`，生成完整组件组并按 `files` 白名单安装。构建依赖留在准备阶段，安装后的主包不依赖被排除的源码目录。Git 安装路径位于 `node_modules`，不会触发开发检出模式；Supervisor 仍按组件摘要暂存并使用同组制品。具体命令见[标准安装](plugin-standard-install.md#git-source-install)。npm 发行包由已发布 GitHub Release 触发，在标签提交完成 CI、打包、发布及公开字节核对；正式版使用 latest，预发布版使用 next。手动打包继续提供可审阅的 tarball，流程见 [npm 发布](npm-publishing.md)。公共插件清单保存在本仓库 `catalog/`，接受独立作者提交；目录贡献无需核心包发布权限。目录生成只读取 npm 元数据，不运行插件代码；收录不代表实际兼容性认证。
 
-Spaces 以同一构建的不可变组件组发行 Supervisor、管理插件、view bridge、Browser 和安装 worker。制品按版本与摘要校验，不混用不同构建。
+Spaces 以同一构建的不可变组件组发行 Supervisor（含工作台浏览器 bundle）、宿主插件、view bridge 和运行时安装 worker。view-bridge 的 npm 形态归档在构建时写入 `lib/view-bridge.tgz` 并纳入组件摘要；冷启动直接使用该归档，不再运行 `npm pack` 或下载私有 Node。制品按版本与摘要校验，不混用不同构建。
 
-当前目标宿主和默认新空间运行时为 `@deepseek-ai/dsh` **0.2.2-rc.1**（Cordis 4.1.0、loader 1.1.0、schemastery 3.19）；普通空间最低运行时为 0.2.0-rc.2。宿主自身要求 Node ≥24.9；本项目 engines 为 Node 24.21+ 的 24.x 或 26.x。宿主插件声明的 peer 范围接受 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.2-rc.1；官方升级指南只记录到 v0.2.2-alpha.3，rc.1 差异（Cordis `internal/config` 首参由 config 改为 fiber、`agent/request` 标记 deprecated、`GenerateOptions.purpose` 改为生产方声明合并、fs-observation-policy 默认禁用并新增 `apply_patch`）以版本锁定源码为补充依据。这些语义差异不改变本产品的授权、隔离和失败政策。
+当前目标宿主和默认新空间运行时为 `@deepseek-ai/dsh` **0.2.2-rc.1**（Cordis 4.1.0、loader 1.1.0、schemastery 3.19）；普通空间最低运行时为 0.2.0-rc.2。宿主自身要求 Node ≥24.9；本项目 engines 为 Node 24.9+ 的 24.x 或 26.x，与宿主下限一致。宿主插件声明的 peer 范围接受 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.2-rc.1；官方升级指南只记录到 v0.2.2-alpha.3，rc.1 差异（Cordis `internal/config` 首参由 config 改为 fiber、`agent/request` 标记 deprecated、`GenerateOptions.purpose` 改为生产方声明合并、fs-observation-policy 默认禁用并新增 `apply_patch`）以版本锁定源码为补充依据。这些语义差异不改变本产品的授权、隔离和失败政策。
 
-`@klarkxy/dsh-dev-index` 作为 canonical 行随宿主插件和 view bridge 的组合 patch 预装：主空间与每个 Web 子空间都获得该工具插件，Browser base 在其 profile patch 中显式禁用同一行 id。
+`@klarkxy/dsh-dev-index` 作为 canonical 行随宿主插件和 view bridge 的组合 patch 预装：主空间与每个 Web 子空间都获得该工具插件。
 
 升级 Spaces 的正常路径是：
 
@@ -157,20 +162,18 @@ Spaces 以同一构建的不可变组件组发行 Supervisor、管理插件、vi
 2. 用户在管理工作台停止 Spaces 服务。
 3. 用户重新打开 Spaces，新的 Supervisor 选择宿主插件携带的组件组。
 
-管理插件在管理器启动前对齐。普通空间获得随组桥接；既有空间桥接是否已按当前组重新对齐必须据实展示，不能把“已安装”直接写成“版本已一致”。空间 DSH 运行时 pin 与 Spaces 组件组版本是两个坐标：管理空间跟随宿主，普通空间固定精确 DSH 版本并按用户操作切换。
+工作台页面随 Supervisor 组件发行，不安装进任何 profile。普通空间获得随组桥接；既有空间桥接是否已按当前组重新对齐必须据实展示，不能把“已安装”直接写成“版本已一致”。空间 DSH 运行时 pin 与 Spaces 组件组版本是两个坐标：普通空间固定精确 DSH 版本并按用户操作切换。
 
 应用内自我更新、一次性启动器交接和旧恢复命令不是现行能力。
 
-## 9. 快照与外部进程
+## 9. 备份与外部进程
 
-备份支持创建、查看和删除，不支持产品内恢复。创建备份会停止受管空间，但 Supervisor 无法发现从未登记的手工 DSH 进程，因此快照的一致性范围只能是“已停止已知受管空间后的副本”，不能宣称所有潜在外部写者均已停止。
+在线全库备份（Home 快照）已于 2026-11-28 移除：产品内不再创建、列出或删除快照，也从未提供恢复。用户已有的快照目录（默认在 Home 同级的 `<home>-snapshots`）不读取、不删除、不移动。单空间迁移使用 `.dshspace` 分享归档；空间详情仍列出该空间自己的配置备份。
 
-不通过扫描端口、猜测 Home、收养进程或强制终止来补齐这个边界。需要更强保证时，必须依赖可证明的上游实例登记或写租约能力。
+Supervisor 无法发现从未登记的手工 DSH 进程。不通过扫描端口、猜测 Home、收养进程或强制终止来补齐这个边界。需要更强保证时，必须依赖可证明的上游实例登记或写租约能力。
 
 ## 10. 扩展边界
 
-蓝图描述插件组合或配置配方，不是备份、签名、兼容认证或执行脚本。独立 Creator 的当前 profile 归并与 Spaces 的新空间创建是不同执行语义，不能因共享格式而承诺得到相同结果。
-
-**Spaces 内蓝图工作流当前封存。** 蓝图创建、生成、预览、应用和分享码导入导出暂停，公共请求返回 `workbench/unsupported`；普通模板与 `.dshspace` 分享归档继续可用。独立蓝图包、协议和既有文件保留，待 Spaces 核心系统稳定后再评估唤醒。
-
 新能力必须明确目标、来源身份、方法、权限、资源限制、取消和失败语义。发现不授予权限；管理能力不能借普通视图或 LLM 通道绕过 Home 写权。未实现的通用能力不应出现在现行架构或产品 discovery 中。
+
+Spaces 内蓝图工作流已于 2026-11-28 移除（此前自 2026-10-25 起封存），旧客户端的蓝图请求返回 `workbench/unsupported`。历史协议见 [归档](archive/blueprint-20261128.md)。

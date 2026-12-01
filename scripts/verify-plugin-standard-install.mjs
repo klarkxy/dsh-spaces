@@ -402,23 +402,18 @@ async function enterOrInitialize(page) {
   return kind;
 }
 
+/** The Supervisor hosts the manager workbench: one manager identity, no manager DSH profile. */
 function assertSingleManager(home, label) {
   const hubs = hubProfiles(home);
+  if (hubs.length !== 0) {
+    throw new Error(`${label}: the Supervisor-hosted manager must not create a profile, found ${JSON.stringify(hubs)}`);
+  }
   const record = managerRecord(home);
-  if (hubs.length !== 1) {
-    throw new Error(`${label}: expected one manager profile, found ${JSON.stringify(hubs)}`);
-  }
-  if (hubs[0] === WEB_PROFILE) {
-    throw new Error(`${label}: manager profile must not be ordinary web`);
-  }
   if (!record || record.broken) throw new Error(`${label}: manager.json missing or damaged`);
   if (record.profileId === WEB_PROFILE) {
     throw new Error(`${label}: manager.json bound ordinary web`);
   }
-  if (record.profileId !== hubs[0]) {
-    assert.fail(`${label}: manager.json profileId=${record.profileId} hub=${hubs[0]}`);
-  }
-  return { hubs, record };
+  return { managerId: record.profileId, createdAt: record.createdAt };
 }
 
 function loopbackOrigin(raw) {
@@ -772,16 +767,15 @@ async function managerFrameOf(page, api) {
   const portal = page.frameLocator(MANAGER_FRAME);
   const workbench = portal.frameLocator("iframe");
   await workbench.locator(WORKBENCH_ROOT).waitFor({ state: "visible", timeout: 60000 });
-  await workbench.locator(".dsh-wb-contained-tools").waitFor({ state: "visible", timeout: 60000 });
+  await workbench.locator("#dsh-wb-settings-title").waitFor({ state: "visible", timeout: 60000 });
+  assert.equal(await workbench.locator(".dsh-wb-contained-tools").count(), 0, "system surface has no contained tools");
   assert.equal(await workbench.locator(".dsh-wb-rail").count(), 0, "no nested rail");
-  const view = await api("view", { spaceId: state.managerId });
-  assertV2View(view, state.managerId, state.serviceEpoch, "manager view");
+  // The Supervisor serves the workbench itself; the portal embeds it from the same origin as a system surface.
   const src = await portal.locator("iframe").getAttribute("src");
-  const epochQuery = `epoch=${encodeURIComponent(view.serviceEpoch)}`;
-  if (!src || !src.includes(epochQuery)) {
-    throw new Error(`manager-frame src missing v2 epoch query: ${redact(src || "")}`);
+  if (!src || !/^\/workbench\/[a-f0-9]{32}\?system=1$/.test(src)) {
+    throw new Error(`manager-frame src is not the same-origin system workbench: ${redact(src || "")}`);
   }
-  return { state, view, frame: workbench };
+  return { state, frame: workbench };
 }
 
 async function waitHandoff(page, webPort) {
@@ -799,10 +793,10 @@ async function waitHandoff(page, webPort) {
     assert.equal(Number(current.port), webPort, "Spaces must not navigate away from the installed host");
     const frame = page.locator(MANAGER_FRAME);
     // Native bundle reload can leave the original application selected after init.
-    // Exercise its normal Home navigation once; a failed lifetime above is terminal.
+    // Exercise its normal settings navigation once; a failed lifetime above is terminal.
     if (phase === "ready" && !requestedHome && !(await frame.isVisible())) {
       requestedHome = true;
-      await page.locator("[data-spaces-host-dock]").getByRole("button", { name: /^(Spaces Home|Spaces 首页)$/ }).click();
+      await page.locator("[data-spaces-host-dock]").getByRole("button", { name: /^(Settings|设置)$/ }).click();
     }
     if (!(await frame.count()) || !(await frame.isVisible())) return false;
     const src = await frame.getAttribute("src");
@@ -993,40 +987,6 @@ function assertNoHardcodedMachinePaths() {
   }
 }
 
-function assertVerifierV2Contract() {
-  const staleKind = ["controller", "shutdown"].join(".");
-  const liveKind = ["service", "shutdown"].join(".");
-  const text = readFileSync(THIS_FILE, "utf8").replace(/function assertVerifierV2Contract[\s\S]*?\n\}\n/, "");
-  if (text.includes(`kind: "${staleKind}"`) || text.includes(`kind: '${staleKind}'`)) {
-    throw new Error("verifier still previews controller.shutdown");
-  }
-  if (!text.includes(`kind: "${liveKind}"`)) {
-    throw new Error("verifier does not preview service.shutdown");
-  }
-  if (!text.includes("serviceEpoch") || !text.includes("expectedRevision")) {
-    throw new Error("verifier does not send v2 mutation context");
-  }
-  if (!text.includes("data-dsh-spaces-action") || !text.includes("data-dsh-spaces-guide")) {
-    throw new Error("verifier does not use v2 guide selectors");
-  }
-  if (!text.includes("iframe[data-spaces-host-surface]") || !text.includes(".dsh-workbench")) {
-    throw new Error("verifier does not use v2 workbench iframe selectors");
-  }
-  if (!text.includes("protocolVersion")) {
-    throw new Error("verifier does not assert protocolVersion");
-  }
-  const staleFlag = ["recoveryRequired", "false"].join(", ");
-  if (text.includes(staleFlag)) {
-    throw new Error("verifier still requires stale recoveryRequired");
-  }
-  if (!text.includes("beforeOrdinaryBoot") || !text.includes("beforeInitialize")) {
-    throw new Error("verifier does not report boolean web-protection presence before ordinary boot vs before initialize");
-  }
-  if (!text.includes('protectionBaseline: "beforeInitialize"')) {
-    throw new Error("verifier does not pin initialization-protection baseline after ordinary web auth");
-  }
-}
-
 async function preflight({ syntaxOnly = false } = {}) {
   const syntax = spawnSync(process.execPath, ["--check", THIS_FILE], { encoding: "utf8", windowsHide: true });
   if (syntax.status !== 0) {
@@ -1036,8 +996,6 @@ async function preflight({ syntaxOnly = false } = {}) {
 
   assertNoHardcodedMachinePaths();
   pass("pack and verify scripts do not embed operator machine paths");
-  assertVerifierV2Contract();
-  pass("verifier source uses service.shutdown, v2 mutation context, and current guide/workbench selectors");
 
   const epoch = "aa".repeat(32);
   const revision = "bb".repeat(32);
@@ -1307,7 +1265,6 @@ async function main() {
     const root = join(home, "profiles", WEB_PROFILE, "node_modules", CANONICAL_NAME);
     const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     assert.equal(manifest.main, "./packages/plugin/lib/index.js");
-    assert.equal(manifest.dependencies?.["@klarkxy/dsh-blueprint"], undefined);
     for (const rel of PLUGIN_REQUIRED) {
       assert.ok(existsSync(join(root, "packages", "plugin", rel)), `Git root package is missing ${rel}`);
     }
@@ -1386,7 +1343,7 @@ async function main() {
 
     const first = assertSingleManager(home, "after initialize");
     assertWebPathsProtected(home, webBefore, "after initialize");
-    pass(`one manager ${first.hubs[0]} after initialize; ordinary web paths unchanged`);
+    pass(`one manager ${first.managerId} after initialize; ordinary web paths unchanged`);
 
     const state = await api("state");
     assertV2State(state, "after initialize");
@@ -1405,8 +1362,8 @@ async function main() {
     await assertProductionIsolation(nodeExe, bin, home, tooling);
     pass("registered space-coding, production isolation accepted, view-bridge only");
     const managerView = await managerFrameOf(page, api);
-    const codingButton = page.getByRole("button", { name: SPACE_LABEL, exact: true });
-    await until(() => codingButton.getAttribute("data-space-status").then(status => status === "running"), "running space in host inventory", 15000);
+    const codingButton = page.locator(`[data-spaces-host-dock] button[data-space-id="${SPACE_ID}"]`);
+    await until(() => codingButton.getAttribute("data-space-status").then(status => status === "running" || status === "unopened"), "running space in host inventory", 15000);
     await codingButton.click();
     const live = await api("state");
     assertV2State(live, "registered space view");
@@ -1448,7 +1405,7 @@ async function main() {
     supervisorOrigin = await waitHandoff(page, web.port);
     await managerFrameOf(page, workbenchApi(context, supervisorOrigin));
     const second = assertSingleManager(home, "repeat initialize");
-    assert.deepEqual(second.hubs, first.hubs);
+    assert.deepEqual(second, first);
     assertWebPathsProtected(home, webBefore, "repeat enter");
     pass("repeat enter did not add a second manager");
 
@@ -1466,7 +1423,7 @@ async function main() {
     api = workbenchApi(context, supervisorOrigin);
     await managerFrameOf(page, api);
     const third = assertSingleManager(home, "after web restart");
-    assert.deepEqual(third.hubs, first.hubs);
+    assert.deepEqual(third, first);
     assertWebPathsProtected(home, webBefore, "after web restart");
     pass("close and restart ordinary web re-enters the same manager");
     assert.deepEqual(report.pageErrors, [], "Unexpected browser runtime errors");

@@ -7,13 +7,9 @@
 
 import React, { useEffect, useRef, useState, type FormEvent, type ReactElement } from "react";
 import { motion } from "motion/react";
-import { blueprintRecipe } from "@klarkxy/dsh-blueprint/document";
 import { LayoutIndicator, springSoft, VisibleScale } from "../../../../../src/shared/ui/motion";
 import { SPACE_AVATARS } from "../../../../../src/shared/space-avatars";
 import { RESERVED_PROFILE_NAMES, SPACE_NAME_RE, spaceIdFromName } from "../../../../../src/shared/types";
-import { SPACES_BLUEPRINT_SEALED } from "../../../../../src/shared/blueprint-sealed";
-import { SPACES_BROWSER_SEALED } from "../../../../../src/shared/browser-sealed";
-import { BlueprintCreateFlow } from "../blueprint/create-flow";
 import { t } from "../i18n";
 import type { CreateDialogMode, WorkbenchController, WorkbenchUiState } from "../store";
 import { detectTemplateFile, formatFileSize } from "../templates/detect";
@@ -78,9 +74,9 @@ export function CreateDialog({
   const [startAfterCreate, setStartAfterCreate] = useState(true);
   const [modelSource, setModelSource] = useState<"main" | "local">("main");
   const iconRef = useRef<string>(SPACE_AVATARS[0].image);
-  const [base, setBase] = useState<"web" | "browser">("web");
+  const base = "web" as const;
   const [version, setVersion] = useState("");
-  const [catalog, setCatalog] = useState<{ base: "web" | "browser"; versions: string[] } | null>(null);
+  const [catalog, setCatalog] = useState<{ base: string; versions: string[]; preferred: string | null } | null>(null);
   const [versionError, setVersionError] = useState<string | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState(initialTemplateId ?? ui.templateId ?? "");
   const [pickedFile, setPickedFile] = useState<{ name: string; size: number } | null>(null);
@@ -153,10 +149,10 @@ export function CreateDialog({
         name: effectiveName,
         displayName: displayName.trim() || undefined,
         icon: iconRef.current,
-        base,
+        base: "web",
         baseVersion: version,
         startAfterCreate,
-        ...(base === "web" ? { modelSource } : {}),
+        modelSource,
       });
       return;
     }
@@ -175,9 +171,6 @@ export function CreateDialog({
     void importTemplateFile(file, controller, locale, setFileError, () => undefined);
   };
 
-  const recipe = SPACES_BLUEPRINT_SEALED || !ui.blueprint.inspect
-    ? null
-    : blueprintRecipe(ui.blueprint.inspect.blueprint);
 
   return (
     <div className="dsh-wb-overlay">
@@ -249,11 +242,6 @@ export function CreateDialog({
         <div className="dsh-wb-create-fields">
           {mode === "blank" ? (
             <>
-              {!SPACES_BLUEPRINT_SEALED ? (
-                <button type="button" className="dsh-wb-btn" onClick={controller.openBlueprintUse}>
-                  {t(locale, "blueprints.createFrom")}
-                </button>
-              ) : null}
               <label className="dsh-wb-field">
                 {t(locale, "create.displayName")}
                 <input
@@ -308,21 +296,8 @@ export function CreateDialog({
                       </span>
                     ) : null}
                   </label>
-                  {!SPACES_BROWSER_SEALED ? (
-                    <label className="dsh-wb-field">
-                      {t(locale, "create.base")}
-                      <select
-                        name="base"
-                        value={base}
-                        onChange={(event) => setBase(event.target.value as "web" | "browser")}
-                      >
-                        <option value="web">Web</option>
-                        <option value="browser">Browser</option>
-                      </select>
-                    </label>
-                  ) : null}
                   <label className="dsh-wb-field">
-                    {t(locale, SPACES_BROWSER_SEALED ? "create.webVersion" : "create.baseVersion")}
+                    {t(locale, "create.webVersion")}
                     <select
                       name="baseVersion"
                       value={versionReady ? version : ""}
@@ -340,8 +315,7 @@ export function CreateDialog({
                         : null}
                     </select>
                   </label>
-                  {base === "web" ? (
-                    <label className="dsh-wb-field">
+                  <label className="dsh-wb-field">
                       {t(locale, "create.modelSource")}
                       <select
                         name="modelSource"
@@ -354,7 +328,6 @@ export function CreateDialog({
                         <option value="local">{t(locale, "create.localModel")}</option>
                       </select>
                     </label>
-                  ) : null}
                 </div>
               </details>
               {versionError ? <p className="dsh-wb-alert" role="alert">{versionError}</p> : null}
@@ -446,11 +419,6 @@ export function CreateDialog({
                 </p>
               ) : null}
               {fileError ? <TemplatesError message={fileError} /> : null}
-              {!SPACES_BLUEPRINT_SEALED && recipe ? (
-                <div className="dsh-wb-template-form" data-templates-form="blueprint">
-                  <BlueprintCreateFlow locale={locale} ui={ui.blueprint} controller={controller} />
-                </div>
-              ) : null}
             </>
           ) : null}
 

@@ -1,10 +1,9 @@
-import { VIEW_ENTRY_PATH } from "../../shared/space-host";
+import { VIEW_ENTRY_PATH, type SpaceSurfaceView } from "../../shared/space-host";
 import { SpaceBaseCreation } from './supervisor/base-creation';
-import { profileBase } from './profile/space-base';
 import { lstatSync } from "../../shared/node/filesystem";
 import { assertSupportedNode } from "../../shared/node-version";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { atomicWrite } from "./atomic";
@@ -15,16 +14,15 @@ import { sanitizeLogText } from "./diagnostics/diagnostics";
 import type { DiagnosticsService } from "./diagnostics/diagnostics";
 import { WorkbenchLog } from "./maintenance/workbench-log";
 import { createDiagnosticLogger, type DiagnosticLogger } from "./diagnostics/rotating-log";
-import { currentOperationDetails, diagnosticNested, diagnosticStep } from "./diagnostics/operation-log";
+import { currentOperationDetails, diagnosticNested } from "./diagnostics/operation-log";
 import { assertNotRealHome, authorizeProductHome } from "./home/home-guard";
-import { PatchWriter, SESSION_ROW_ID, extractRoot } from "./profile/patch-writer";
+import { PatchWriter } from "./profile/patch-writer";
 import { composeMainProfileDump } from "./profile/bound-app-boot";
 import { pluginAdd, pluginLinkDirectory, pluginRemove } from "./products/plugin-ops";
 import { ProcessManager, type KillKind, type ProcessRuntime } from "./runtime/process-manager";
-import { setSelectedDshResolver } from "./runtime/dsh-cli";
 import { setPackageSource } from "./runtime/toolchain";
 import { describeModelSync, prepareMainModelSync, readSpaceModelConfig, syncMainModels, type ModelSyncSummary, type PreparedMainModelSync, type ModelSyncInput } from "./llm/main-model-sync";
-import { runLiveModelSync } from "./llm/live-model-sync";
+import { previewLiveModelSync, runLiveModelSync } from "./llm/live-model-sync";
 import { ProfileRegistry } from "./profile/profile-registry";
 import type { RuntimeStore } from "./runtime/runtime-store";
 import { validateComponentPayload, type ValidatedComponentPayload } from "./payload/component-payload";
@@ -43,15 +41,12 @@ import type {
   WorkbenchPlanRequest,
   WorkbenchPlugin,
   WorkbenchRuntime as WorkbenchRuntimeDto,
-  WorkbenchSnapshot,
   WorkbenchState,
   WorkbenchSpace,
   WorkbenchView,
 } from "../../shared/workbench";
 import type { WorkbenchStartupStatus } from "../../shared/workbench-startup";
 import { isWorkbenchProductCommand } from "../../shared/workbench-product";
-import { isSpacesBlueprintMethod, SPACES_BLUEPRINT_SEALED } from "../../shared/blueprint-sealed";
-import { requestsBrowserSpace, SPACES_BROWSER_SEALED } from "../../shared/browser-sealed";
 import type {
   WorkbenchHomeSettings,
   WorkbenchProductCommand,
@@ -61,11 +56,6 @@ import { parseWorkbenchProductCommand, parseWorkbenchProductRequest } from "../.
 import { WORKBENCH_PROTOCOL_VERSION, digestHomeIdentity, parseMutationContext } from "./server/workbench-protocol";
 import { parseHomeSettingsFile, readSettingsRecord, WorkbenchProductService } from "./products/workbench-products";
 import { listSpaceTemplates } from "./products/space-templates";
-import {
-  composeBlueprintRuntime,
-  inspectBlueprintRuntime,
-  resolveBlueprintModule,
-} from "./blueprint/blueprint-runtime";
 import { isCompatibleDshCliVersion } from "./products/spaces-service";
 import type { NodeSpacesService } from "./products/spaces-service";
 import {
@@ -77,13 +67,13 @@ import {
   type PidAliveFn,
 } from "./home/home-lease";
 import { HomeOperationLock, canonicalHome } from "./home/home-operation-lock";
+import { archivePluginMutationEvidence, inspectPluginMutationEvidence } from "./home/control-residue";
 import {
   WorkbenchJobStore,
   type WorkbenchJobContext,
 } from "./maintenance/workbench-jobs";
 import {
   expectedAuthCookieName,
-  renderEntryPage,
   safeEqual,
   startWorkbenchHttp,
   type WorkbenchApiMethod,
@@ -94,30 +84,25 @@ import { STOP_KEPT_REASON, STOP_NOT_FORCED, WORKBENCH_ERROR, WorkbenchPublicErro
 import {
   expectKeys,
   expectObject,
-  parseId,
   parsePlanRequest,
   parseRequestId,
   parseSpaceName,
 } from "./supervisor/input";
 import { SupervisorInstanceRecords } from "./supervisor/instance-records";
-import { silentJobContext } from "./supervisor/job-context";
 import { SupervisorLifecycle } from "./supervisor/lifecycle";
 import { SupervisorStartup } from "./supervisor/startup";
-import { publicReason, startupFailureFrom } from "./runtime/start-failure";
 import { SupervisorAttention } from "./supervisor/attention";
 import { SupervisorLlm } from "./supervisor/llm";
 import { SupervisorControl } from "./supervisor/control";
 import { SupervisorCreator } from "./supervisor/creator";
-import { UiAutomationManager } from "./supervisor/ui-automation";
 import { ChildRemoteClient, runLivePlan, runMaintenanceLivePlugin } from "./supervisor/child-remote";
 import { SupervisorMaintenanceGate } from "./supervisor/maintenance";
 import {
-  bindSelectedCli,
   preflightSupervisorComponentPayload,
 } from "./supervisor/payload";
-import { inspectManagerInstall, publicPluginVersion } from "./supervisor/profile-probe";
+import { publicPluginVersion } from "./supervisor/profile-probe";
 import { SupervisorPlans } from "./supervisor/plans";
-import { consumeCleanStopSpaces, writeCleanStopSpaces, type CleanStopSpacesRecord } from "./supervisor/clean-stop-ledger";
+import { deleteCleanStopSpaces, readCleanStopSpaces, writeCleanStopSpaces, type CleanStopSpacesRecord } from "./supervisor/clean-stop-ledger";
 import { SupervisorSpaceCommands } from "./supervisor/space-commands";
 import { SupervisorSpaceLifecycle } from "./supervisor/space-lifecycle";
 import { SpaceRunRegistry } from "./supervisor/space-runs";
@@ -162,9 +147,11 @@ const REMOVED_COMMAND_KINDS = new Set([
   "controller.acquire",
   "recovery.resume",
   "space.verify",
-  ...(SPACES_BLUEPRINT_SEALED ? ["blueprint.apply"] : []),
+  "blueprint.apply",
+  "snapshot.create",
+  "snapshot.delete",
 ]);
-const REMOVED_PLAN_KINDS = new Set(["controller.release", "controller.shutdown", "snapshot.restore", "config.restore", "workbench.upgrade", "runtime.install", "runtime.upgrade"]);
+const REMOVED_PLAN_KINDS = new Set(["controller.release", "controller.shutdown", "snapshot.create", "snapshot.delete", "snapshot.restore", "config.restore", "workbench.upgrade", "runtime.install", "runtime.upgrade"]);
 
 /**
  * Independent web supervisor: stable 127.0.0.1 entry, HomeLease run
@@ -208,7 +195,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
   private homeSettings: WorkbenchHomeSettings | undefined;
   private cli: BoundCli | null = null;
   private managerId: string | null = null;
-  private managerInstall: "missing" | "manager" | "ordinary" | "damaged" = "missing";
+  private workbenchSurfaceReady = false;
   private readonly messageBus = new SpaceMessageRouter();
   private readonly runs = new SpaceRunRegistry();
   private readonly supervisorPlans: SupervisorPlans;
@@ -221,7 +208,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
   private readonly spaceAttention: SupervisorAttention;
   private readonly creator: SupervisorCreator;
   private readonly control: SupervisorControl;
-  private readonly uiAutomation: UiAutomationManager;
   private readonly spaceInventory: SupervisorSpaces;
   private readonly spaceLifecycle: SupervisorSpaceLifecycle;
   private readonly bases: SpaceBaseCreation;
@@ -278,6 +264,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       runs: this.runs,
       processes: () => this.processes,
       managerId: () => this.managerId,
+      workbenchSurfaceReady: () => this.workbenchSurfaceReady,
       attentionOf: (id) => this.spaceAttention.attentionOf(id),
       workingOf: (id) => this.llmOps.workingOf(id),
     });
@@ -304,6 +291,8 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       readDump: (profile) => this.toolchain.readDump(profile),
       pinnedDshVersion: (spaceId) => this.toolchain.pinnedDshVersion(spaceId),
       resolveSpaceRuntime: (spaceId) => this.toolchain.resolveSpaceRuntime(spaceId),
+      forgetCleanStopUntried: (spaceId) => { this.cleanStopUntriedSpaceIds.delete(spaceId); },
+      releaseDeadLeftover: (spaceId) => this.instances.releaseDeadLeftover(spaceId),
     });
     this.bases = new SpaceBaseCreation({ diagnosticLog: this.diagnosticLog, home: this.home, nodeExe: this.nodeExe, options: this.options, cli: () => this.cli, runtimes: () => this.runtimeStore });
     this.spaceCommands = new SupervisorSpaceCommands({
@@ -329,7 +318,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       lock: this.lock,
       cli: () => this.cli,
       managerId: () => this.managerId,
-      managerInstall: () => this.managerInstall,
       jobs: () => this.jobs,
       spaces: () => this.spaces,
       listSpaces: () => this.spaceInventory.listSpaces(),
@@ -354,7 +342,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       setRuntimeStore: (store) => { this.runtimeStore = store; },
       diagnostics: () => this.diagnostics,
       setDiagnostics: (diagnostics) => { this.diagnostics = diagnostics; },
-      snapshotRoot: () => this.toolchain.snapshotRoot(),
       runtimeRoot: () => this.toolchain.runtimeRoot(),
       readHomeSettings: () => this.stateModel.readHomeSettings(),
       workbenchLog: () => this.workbenchLog(),
@@ -374,7 +361,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         return runMaintenanceLivePlugin(client, this.home, input, ctx, options);
       },
       currentRuntime: () => this.toolchain.currentRuntime(),
-      reinitializeManager: () => this.reinitializeManager(),
       productObservation: () => this.stateModel.productObservation(),
     });
     this.toolchain = new SupervisorToolchain({
@@ -422,10 +408,15 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       startSpace: (spaceId, ctx) => this.spaceLifecycle.startSpace(spaceId, ctx),
       mainProfile: () => this.mainProfile(),
       prepareModelSync: (spaceId) => this.prepareModelSync(spaceId),
-      modelLive: (prepared, spaceId, ctx) => {
+      modelLivePreview: (prepared, spaceId) => {
         const client = this.childRemoteClient(spaceId);
         if (!client) throw new WorkbenchPublicError("workbench/unavailable", "The child settings surface is unavailable.");
-        return runLiveModelSync(client, prepared, spaceId, ctx);
+        return previewLiveModelSync(client, prepared, spaceId).then(preview => preview.summary);
+      },
+      modelLive: (prepared, spaceId, ctx, expected) => {
+        const client = this.childRemoteClient(spaceId);
+        if (!client) throw new WorkbenchPublicError("workbench/unavailable", "The child settings surface is unavailable.");
+        return runLiveModelSync(client, prepared, spaceId, ctx, expected);
       },
       pluginLive: (request, ctx) => {
         const client = this.childRemoteClient(request.spaceId);
@@ -488,12 +479,8 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       },
       observeChildWork: action => this.observeChildWork(action),
       setActiveJob: id => { this.lifecycle.activeJobId = id; },
-      onRegistrationRetired: registrationId => {
+      onRegistrationRetired: () => {
         this.control?.retireRegistration();
-        if (this.uiAutomation) {
-          void this.uiAutomation.retireRegistration(registrationId)
-            .catch((error: unknown) => this.diagnosticLog.error("creator.ui-retire-failed", "UI sessions for a retired main registration could not all be released.", error, { registration: registrationId }));
-        }
       },
     });
     this.control = new SupervisorControl({
@@ -543,19 +530,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
           .then(() => this.supervisorPlans.afterPlanJobSettled(jobId))
           .catch((error: unknown) => this.diagnosticLog.error("plan.settle-failed", "The settled-plan hook failed.", error, { job: jobId }));
       },
-      uiAutomation: () => this.uiAutomation,
-    });
-    this.uiAutomation = new UiAutomationManager({
-      requireSpace: spaceId => this.spaceInventory.requireSpace(spaceId),
-      managerId: () => this.managerId,
-      unmanaged: id => this.runs.unmanaged.has(id),
-      statusOf: id => this.spaceInventory.statusOf(id),
-      generationOf: id => this.runs.generation(id),
-      spawned: id => this.runs.spawned.has(id),
-      urlOf: id => this.processes?.urlOf(id),
-      portOf: id => this.processes?.portOf(id),
-      currentServiceEpoch: () => this.stateModel.currentServiceEpoch(),
-      fetch: this.fetchImpl,
     });
   }
 
@@ -581,7 +555,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     return this.origin;
   }
   managerOrigin(): string | null {
-    return this.managerId ? this.runs.views.get(this.managerId)?.origin ?? null : null;
+    return this.workbenchSurfaceReady ? this.origin : null;
   }
   isWorkspaceOrigin(origin: string): boolean {
     return this.runs.workspaceOrigins.has(origin);
@@ -729,15 +703,13 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     this.diagnosticLog.info("supervisor.stopping", "Supervisor shutdown began.");
     this.lifecycle.sealing = true;
     let cleanStopIds: string[] = [];
+    let terminated: string[] = [];
     try {
       await this.creator.close();
       await this.control.close();
-      // Releases the automation browser and every session page/context;
-      // failures inside are already bounded by the manager.
-      await this.uiAutomation.closeAll();
       if (this.jobs) await this.jobs.whenIdle();
       cleanStopIds = this.captureCleanStopSpaces();
-      await this.spaceLifecycle.stopOwnedAll();
+      terminated = (await this.spaceLifecycle.stopOwnedAll()).terminated;
       this.messageBus.close();
     } catch (error) {
       this.lifecycle.maintenanceBlocked = true;
@@ -746,7 +718,11 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       this.diagnosticLog.fault("supervisor.stop-failed", "Supervisor shutdown failed; run rights and failure evidence are preserved.", error);
       throw error instanceof Error ? error : new Error(STOP_NOT_FORCED);
     }
-    this.writeCleanStopLedger(reason, cleanStopIds);
+    if (terminated.length) {
+      this.diagnosticLog.info("clean-stop.skipped", "The clean-stop ledger was not written because an owned process tree was terminated.", { spaces: terminated.join(",") });
+    } else {
+      this.writeCleanStopLedger(reason, cleanStopIds);
+    }
     this.dropWritable();
     this.lifecycle.closed = true;
     await this.httpClose?.();
@@ -802,21 +778,22 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       case "plugins":
         expectKeys(body, [], ["query"]);
         return this.plugins(typeof body.query === "string" ? body.query : "");
-      case "snapshots":
-        expectKeys(body, []);
-        return this.snapshots();
-      case "snapshot":
-        expectKeys(body, ["id"]);
-        return this.snapshot(parseId(body.id));
       case "runtimes":
         expectKeys(body, []);
         return this.runtimes();
       case "backups":
         expectKeys(body, ["spaceId"]);
         return this.backups(parseSpaceName(body.spaceId));
-      case "product":
+      case "product": {
         expectKeys(body, ["request"]);
+        const method = body.request && typeof body.request === "object" && !Array.isArray(body.request)
+          ? (body.request as { method?: unknown }).method
+          : undefined;
+        if (typeof method === "string" && method.startsWith("blueprint.")) {
+          throw new WorkbenchPublicError("workbench/unsupported");
+        }
         return this.product(parseWorkbenchProductRequest(body.request));
+      }
       default: {
         // The canonical API surface is the only source of method names, so an
         // unhandled method is a compile error rather than a silent hole.
@@ -826,23 +803,26 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     }
   }
 
-  entryPage(): string {
-    const managerId = this.managerId;
-    const view = managerId ? this.runs.views.get(managerId) : undefined;
-    const running = managerId ? this.spaceInventory.statusOf(managerId) === "running" : false;
-    const epoch = this.stateModel.currentServiceEpoch();
-    const viewPath =
-      running && view
-        ? `/view/${encodeURIComponent(view.spaceId)}/${view.generation}${epoch ? `?epoch=${encodeURIComponent(epoch)}` : ""}`
-        : null;
-    return renderEntryPage({
-      managerRunning: running,
-      managerViewPath: viewPath,
-      maintenance: this.lifecycle.maintenanceFlag,
-      writable: Boolean(this.lifecycle.handle),
-      reasons: this.lifecycle.reasons,
-      serviceEpoch: epoch,
-    });
+  readWorkbenchAppAsset(): Buffer | null {
+    const root = this.options.supervisorAssetRoot;
+    if (!root) return null;
+    try {
+      return readFileSync(join(root, "workbench-app.js"));
+    } catch (error) {
+      this.diagnosticLog.error("workbench.asset-unavailable", "The validated workbench application asset could not be read.", error);
+      return null;
+    }
+  }
+
+  workbenchSurface(channel: string): SpaceSurfaceView | null {
+    if (!this.workbenchSurfaceReady || !this.managerId) return null;
+    return {
+      parentOrigin: this.origin,
+      serviceEpoch: this.stateModel.currentServiceEpoch(),
+      spaceId: this.managerId,
+      generation: this.runs.generation(this.managerId),
+      channel,
+    };
   }
 
   async viewEntry(
@@ -851,6 +831,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     epoch?: string | null,
   ): Promise<ViewBootstrap | { status: number; message: string }> {
     const id = parseSpaceName(spaceId);
+    if (id === this.managerId) return { status: 409, message: "workbench/protected" };
     const gen = Number(generation);
     if (!Number.isInteger(gen) || gen < 0) {
       return { status: 404, message: "That view entry was not found." };
@@ -884,7 +865,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     if (!named.length) {
       return { status: 502, message: "The child authentication exchange failed." };
     }
-    const location = id === this.managerId ? `${view.origin}/` : `${view.origin}${VIEW_ENTRY_PATH}`;
+    const location = `${view.origin}${VIEW_ENTRY_PATH}`;
     if (/[?&]token=/i.test(location) || named.some((row) => /token=/i.test(row.split(";", 1)[0] ?? ""))) {
       return { status: 502, message: "The child authentication exchange failed." };
     }
@@ -897,6 +878,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
 
   async detail(spaceId: string): Promise<SpaceDetail> {
     const id = this.spaceInventory.requireSpace(spaceId);
+    if (id === this.managerId) throw new WorkbenchPublicError("workbench/protected");
     if (this.spaces) return this.spaces.detail(id);
     const space = this.spaceInventory.listSpaces().find((row) => row.id === id);
     if (!space) throw new WorkbenchPublicError("workbench/not-found");
@@ -913,7 +895,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         version: publicPluginVersion(row.version),
       })),
       models: readSpaceModelConfig(this.home, id),
-      snapshots: [],
       diagnostics: this.lifecycle.reasons.map((message) => ({ level: "warning" as const, code: "WORKBENCH", message })),
     };
   }
@@ -923,8 +904,9 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     if (command?.kind === "creator.create" || command?.kind === "control.execute") {
       throw new WorkbenchPublicError("workbench/unsupported");
     }
-    if (SPACES_BROWSER_SEALED && command?.kind === 'space.create' && requestsBrowserSpace(command.input)) {
-      throw new WorkbenchPublicError('workbench/unsupported');
+    if (command?.kind === 'space.create') {
+      const input = command.input as { browser?: unknown; base?: unknown };
+      if (input.browser === true || input.base === 'browser') throw new WorkbenchPublicError('workbench/unsupported');
     }
     if (REMOVED_COMMAND_KINDS.has((command as { kind?: string }).kind ?? "")) {
       throw new WorkbenchPublicError("workbench/unsupported");
@@ -1032,6 +1014,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
 
   async view(spaceId: string): Promise<WorkbenchView> {
     const id = this.spaceInventory.requireSpace(spaceId);
+    if (id === this.managerId) throw new WorkbenchPublicError("workbench/protected");
     if (this.runs.unmanaged.has(id) || this.spaceInventory.statusOf(id) !== "running") {
       throw new WorkbenchPublicError("workbench/not-found");
     }
@@ -1082,24 +1065,17 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
   }
 
   async product(request: WorkbenchProductRequest): Promise<Awaited<ReturnType<WorkbenchApi["product"]>>> {
-    if (SPACES_BLUEPRINT_SEALED && isSpacesBlueprintMethod((request as { method?: string }).method ?? "")) {
+    if (!this.products) throw new WorkbenchPublicError("workbench/read-only");
+    const method = (request as { method?: unknown } | null)?.method;
+    if (typeof method === "string" && method.startsWith("blueprint.")) {
       throw new WorkbenchPublicError("workbench/unsupported");
     }
-    if (!this.products) throw new WorkbenchPublicError("workbench/read-only");
     return this.products.read(parseWorkbenchProductRequest(request));
   }
 
   async plugins(query: string): Promise<WorkbenchPlugin[]> {
     if (!this.maintenance) throw new WorkbenchPublicError("workbench/maintenance");
     return this.maintenance.plugins(query);
-  }
-  async snapshots(): Promise<WorkbenchSnapshot[]> {
-    if (!this.maintenance) throw new WorkbenchPublicError("workbench/maintenance");
-    return this.maintenance.snapshots();
-  }
-  async snapshot(id: string): Promise<WorkbenchSnapshot> {
-    if (!this.maintenance) throw new WorkbenchPublicError("workbench/maintenance");
-    return this.maintenance.snapshot(id);
   }
   async runtimes(): Promise<WorkbenchRuntimeDto[]> {
     if (!this.maintenance) throw new WorkbenchPublicError("workbench/maintenance");
@@ -1113,129 +1089,74 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
   private async initWritable(): Promise<void> {
     this.diagnosticLog.info("manager.initialize.started", "Manager initialization started.");
     this.spaceInventory.assertRegistryReadable();
-    this.assertManagerBootstrapNotInterrupted();
     this.toolchain.bindToolchain();
     mkdirSync(this.controlDir, { recursive: true });
     const identity = await this.lease.ensureManager();
     this.diagnosticLog.info("manager.identity", "Manager identity allocated.", { manager: identity.profileId });
     this.managerId = identity.profileId;
-    this.managerInstall = inspectManagerInstall(this.home, identity.profileId);
     this.jobs = new WorkbenchJobStore({ home: this.home, now: this.now, inject: this.options.jobsInject, diagnosticLog: this.diagnosticLog });
     this.processes = this.createProcessManager();
     this.diagnosticLog.debug("manager.process-runtime", "Manager process runtime created.");
     this.bindProductService();
     this.instances.reconcileInstanceRecords();
-    if (this.maintenanceGate.hasMaintenanceEvidence() || this.lock.inspect().held || this.runs.unmanaged.size) {
+    const deadLock = this.lock.unlockDead();
+    if (deadLock.unlocked) {
+      this.diagnosticLog.info(
+        "home-lock.reclaimed-dead",
+        "A Home operation lock held by an exited process was released.",
+        { pid: deadLock.owner.pid, label: deadLock.owner.label, startedAt: deadLock.owner.startedAt },
+      );
+      this.lifecycle.addReason("A Home operation lock held by an exited process was released.");
+    }
+    if (!this.lock.inspect().held) {
+      this.archiveInterruptedPluginMutation();
+      this.archiveLegacyManagerBootstrap();
+    }
+    if (this.maintenanceGate.hasMaintenanceEvidence() || this.lock.inspect().held || this.runs.unmanaged.has("unknown-records")) {
       this.maintenance = this.maintenanceGate.createMaintenance();
       this.stateModel.refreshAvailability();
       const reasons = [
         ...(this.maintenanceGate.hasMaintenanceEvidence() || this.lock.inspect().held
           ? ["Unfinished Home maintenance journal is present."]
           : []),
-        ...(this.runs.unmanaged.size ? ["Leftover processes were not adopted."] : []),
+        ...(this.runs.unmanaged.has("unknown-records") ? ["Leftover processes were not adopted."] : []),
       ];
       this.startup.fail(reasons[0] ?? "The start failed.", "maintenance", { reasons });
       return;
     }
     this.cleanStopEligible = true;
     this.prepareCleanStopResume();
-    if (this.managerInstall === "ordinary") {
-      this.lifecycle.blocked = true;
-      this.lifecycle.reasons = [
-        "The reserved manager name already belongs to an ordinary profile. It was not overwritten.",
-      ];
-      this.stateModel.refreshAvailability();
-      this.startup.fail(this.lifecycle.reasons[0] ?? "The reserved manager name already belongs to an ordinary profile. It was not overwritten.", "profile");
-      return;
-    }
-    if (this.managerInstall === "damaged") {
-      this.lifecycle.blocked = true;
-      this.lifecycle.reasons = ["The manager profile record is damaged and was not rebuilt."];
-      this.stateModel.refreshAvailability();
-      this.startup.fail(this.lifecycle.reasons[0] ?? "The manager profile record is damaged and was not rebuilt.", "manager");
-      return;
-    }
-    let managerDump: string | undefined;
-    if (this.managerInstall === "missing") {
-      if (!this.cli) {
-        this.lifecycle.blocked = true;
-        this.lifecycle.reasons = ["A compatible DSH CLI is required before the manager profile can be created."];
-        this.stateModel.refreshAvailability();
-        this.startup.fail(this.lifecycle.reasons[0] ?? "A compatible DSH CLI is required before the manager profile can be created.", "cli");
-        return;
-      }
-      try {
-        managerDump = await this.observeChildWork(() => this.bootstrapManager(identity.profileId));
-        this.managerInstall = inspectManagerInstall(this.home, identity.profileId);
-      } catch (error) {
-        this.diagnosticLog.error("manager.bootstrap-failed", "Manager bootstrap failed; initialization evidence is retained.", error, { space: identity.profileId });
-        this.lifecycle.blocked = true;
-        this.lifecycle.managerBootstrapFailure = "Manager initialization did not complete.";
-        this.lifecycle.reasons = [this.lifecycle.managerBootstrapFailure];
-        this.startup.fail(error, "bootstrap", { reasons: [this.lifecycle.managerBootstrapFailure] });
-        try {
-          atomicWrite(join(this.controlDir, "manager-bootstrap-error.json"), `${JSON.stringify({
-            version: 1, at: this.now().toISOString(),
-            detail: sanitizeLogText(error instanceof Error ? error.message : String(error)).slice(0, 4000),
-          })}\n`);
-        } catch (diagnostic) {
-          const detail = publicReason(diagnostic, "The diagnostic record could not be written.");
-          const labelled = publicReason(`Diagnostic write: ${detail}`, "Diagnostic write: The diagnostic record could not be written.");
-          this.lifecycle.addReason(labelled);
-          this.startup.note(labelled);
-        }
-        return;
-      }
-    }
-    const loader = this.managerId
-      ? await this.toolchain.syncLoader(this.managerId, this.managerId === identity.profileId ? managerDump : undefined)
-      : undefined;
-    this.spaces = this.toolchain.createSpacesServiceWithLoader(loader);
+    this.spaces = this.toolchain.createSpacesService();
     try {
       this.maintenance = this.maintenanceGate.createMaintenance();
     } catch (error) {
       this.diagnosticLog.error("manager.maintenance-compose-failed", "Maintenance could not be composed.", error);
       this.lifecycle.reasons.push("Maintenance could not be composed.");
     }
-    if (this.managerInstall === "manager" && this.selectedPayload && this.toolchain.hasComponent("plugin")) {
-      try {
-        await this.toolchain.alignManagerPlugin(identity.profileId);
-      } catch (error) {
-        this.diagnosticLog.error("manager.align-failed", "Manager plugin alignment failed.", error, { space: identity.profileId });
-        this.lifecycle.blocked = true;
-        const detail = sanitizeLogText(error instanceof Error ? error.message : String(error)).slice(0, 400);
-        this.lifecycle.managerStartFailure = `The manager plugin could not be aligned with the selected Spaces version. ${detail}`.trim();
-        this.lifecycle.reasons.push(this.lifecycle.managerStartFailure);
-        this.startup.fail(error, "align", {
-          reasons: ["The manager plugin could not be aligned with the selected Spaces version."],
-        });
-      }
-    }
-    // Initialization and alignment have settled before admitting normal work,
-    // including the initial manager start through the same writable boundary.
+    // Initialization has settled before admitting normal work. The workbench
+    // page is hosted by this Supervisor; no management child is spawned.
     this.lifecycle.initializing = false;
     this.stateModel.refreshAvailability();
 
-    if (this.managerInstall === "manager" && this.cli && !this.lifecycle.blocked && !this.runs.unmanaged.has(identity.profileId)) {
+    if (this.cli) {
       this.startup.starting();
-      try {
-        await this.spaceLifecycle.startSpace(identity.profileId, silentJobContext());
+      this.runs.nextGeneration(identity.profileId);
+      if (this.runs.unmanaged.has(identity.profileId)) {
+        this.lifecycle.addReason("A leftover manager process from an earlier version was not adopted; the manager profile is no longer used.");
+      }
+      if (!this.lifecycle.blocked) await this.resumeSpaces();
+      const maintenanceEvidence = this.maintenanceGate.hasMaintenanceEvidence();
+      if (!this.lifecycle.blocked && !this.lifecycle.maintenanceBlocked && !maintenanceEvidence) {
+        this.workbenchSurfaceReady = true;
         this.startup.ready();
-        await this.resumeSpaces();
-      } catch (error) {
-        this.diagnosticLog.error("manager.start-failed", "The management space did not become ready.", error, { space: identity.profileId });
-        this.lifecycle.blocked = true;
-        const failure = startupFailureFrom(error, "start");
-        const status = this.processes?.statusOf(identity.profileId);
-        const retained = failure.instanceRetained || status === "starting" || status === "running";
-        this.lifecycle.addReason(failure.primaryReason);
-        if (failure.cleanupReason) this.lifecycle.addReason(`Cleanup: ${failure.cleanupReason}`);
-        this.lifecycle.addReason("The stable entry is still available.");
-        this.startup.fail(error, "start", { instanceRetained: retained });
+      } else {
+        const reason = this.lifecycle.reasons[0] ?? (maintenanceEvidence ? "Unfinished Home maintenance journal is present." : "The start failed.");
+        const stage = this.lifecycle.maintenanceBlocked || maintenanceEvidence ? "maintenance" : "prepare";
+        this.startup.fail(reason, stage, { reasons: this.lifecycle.reasons });
       }
     } else {
       const reason = this.lifecycle.reasons[0] ?? "The start failed.";
-      this.startup.fail(reason, this.cli ? "prepare" : "cli", { reasons: this.lifecycle.reasons });
+      this.startup.fail(reason, "cli", { reasons: this.lifecycle.reasons });
     }
   }
 
@@ -1302,11 +1223,85 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     projection.active = false;
   }
 
+  private archiveLegacyManagerBootstrap(): void {
+    const marker = join(this.controlDir, "manager-bootstrap.json");
+    const blockedReason = "An interrupted manager initialization record could not be moved to failures. Home writes remain blocked.";
+    const block = (error?: unknown, event = "manager-bootstrap.archive-failed"): void => {
+      this.lifecycle.blocked = true;
+      this.lifecycle.addReason(blockedReason);
+      this.diagnosticLog.error(event, blockedReason, error);
+    };
+    let markerStat;
+    try {
+      markerStat = lstatSync(marker);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      block(error, "manager-bootstrap.inspect-failed");
+      return;
+    }
+    if (markerStat.isSymbolicLink() || !markerStat.isFile()) {
+      block(undefined, "manager-bootstrap.invalid-marker");
+      return;
+    }
+    try {
+      readFileSync(marker);
+    } catch (error) {
+      block(error, "manager-bootstrap.unreadable-marker");
+      return;
+    }
+    const reason = "An interrupted manager initialization from an earlier version was moved to .dsh-spaces-control/failures/; the manager profile is no longer used.";
+    try {
+      const failures = join(this.controlDir, "failures");
+      mkdirSync(failures, { recursive: true });
+      const failuresStat = lstatSync(failures);
+      if (failuresStat.isSymbolicLink() || !failuresStat.isDirectory()) throw new Error("failures is not a real directory");
+      const stamp = this.now().toISOString().replace(/[-:.]/g, "").replace("T", "-").replace("Z", "Z");
+      const target = join(failures, `manager-bootstrap-${stamp}.json`);
+      try {
+        lstatSync(target);
+        throw new Error("archive target already exists");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      linkSync(marker, target);
+      unlinkSync(marker);
+      this.lifecycle.addReason(reason);
+      this.diagnosticLog.info("manager-bootstrap.legacy-archived", reason);
+    } catch (error) {
+      block(error);
+    }
+  }
+
+  private archiveInterruptedPluginMutation(): void {
+    const inspected = inspectPluginMutationEvidence(this.home);
+    if (inspected.kind !== "record") return;
+    const ids = inspected.record.spaceIds.join(", ");
+    try {
+      const archived = archivePluginMutationEvidence(
+        this.home,
+        inspected.record,
+        `Plugin change for ${ids} was interrupted before completion.`,
+        this.now,
+      );
+      const reason = `Plugin change for ${ids} was interrupted; its evidence was moved to .dsh-spaces-control/failures/${archived.directory}.`;
+      this.lifecycle.addReason(reason);
+      this.diagnosticLog.error("plugin-mutation.interrupted", reason, undefined, { spaces: inspected.record.spaceIds.join(",") });
+    } catch (error) {
+      const reason = "An interrupted plugin change journal could not be moved to failures. Home writes remain blocked.";
+      this.lifecycle.blocked = true;
+      this.lifecycle.addReason(reason);
+      this.diagnosticLog.error("plugin-mutation.archive-failed", reason, error, { spaces: inspected.record.spaceIds.join(",") });
+    }
+  }
+
   private prepareCleanStopResume(): void {
     const errors: string[] = [];
+    let ledger: CleanStopSpacesRecord | null = null;
     try {
-      this.cleanStopResumeRecord = consumeCleanStopSpaces(this.controlDir);
+      ledger = readCleanStopSpaces(this.controlDir);
+      this.cleanStopResumeRecord = ledger;
     } catch (error) {
+      this.cleanStopResumeRecord = null;
       const raw = error instanceof Error ? error.message : String(error);
       errors.push(redactPublicReason(sanitizeLogText(raw), 240) || "The clean-stop ledger could not be read.");
       this.diagnosticLog.error("auto-resume.ledger-rejected", "The clean-stop ledger was rejected and left unchanged.", error);
@@ -1324,9 +1319,20 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         this.diagnosticLog.error("auto-resume.settings-failed", "Home settings could not be read for automatic resume.", error);
       }
     }
+    if (this.resumeMode === "running-and-policy" && ledger) {
+      try {
+        deleteCleanStopSpaces(this.controlDir);
+      } catch (error) {
+        this.cleanStopResumeRecord = null;
+        ledger = null;
+        const raw = error instanceof Error ? error.message : String(error);
+        errors.push(redactPublicReason(sanitizeLogText(raw), 240) || "The clean-stop ledger could not be deleted.");
+        this.diagnosticLog.error("auto-resume.ledger-delete-failed", "The clean-stop ledger could not be deleted; it was not used for automatic resume.", error);
+      }
+    }
     this.cleanStopUntriedSpaceIds.clear();
-    if (this.resumeMode === "running-and-policy" && this.cleanStopResumeRecord) {
-      for (const id of this.cleanStopResumeRecord.runningSpaceIds) this.cleanStopUntriedSpaceIds.add(id);
+    if (ledger) {
+      for (const id of ledger.runningSpaceIds) this.cleanStopUntriedSpaceIds.add(id);
     }
     if (errors.length) {
       this.autoResumeProjection = {
@@ -1408,79 +1414,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     }
   }
 
-  /**
-   * Bootstraps the reserved manager profile and returns the config dump read
-   * during this run, so an immediate loader sync for the same profile can
-   * reuse it instead of spawning a second `--dump-config`. Returns undefined
-   * when no dump was read (already installed, or the CLI produced none);
-   * callers must treat undefined as "read fresh".
-   */
-  private async bootstrapManager(profileId: string, lockHeld = false): Promise<string | undefined> {
-    const initialize = async () => this.observeChildWork(() => diagnosticStep(this.diagnosticLog, "manager.bootstrap", { space: profileId }, async (): Promise<string | undefined> => {
-      this.assertManagerBootstrapNotInterrupted();
-      const existing = inspectManagerInstall(this.home, profileId);
-      if (existing === "ordinary" || existing === "damaged") {
-        throw new WorkbenchPublicError(
-          "workbench/protected",
-          "The reserved manager name already belongs to an ordinary profile. It was not overwritten.",
-        );
-      }
-      if (existing === "manager") return undefined;
-      const marker = join(this.controlDir, "manager-bootstrap.json");
-      atomicWrite(marker, `${JSON.stringify({ version: 1, profileId })}\n`);
-      // Clone the shipped preset directly into the dedicated manager. Reading
-      // the shipped web profile through the CLI would materialize user defaults.
-      if (existing === "missing") {
-        const created = await this.toolchain.runBoundCli([
-        "--profile",
-        profileId,
-        "--from-default-profile",
-        "web",
-        "--dump-config",
-        ]);
-        if (created.code !== 0) {
-        throw new WorkbenchPublicError(
-          "workbench/failed",
-          "The manager profile could not be created from the bound CLI.",
-        );
-        }
-      }
-      this.patchWriter.ensureWorkbenchPatch(profileId);
-      const dump = await this.toolchain.readDump(profileId);
-      if (dump) extractRoot(dump, SESSION_ROW_ID);
-      if (this.toolchain.hasComponent("plugin")) {
-        await this.toolchain.installComponent(profileId, "plugin");
-      }
-      if (this.toolchain.hasComponent("view-bridge")) {
-        await this.toolchain.installComponent(profileId, "view-bridge");
-      }
-      if (inspectManagerInstall(this.home, profileId) !== "manager") {
-        throw new WorkbenchPublicError(
-          "workbench/failed",
-          "Manager package installation did not complete.",
-        );
-      }
-      this.registry.updateMeta(profileId, { displayName: "Spaces", order: 0 });
-      unlinkSync(marker);
-      return dump;
-    }));
-    if (lockHeld) return await initialize();
-    return await this.lock.run("bootstrap-manager", initialize);
-  }
-
-  private assertManagerBootstrapNotInterrupted(): void {
-    const marker = join(this.controlDir, "manager-bootstrap.json");
-    try {
-      lstatSync(marker);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    }
-    const reason = "Manager initialization was interrupted. Its evidence was retained and the installation was not replayed.";
-    this.lifecycle.managerBootstrapFailure = reason;
-    this.lifecycle.addReason(reason);
-    throw new WorkbenchPublicError("workbench/unavailable", reason);
-  }
-
   private createProcessManager(): ProcessManager {
     const injected = this.options.processRuntime ?? {};
     const children = new CooperativeChildren();
@@ -1492,9 +1425,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
           ...(options.env as NodeJS.ProcessEnv | undefined),
           DSH_HOME: this.home,
           ...this.runs.childViewEnv(profile, {
-            managerId: this.managerId,
             origin: this.origin,
-            managerOrigin: this.managerOrigin(),
             currentEpoch: this.stateModel.currentServiceEpoch(),
           }),
         };
@@ -1534,14 +1465,16 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       // can materialize files in the user's default web profile.
       prepareHome: injected.prepareHome ?? (async () => undefined),
       fetch: injected.fetch ?? this.fetchImpl,
-      base: name => profileBase(this.home, name),
       kill: async (pid: number, kind: KillKind) => {
-        if (kind === "kill") throw new Error(STOP_NOT_FORCED);
+        if (kind === "kill") {
+          if (injected.kill) return injected.kill(pid, "kill");
+          return children.terminate(pid);
+        }
         if (injected.kill) return injected.kill(pid, "term");
         await children.stop(pid);
       },
       gracefulWaitMs: injected.gracefulWaitMs ?? COOPERATIVE_STOP_WAIT_MS,
-      forceWaitMs: injected.forceWaitMs ?? 50,
+      forceWaitMs: injected.forceWaitMs ?? 5000,
     };
     const manager = new ProcessManager(
       this.home,
@@ -1551,9 +1484,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       runtime,
       this.diagnosticLog,
     );
-    // A space leaving "running" invalidates its UI automation session and
-    // the open-time authorization together — the manager releases the page.
-    manager.onStatus((name, status) => this.uiAutomation.spaceStatusChanged(name, status));
     manager.onStatus((name, status, extra) => {
       const input = { space: name, ...(extra?.port !== undefined ? { port: extra.port } : {}) };
       if (status === "crashed") this.diagnosticLog.error("space.status", "Space entered a failed state.", extra?.error, input);
@@ -1600,7 +1530,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     }
     switch (command.kind) {
       case "space.create":
-        return this.spaceCommands.createSpace({...command.input,...command.input.modelSource===undefined&&!command.input.browser&&command.input.base!=='browser'?{modelSource:'main' as const}:{}}, ctx);
+        return this.spaceCommands.createSpace({...command.input,...(command.input.modelSource===undefined?{modelSource:'main' as const}: {})}, ctx);
       case "space.update":
         return this.spaceCommands.updateSpace(command, ctx);
       case "space.reorder":
@@ -1652,6 +1582,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
   }
 
   private dropWritable(): void {
+    this.workbenchSurfaceReady = false;
     this.lifecycle.handle?.release(() => this.removeEndpointFile());
     this.lifecycle.handle = undefined;
     this.creator.retireRegistration();
@@ -1661,40 +1592,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     this.spaces = undefined;
     this.maintenance = null;
     this.products = null;
-  }
-
-  private async reinitializeManager(): Promise<void> {
-    if (!this.cli) {
-      this.cli = bindSelectedCli(this.options.bin);
-    }
-    if (this.cli) {
-      const bindingPath = join(this.controlDir, "toolchain.json");
-      const binding = JSON.parse(readFileSync(bindingPath, "utf8"));
-      atomicWrite(bindingPath, `${JSON.stringify({ ...binding, bin: this.cli.bin,
-        dshVersion: this.cli.version, boundAt: this.now().toISOString() }, null, 2)}\n`);
-    }
-    setSelectedDshResolver((profile) => this.toolchain.resolveCliBin(profile));
-    let managerDump: string | undefined;
-    if (this.managerId) {
-      this.managerInstall = inspectManagerInstall(this.home, this.managerId);
-      if (this.managerInstall === "missing") {
-        managerDump = await this.bootstrapManager(this.managerId, true);
-        this.managerInstall = inspectManagerInstall(this.home, this.managerId);
-      }
-      if (this.managerInstall !== "manager") throw new WorkbenchPublicError("workbench/unavailable");
-    }
-    const loader = this.managerId ? await this.toolchain.syncLoader(this.managerId, managerDump) : undefined;
-    this.spaces = this.toolchain.createSpacesServiceWithLoader(loader);
-    if (this.managerId && this.managerInstall === "manager" && !this.runs.unmanaged.has(this.managerId)) {
-      const runningWorkspaces = this.spaceInventory.ownedSpaceIds().filter(
-        (id) => id !== this.managerId && this.spaceInventory.statusOf(id) === "running",
-      );
-      for (const id of runningWorkspaces) {
-        await this.spaceLifecycle.stopOwned(id);
-      }
-      if (this.spaceInventory.statusOf(this.managerId) === "running") await this.spaceLifecycle.stopOwned(this.managerId);
-      await this.spaceLifecycle.startSpace(this.managerId, silentJobContext());
-    }
   }
 
   private bindProductService(): void {
@@ -1715,10 +1612,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         const version = this.selectedPayload?.manifest.version;
         return typeof version === "string" && version.length > 0 ? version : null;
       },
-      runtimeBin: (spaceId) => (spaceId ? this.toolchain.resolveCliBin(spaceId) : (this.cli?.bin ?? this.options.bin)),
-      inspectRuntime: (options) => inspectBlueprintRuntime(options),
-      composeRuntime: (options, input) => composeBlueprintRuntime(options, input),
-      resolveModule: (options, input) => resolveBlueprintModule(options, input),
       diagnostics: (spaceId) => this.maintenanceGate.productDiagnostics(spaceId),
       workbenchLog: () => this.workbenchLog(),
       withWrite: (label, action) => this.lock.run(label, action),

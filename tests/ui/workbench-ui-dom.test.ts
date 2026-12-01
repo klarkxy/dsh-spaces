@@ -43,7 +43,7 @@ async function openDetailTab(page: Page, name: "插件" | "高级"): Promise<voi
 async function launchChromium(chromium: {
   launch: (opts?: { headless?: boolean; channel?: string; executablePath?: string }) => Promise<{
     close: () => Promise<void>;
-    newPage: () => Promise<Page>;
+    newPage: (options?: { locale?: string }) => Promise<Page>;
   }>;
 }) {
   if (process.env.DSH_TEST_CHROMIUM) return chromium.launch({ headless: true, executablePath: process.env.DSH_TEST_CHROMIUM });
@@ -99,7 +99,7 @@ test("DOM: native settings creation entry is clickable and reveals its space", {
   const require = createRequire(join(playwrightRoot, "index.js"));
   const { chromium } = require("playwright") as { chromium: Parameters<typeof launchChromium>[0] };
   const browser = await launchChromium(chromium); t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: "zh-CN" });
   for (const source of ["main", "local"]) {
     await page.goto(supervisor.url);
     await page.getByRole("button", { name: "新建空间", exact: true }).click();
@@ -186,11 +186,11 @@ test("DOM: home navigation keeps the same iframe node and textarea draft", { tim
 
   const require = createRequire(join(playwrightRoot, "index.js"));
   const { chromium } = require("playwright") as {
-    chromium: { launch: (opts?: { headless?: boolean; channel?: string; executablePath?: string }) => Promise<{ close: () => Promise<void>; newPage: () => Promise<Page> }> };
+    chromium: { launch: (opts?: { headless?: boolean; channel?: string; executablePath?: string }) => Promise<{ close: () => Promise<void>; newPage: (options?: { locale?: string }) => Promise<Page> }> };
   };
   const browser = await launchChromium(chromium);
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: "zh-CN" });
   await page.goto(supervisor.url, { waitUntil: "networkidle" });
   const browserPage = page;
   await browserPage.setViewportSize({ width: 1280, height: 800 });
@@ -293,11 +293,11 @@ test("DOM: settings, templates, share and plugin navigation use the product API"
 
   const require = createRequire(join(playwrightRoot, "index.js"));
   const { chromium } = require("playwright") as {
-    chromium: { launch: (opts?: { headless?: boolean; channel?: string; executablePath?: string }) => Promise<{ close: () => Promise<void>; newPage: () => Promise<Page> }> };
+    chromium: { launch: (opts?: { headless?: boolean; channel?: string; executablePath?: string }) => Promise<{ close: () => Promise<void>; newPage: (options?: { locale?: string }) => Promise<Page> }> };
   };
   const browser = await launchChromium(chromium);
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: "zh-CN" });
   await page.goto(supervisor.url, { waitUntil: "networkidle" });
 
   await page.getByRole("button", { name: "设置" }).click();
@@ -433,11 +433,11 @@ test("DOM: space details and runtime tab preview DSH version plans", { timeout: 
 
   const require = createRequire(join(playwrightRoot, "index.js"));
   const { chromium } = require("playwright") as {
-    chromium: { launch: (opts?: { headless?: boolean; channel?: string; executablePath?: string }) => Promise<{ close: () => Promise<void>; newPage: () => Promise<Page> }> };
+    chromium: { launch: (opts?: { headless?: boolean; channel?: string; executablePath?: string }) => Promise<{ close: () => Promise<void>; newPage: (options?: { locale?: string }) => Promise<Page> }> };
   };
   const browser = await launchChromium(chromium);
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: "zh-CN" });
   await page.goto(supervisor.url, { waitUntil: "networkidle" });
 
   const previewCalls = () =>
@@ -548,7 +548,7 @@ test("DOM: dialogs trap and restore focus, names validate live, the menu answers
   const require = createRequire(join(playwrightRoot, "index.js"));
   const { chromium } = require("playwright") as { chromium: Parameters<typeof launchChromium>[0] };
   const browser = await launchChromium(chromium); t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: "zh-CN" });
   await page.addInitScript(() => {
     (window as unknown as { __copied: string[] }).__copied = [];
     Object.defineProperty(window.navigator, "clipboard", {
@@ -647,7 +647,7 @@ test("DOM: delayed runtime candidates derive a usable target and keep selections
 
   for (const pin of ["0.1.5-rc.1", null]) {
     await t.test(`initial pin ${pin ?? "unset"}`, async () => {
-      const page = await browser.newPage();
+      const page = await browser.newPage({ locale: "zh-CN" });
       try {
         await page.goto(supervisor.url);
         await page.waitForFunction(() => Boolean(window.__WB_CONTROLLER));

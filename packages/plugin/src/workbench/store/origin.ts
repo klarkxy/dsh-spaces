@@ -22,7 +22,7 @@ export function workbenchRequestOrigin(
   const settings = isSettingsOverlay(ui.overlay);
   const tab = ui.settingsTab;
   const detail = ui.detailSpaceId;
-  const templates = settings && (tab === "templates" || tab === "blueprints");
+  const templates = settings && (tab === "templates");
   const spaces = settings && tab === "spaces";
   const detailOf = (spaceId: string | undefined): string | null =>
     spaceId && detail === spaceId ? `detail:${spaceId}` : null;
@@ -60,9 +60,6 @@ export function workbenchRequestOrigin(
     case "plugin.library.remove":
     case "catalog.refresh":
       return detail ? `detail:${detail}:plugins` : null;
-    case "snapshot.create":
-    case "snapshot.delete":
-      return settings && (tab === "overview" || tab === "snapshots") ? "backups" : null;
     case "runtime.remove":
       return settings && (tab === "overview" || tab === "runtime") ? "dshVersions" : null;
     case "service.shutdown":
@@ -112,7 +109,7 @@ export function requestOriginMounted(ui: WorkbenchUiState): boolean {
   if (origin === "service") return tab === "overview" || tab === "advanced";
   if (origin === "service:settings") return tab === "advanced";
   if (origin === "templates" || origin === "templates:import" || origin === "templates:export") {
-    return tab === "templates" || tab === "blueprints";
+    return tab === "templates";
   }
   const detail = /^detail:([a-z0-9][a-z0-9-]{0,38})(?::(plugins|dsh))?$/.exec(origin);
   if (detail) return tab === "spaces" && ui.detailSpaceId === detail[1];

@@ -4,7 +4,10 @@ import type { ExactPluginSource } from "../../../../shared/plugin-source";
 import { parsePluginSource, PluginSourceError } from "../../../../shared/plugin-source";
 import { pinDetailFor } from "../../products/plugin-exact-source";
 import type { WorkbenchPlanRequest } from "../../../../shared/workbench";
-import { MaintenanceRuntime } from "./runtime";
+import type { MaintenanceContext } from "./context";
+import type { MaintenancePlanStore } from "./plan-store";
+import type { MaintenancePluginSource } from "./plugin-source";
+import type { MaintenanceRuntime } from "./runtime";
 import { FULL_SPACES_PACKAGES, WORKBENCH_PLAN_TTL_MS } from "./constants";
 import { WorkbenchMaintenanceError } from "./errors";
 import type { ResolvedCommand, StoredPlan } from "./types";
@@ -15,10 +18,17 @@ import { unique } from "./util";
  * Preview and plan construction. Every plan records the exact command and a
  * fingerprint of the observed state so execution can refuse a stale plan.
  */
-export class MaintenancePlans extends MaintenanceRuntime {
-  protected async buildPlan(request: WorkbenchPlanRequest): Promise<StoredPlan> {
-    const createdAt = this.now().toISOString();
-    const expiresAt = new Date(this.now().getTime() + WORKBENCH_PLAN_TTL_MS).toISOString();
+export class MaintenancePlanBuilder {
+  constructor(
+    private readonly ctx: MaintenanceContext,
+    private readonly planStore: MaintenancePlanStore,
+    private readonly source: MaintenancePluginSource,
+    private readonly runtime: MaintenanceRuntime,
+  ) {}
+
+  async buildPlan(request: WorkbenchPlanRequest): Promise<StoredPlan> {
+    const createdAt = this.ctx.now().toISOString();
+    const expiresAt = new Date(this.ctx.now().getTime() + WORKBENCH_PLAN_TTL_MS).toISOString();
     const id = randomUUID();
     switch (request.kind) {
       case "plugin.install":
@@ -31,14 +41,10 @@ export class MaintenancePlans extends MaintenanceRuntime {
         return this.planPluginToggle(id, createdAt, expiresAt, request);
       case "plugin.cleanup-manager":
         return this.planCleanupManager(id, createdAt, expiresAt, request);
-      case "snapshot.create":
-        return this.planSnapshotCreate(id, createdAt, expiresAt);
-      case "snapshot.delete":
-        return this.planSnapshotDelete(id, createdAt, expiresAt, request.snapshotId);
       case "space.runtime.set":
-        return this.planSpaceRuntimeSet(id, createdAt, expiresAt, request);
+        return this.runtime.planSpaceRuntimeSet(id, createdAt, expiresAt, request);
       case "runtime.remove":
-        return this.planRuntimeRemove(id, createdAt, expiresAt, request.version);
+        return this.runtime.planRuntimeRemove(id, createdAt, expiresAt, request.version);
       default:
         throw new WorkbenchMaintenanceError("workbench/runtime-handoff");
     }
@@ -50,14 +56,14 @@ export class MaintenancePlans extends MaintenanceRuntime {
     expiresAt: string,
     request: Extract<WorkbenchPlanRequest, { kind: "plugin.install" }>,
   ): Promise<StoredPlan> {
-    const spaceIds = unique(request.spaceIds.map((spaceId) => this.targetSpace(spaceId, false)));
+    const spaceIds = unique(request.spaceIds.map((spaceId) => this.ctx.targetSpace(spaceId, false)));
     if (spaceIds.length === 0) throw new WorkbenchMaintenanceError("workbench/invalid-input");
-    this.assertPluginTargetsReady(spaceIds);
+    this.ctx.assertPluginTargetsReady(spaceIds);
     const version = requireExactVersion(request.version);
-    const entry = await this.resolveNpmCatalog(request.catalogId, version, true);
+    const entry = await this.source.resolveNpmCatalog(request.catalogId, version, true);
     const packageName = requirePackageName(entry);
     assertGuardedPackage(packageName);
-    const runningSpaceIds = this.runningOf(spaceIds);
+    const runningSpaceIds = this.ctx.runningOf(spaceIds);
     const command: ResolvedCommand = {
       kind: "plugin.install",
       spaceIds,
@@ -75,7 +81,7 @@ export class MaintenancePlans extends MaintenanceRuntime {
         : "Stopped workspaces stay stopped after the plugin change.",
       ...(packageName === XP_PACKAGE_NAME && version === XP_SUPPORTED_VERSION ? [XP_EMBED_COMPATIBILITY_NOTE] : []),
     ];
-    return this.storeable(id, createdAt, expiresAt, command, {
+    return this.planStore.storeable(id, createdAt, expiresAt, command, {
       kind: "plugin.install",
       title: `Install ${packageName}@${version}`,
       scope: "space",
@@ -100,8 +106,8 @@ export class MaintenancePlans extends MaintenanceRuntime {
     expiresAt: string,
     request: Extract<WorkbenchPlanRequest, { kind: "plugin.install.spec" }>,
   ): Promise<StoredPlan> {
-    const spaceId = this.targetSpace(request.spaceId, false);
-    this.assertPluginTargetsReady([spaceId]);
+    const spaceId = this.ctx.targetSpace(request.spaceId, false);
+    this.ctx.assertPluginTargetsReady([spaceId]);
     let plugin: ExactPluginSource;
     try {
       plugin = parsePluginSource(request.source);
@@ -110,7 +116,7 @@ export class MaintenancePlans extends MaintenanceRuntime {
       throw error;
     }
     assertGuardedPackage(plugin.packageName);
-    const runningSpaceIds = this.runningOf([spaceId]);
+    const runningSpaceIds = this.ctx.runningOf([spaceId]);
     const command: ResolvedCommand = { kind: "plugin.install.spec", spaceId, plugin };
     const changes = [
       `Install ${pinDetailFor(plugin)} into ${spaceId} from the pinned source.`,
@@ -130,7 +136,7 @@ export class MaintenancePlans extends MaintenanceRuntime {
         ? [XP_EMBED_COMPATIBILITY_NOTE]
         : []),
     ];
-    return this.storeable(id, createdAt, expiresAt, command, {
+    return this.planStore.storeable(id, createdAt, expiresAt, command, {
       kind: "plugin.install.spec",
       title: `Install ${pinDetailFor(plugin)}`,
       scope: "space",
@@ -148,16 +154,16 @@ export class MaintenancePlans extends MaintenanceRuntime {
     expiresAt: string,
     request: Extract<WorkbenchPlanRequest, { kind: "plugin.remove" }>,
   ): Promise<StoredPlan> {
-    const spaceId = this.targetSpace(request.spaceId, false);
-    this.assertPluginTargetsReady([spaceId]);
+    const spaceId = this.ctx.targetSpace(request.spaceId, false);
+    this.ctx.assertPluginTargetsReady([spaceId]);
     const packageName = requirePackageName({ packageName: request.packageName, installSpec: request.packageName });
     assertGuardedPackage(packageName);
-    if (!this.spaceHasPlugin(spaceId, packageName)) {
+    if (!this.source.spaceHasPlugin(spaceId, packageName)) {
       throw new WorkbenchMaintenanceError("workbench/not-found");
     }
-    const runningSpaceIds = this.runningOf([spaceId]);
+    const runningSpaceIds = this.ctx.runningOf([spaceId]);
     const command: ResolvedCommand = { kind: "plugin.remove", spaceId, packageName };
-    return this.storeable(id, createdAt, expiresAt, command, {
+    return this.planStore.storeable(id, createdAt, expiresAt, command, {
       kind: "plugin.remove",
       title: `Remove ${packageName} from ${spaceId}`,
       scope: "space",
@@ -183,11 +189,11 @@ export class MaintenancePlans extends MaintenanceRuntime {
     expiresAt: string,
     request: Extract<WorkbenchPlanRequest, { kind: "plugin.toggle" }>,
   ): Promise<StoredPlan> {
-    const spaceId = this.targetSpace(request.spaceId, false);
-    this.assertPluginTargetsReady([spaceId]);
-    const packageName = this.resolveTogglePackage(spaceId, request.pluginId, request.enabled);
+    const spaceId = this.ctx.targetSpace(request.spaceId, false);
+    this.ctx.assertPluginTargetsReady([spaceId]);
+    const packageName = this.source.resolveTogglePackage(spaceId, request.pluginId, request.enabled);
     assertGuardedPackage(packageName);
-    const runningSpaceIds = this.runningOf([spaceId]);
+    const runningSpaceIds = this.ctx.runningOf([spaceId]);
     const command: ResolvedCommand = {
       kind: "plugin.toggle",
       spaceId,
@@ -196,7 +202,7 @@ export class MaintenancePlans extends MaintenanceRuntime {
       enabled: request.enabled,
     };
     const action = request.enabled ? "Install" : "Remove";
-    return this.storeable(id, createdAt, expiresAt, command, {
+    return this.planStore.storeable(id, createdAt, expiresAt, command, {
       kind: "plugin.toggle",
       title: `${action} ${packageName} on ${spaceId}`,
       scope: "space",
@@ -222,18 +228,18 @@ export class MaintenancePlans extends MaintenanceRuntime {
     expiresAt: string,
     request: Extract<WorkbenchPlanRequest, { kind: "plugin.cleanup-manager" }>,
   ): Promise<StoredPlan> {
-    const spaceId = this.targetSpace(request.spaceId, false);
-    const packageName = FULL_SPACES_PACKAGES.find(name => this.spaceHasPlugin(spaceId, name));
+    const spaceId = this.ctx.targetSpace(request.spaceId, false);
+    const packageName = FULL_SPACES_PACKAGES.find(name => this.source.spaceHasPlugin(spaceId, name));
     if (!packageName) {
       throw new WorkbenchMaintenanceError("workbench/not-found");
     }
-    const runningSpaceIds = this.runningOf([spaceId]);
+    const runningSpaceIds = this.ctx.runningOf([spaceId]);
     const command: ResolvedCommand = {
       kind: "plugin.cleanup-manager",
       spaceId,
       packageName,
     };
-    return this.storeable(id, createdAt, expiresAt, command, {
+    return this.planStore.storeable(id, createdAt, expiresAt, command, {
       kind: "plugin.cleanup-manager",
       title: `Remove the management plugin from ${spaceId}`,
       scope: "space",

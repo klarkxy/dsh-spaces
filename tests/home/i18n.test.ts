@@ -6,12 +6,14 @@ import { afterEach, test } from "node:test";
 import {
   catalogKeys,
   en,
-  inferAppLocale,
-  interpolate,
-  resolveLocale,
   t,
   zh,
 } from "../../src/shared/i18n/index.ts";
+import { interpolate, resolveUiLocale, systemLocaleTag } from "../../src/shared/i18n/locale.ts";
+import { en as serverEn, zh as serverZh } from "../../src/shared/i18n/catalog/server.ts";
+import { en as workbenchEn, zh as workbenchZh } from "../../src/shared/i18n/catalog/workbench.ts";
+import { en as hostEn, zh as hostZh } from "../../src/shared/i18n/catalog/host.ts";
+import { en as metaEn, zh as metaZh } from "../../src/shared/i18n/catalog/meta.ts";
 import { readSettings, writeSettings } from "../../src/adapters/node/home/hub-settings.ts";
 import { DEFAULT_HUB_SETTINGS } from "../../src/shared/types.ts";
 
@@ -21,37 +23,56 @@ afterEach(() => {
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-test("infers zh from Chinese locales and en otherwise", () => {
-  assert.equal(inferAppLocale("zh-CN"), "zh");
-  assert.equal(inferAppLocale("zh-TW"), "zh");
-  assert.equal(inferAppLocale("zh"), "zh");
-  assert.equal(inferAppLocale("en-US"), "en");
-  assert.equal(inferAppLocale("ja-JP"), "en");
+test("resolveUiLocale honors an explicit preference over the system", () => {
+  assert.equal(resolveUiLocale("en", "zh-CN"), "en");
+  assert.equal(resolveUiLocale("zh", "en-US"), "zh");
 });
 
-test("resolveLocale honors explicit preference over the system", () => {
-  assert.equal(resolveLocale("en", "zh-CN"), "en");
-  assert.equal(resolveLocale("zh", "en-US"), "zh");
-  assert.equal(resolveLocale("system", "zh-CN"), "zh");
-  assert.equal(resolveLocale("system", "en-GB"), "en");
+test("resolveUiLocale follows Chinese system tags and uses English elsewhere", () => {
+  assert.equal(resolveUiLocale("system", "zh-CN"), "zh");
+  assert.equal(resolveUiLocale("system", "zh-TW"), "zh");
+  assert.equal(resolveUiLocale(undefined, "zh"), "zh");
+  assert.equal(resolveUiLocale("system", "en-US"), "en");
+  assert.equal(resolveUiLocale(undefined, "fr-FR"), "en");
+});
+
+test("systemLocaleTag prefers navigator languages and falls back to Intl without navigator", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { languages: ["zh-TW"], language: "en-US" },
+    });
+    assert.equal(systemLocaleTag(), "zh-TW");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: undefined });
+    assert.equal(systemLocaleTag(), Intl.DateTimeFormat().resolvedOptions().locale || "en");
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "navigator", descriptor);
+    else delete (globalThis as { navigator?: unknown }).navigator;
+  }
 });
 
 function placeholders(text: string): string[] {
   return [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
 }
 
-test("english and chinese catalogs have the same keys and non-empty values", () => {
-  const enKeys = Object.keys(en).sort();
-  const zhKeys = Object.keys(zh).sort();
-  assert.deepEqual(zhKeys, enKeys);
-  assert.deepEqual(catalogKeys().slice().sort(), enKeys);
+function assertCatalogPair(name: string, enCatalog: Record<string, string>, zhCatalog: Record<string, string>): void {
+  const enKeys = Object.keys(enCatalog).sort();
+  const zhKeys = Object.keys(zhCatalog).sort();
+  assert.deepEqual(zhKeys, enKeys, `${name} key sets`);
   for (const key of enKeys) {
-    const enText = en[key as keyof typeof en];
-    const zhText = zh[key as keyof typeof zh];
-    assert.ok(enText.length > 0, `empty en: ${key}`);
-    assert.ok(zhText.length > 0, `empty zh: ${key}`);
-    assert.deepEqual(placeholders(zhText), placeholders(enText), `placeholder mismatch: ${key}`);
+    assert.ok(enCatalog[key].length > 0, `empty ${name} en: ${key}`);
+    assert.ok(zhCatalog[key].length > 0, `empty ${name} zh: ${key}`);
+    assert.deepEqual(placeholders(zhCatalog[key]), placeholders(enCatalog[key]), `${name} placeholder mismatch: ${key}`);
   }
+}
+
+test("every catalog domain has identical key sets, non-empty text and matching placeholders", () => {
+  assertCatalogPair("server", serverEn, serverZh);
+  assertCatalogPair("workbench", workbenchEn, workbenchZh);
+  assertCatalogPair("host", hostEn, hostZh);
+  assertCatalogPair("meta", metaEn, metaZh);
+  assert.deepEqual(catalogKeys().slice().sort(), Object.keys(serverEn).sort());
 });
 
 test("interpolate substitutes named placeholders", () => {

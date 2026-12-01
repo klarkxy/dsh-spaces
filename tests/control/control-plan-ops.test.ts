@@ -74,7 +74,6 @@ interface Fixture {
   previewCalls: WorkbenchPlanRequest[];
   localPreviewCalls: WorkbenchPlanRequest[];
   executeCalls: string[];
-  uiAutomation?: import("../../src/adapters/node/supervisor/ui-automation").UiAutomationManager;
 }
 
 function makeFixture(home: string, options: { running?: string[] } = {}): Fixture {
@@ -115,6 +114,7 @@ function makeFixture(home: string, options: { running?: string[] } = {}): Fixtur
     home, registry, lifecycle, runs,
     processes: () => processes,
     managerId: () => "spaces-hub",
+    workbenchSurfaceReady: () => true,
   });
   const creator = new SupervisorCreator({
     home,
@@ -207,7 +207,6 @@ function makeFixture(home: string, options: { running?: string[] } = {}): Fixtur
     stagedImport: () => { throw new WorkbenchPublicError("workbench/not-found", "no staged import"); },
     sharePreview: async () => { throw new WorkbenchPublicError("workbench/unavailable", "no staging"); },
     runProductCommand: async () => ({}),
-    uiAutomation: () => fixture.uiAutomation,
   };
   fixture.control = new SupervisorControl(controlPorts);
   fixture.jobs = jobs;

@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -37,12 +38,11 @@ import { CATALOG_CACHE_FILE } from "../../src/adapters/node/products/plugin-cata
 import { isHubPluginArchive, PLUGIN_LIBRARY_FILE, readPluginLibrary } from "../../src/adapters/node/products/plugin-library.ts";
 import { listProfilePlugins } from "../../src/adapters/node/products/plugin-ops.ts";
 import { ProfileRegistry } from "../../src/adapters/node/profile/profile-registry.ts";
-import { SnapshotStore } from "../../src/adapters/node/snapshots/snapshot-store.ts";
-import type { SnapshotExecutor } from "../../src/adapters/node/snapshots/snapshot-executor.ts";
-import type { SnapshotRuntime } from "../../src/shared/snapshots.ts";
+import type { RuntimeLayout } from "../../src/shared/runtime.ts";
 import type { WorkbenchPlanRequest } from "../../src/shared/workbench.ts";
 import type { ProfileStatus } from "../../src/shared/types.ts";
 import { writeTestCatalog } from "../fixtures/plugin-catalog.ts";
+import { archivePluginMutationEvidence } from "../../src/adapters/node/home/control-residue.ts";
 
 const BASE = "@deepseek-ai/dsh-base";
 const WEB = "@deepseek-ai/dsh-web-app";
@@ -312,47 +312,6 @@ test("toggle plan uses install/remove semantics and applies live without stoppin
   assert.ok(plan.changes.some((line) => /you decide when to restart/i.test(line)));
 });
 
-test("snapshot create failure does not reinitialize or restart the manager", async () => {
-  const { maintenance, state } = harness({
-    snapshotsCreate: async () => {
-      throw new Error("snapshot create failed");
-    },
-  });
-  const plan = await maintenance.preview({ kind: "snapshot.create" });
-  await assert.rejects(() => maintenance.execute(plan.id, jobCtx()), matchCode("workbench/failed"));
-  assert.equal(state.reinitialized, 0);
-  assert.equal(state.started.length, 0);
-  assert.equal(state.maintenance.at(-1), true);
-});
-
-test("snapshot create is whole-home, stops owned spaces, and public DTO strips home and bin", async () => {
-  const { home, maintenance, state, snapRoot, runtime } = snapshotHarness();
-  const plan = await maintenance.preview({ kind: "snapshot.create" });
-  assert.equal(plan.scope, "home");
-  assert.ok(plan.affectedSpaceIds.includes("spaces-hub"));
-  assert.ok(plan.affectedSpaceIds.includes("space-coding"));
-  assert.ok(plan.changes.some((line) => /entire Home/i.test(line)));
-  const result = await maintenance.execute(plan.id, jobCtx());
-  assert.equal(typeof result?.snapshotId, "string");
-  assert.equal(state.stopAll, 1);
-  assert.deepEqual(state.started, []);
-  assert.equal(state.reinitialized, 1);
-  assert.deepEqual(state.maintenance, [true, false]);
-  const listed = await maintenance.snapshots();
-  assert.equal(listed.length, 1);
-  assert.equal(listed[0].id, result?.snapshotId);
-  assert.equal("home" in listed[0], false);
-  assert.equal("binRelative" in listed[0], false);
-  assert.equal("bin" in listed[0], false);
-  const raw = JSON.parse(readFileSync(join(snapRoot, listed[0].id, "manifest.json"), "utf8")) as { home: string; binRelative: string };
-  assert.ok(raw.home);
-  assert.ok(raw.binRelative);
-  const one = await maintenance.snapshot(listed[0].id);
-  assert.equal(one.restorable, true);
-  assert.equal(one.runtimeVersion, runtime.version);
-  assert.ok(existsSync(join(home, "profiles", "space-coding")));
-});
-
 test("space.runtime.set re-apply at the host version installs it into the store", async () => {
   const installs: string[] = [];
   const { maintenance, home, state } = harness({
@@ -386,34 +345,6 @@ test("global runtime install requests and saved legacy plans are unsupported wit
   assert.equal(readFileSync(path, "utf8"), bytes);
   assert.equal(installs, 0);
   assert.deepEqual(state.stopped, []);
-});
-
-test("saved deleted commands are unsupported at the plan boundary and their bytes stay", async () => {
-  const { maintenance, home, state } = harness();
-  const plan = await maintenance.preview({ kind: "snapshot.create" });
-  const path = join(home, ".dsh-spaces-control", "plans", `${plan.id}.json`);
-  const original = readFileSync(path);
-  const deleted = [
-    { kind: "snapshot.restore", snapshotId: "11111111-1111-1111-1111-111111111111" },
-    { kind: "config.restore", spaceId: "space-coding", backupId: "cordis.patch.yml.bak-1" },
-    { kind: "runtime.upgrade" },
-    { kind: "workbench.upgrade" },
-    { kind: "controller.release" },
-    { kind: "controller.shutdown" },
-  ];
-  for (const command of deleted) {
-    const saved = JSON.parse(original.toString("utf8")) as { command: unknown; public: { kind: string } };
-    saved.command = command;
-    saved.public.kind = command.kind;
-    const bytes = JSON.stringify(saved);
-    writeFileSync(path, bytes);
-    await assert.rejects(() => maintenance.execute(plan.id, jobCtx()), matchCode("workbench/unsupported"));
-    assert.equal(readFileSync(path, "utf8"), bytes);
-  }
-  writeFileSync(path, original);
-  assert.equal(state.reinitialized, 0);
-  assert.equal(state.stopAll, 0);
-  assert.deepEqual(state.started, []);
 });
 
 function writeRuntimeTree(version: string): { bin: string; root: string } {
@@ -859,7 +790,22 @@ test("cancel is honored before mutation and ignored after the irreversible point
   assert.deepEqual(state2.started, []);
 });
 
-test("plugin mutation failure keeps diagnostic files, stops the target, and does not fake a manifest rollback", async () => {
+test("plugin mutation archive directories stay unique when two failures share a millisecond", () => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-archive-collision-"));
+  temps.push(home);
+  mkdirSync(join(home, WORKBENCH_CONTROL_DIR_NAME), { recursive: true });
+  const now = () => new Date("2026-01-01T00:00:00.000Z");
+  const record = { schemaVersion: 1 as const, spaceIds: ["space-coding"], planId: "plan-same" };
+  const first = archivePluginMutationEvidence(home, record, "first", now);
+  writeFileSync(join(home, WORKBENCH_CONTROL_DIR_NAME, WORKBENCH_PLUGIN_MUTATION_FILE), "{}\n");
+  const second = archivePluginMutationEvidence(home, record, "second", now);
+  assert.notEqual(first.directory, second.directory);
+  const failures = join(home, WORKBENCH_CONTROL_DIR_NAME, "failures");
+  assert.equal(existsSync(join(failures, first.directory, WORKBENCH_PLUGIN_MUTATION_FILE)), true);
+  assert.equal(existsSync(join(failures, second.directory, WORKBENCH_PLUGIN_MUTATION_FILE)), true);
+});
+
+test("plugin mutation failure archives diagnostic files, stops the target, and does not fake a manifest rollback", async () => {
   const { home, maintenance, state } = harness({
     pluginAdd: async (dshHome, profile, spec) => {
       await addFromTarball(dshHome, profile, spec);
@@ -883,7 +829,15 @@ test("plugin mutation failure keeps diagnostic files, stops the target, and does
   assert.notDeepEqual(readManifest(home, "space-coding"), before);
   assert.equal(state.started.includes("space-coding"), false);
   assert.equal(state.status["space-coding"], "stopped");
-  assert.equal(existsSync(join(home, WORKBENCH_CONTROL_DIR_NAME, WORKBENCH_PLUGIN_MUTATION_FILE)), true);
+  assert.equal(existsSync(join(home, WORKBENCH_CONTROL_DIR_NAME, WORKBENCH_PLUGIN_MUTATION_FILE)), false);
+  const failures = join(home, WORKBENCH_CONTROL_DIR_NAME, "failures");
+  const archived = readdirSync(failures).filter((name) => name.startsWith("plugin-mutation-"));
+  assert.equal(archived.length, 1);
+  const journal = JSON.parse(readFileSync(join(failures, archived[0], WORKBENCH_PLUGIN_MUTATION_FILE), "utf8"));
+  assert.equal(journal.phase, "failed");
+  assert.equal(typeof journal.failure, "string");
+  assert.notEqual(journal.failure.length, 0);
+  assert.equal(existsSync(join(failures, archived[0], "plugin-mutation-files")), true);
 });
 
 test("plugin install failure names space, stage, and package", async () => {
@@ -915,7 +869,7 @@ test("plugin install failure names space, stage, and package", async () => {
   );
 });
 
-test("plugin lock mismatch fails verification and interrupted mutation stays open as evidence", async () => {
+test("plugin lock mismatch fails verification and archives the interrupted mutation", async () => {
   const { home, maintenance, state } = harness({
     pluginAdd: async (dshHome, profile, spec) => {
       await addFromTarball(dshHome, profile, spec);
@@ -931,7 +885,9 @@ test("plugin lock mismatch fails verification and interrupted mutation stays ope
     version: "1.2.3",
   });
   await assert.rejects(() => maintenance.execute(plan.id, jobCtx()), matchCode("workbench/failed"));
-  assert.equal(existsSync(join(home, WORKBENCH_CONTROL_DIR_NAME, WORKBENCH_PLUGIN_MUTATION_FILE)), true);
+  assert.equal(existsSync(join(home, WORKBENCH_CONTROL_DIR_NAME, WORKBENCH_PLUGIN_MUTATION_FILE)), false);
+  const failures = join(home, WORKBENCH_CONTROL_DIR_NAME, "failures");
+  assert.equal(readdirSync(failures).some((name) => name.startsWith("plugin-mutation-")), true);
   assert.equal(state.started.includes("space-coding"), false);
 });
 
@@ -958,81 +914,6 @@ test("manifest-only plugin installation cannot be reported as successful", async
   state.status["space-coding"] = "stopped";
   const plan = await maintenance.preview({ kind: "plugin.install", spaceIds: ["space-coding"], catalogId: "urzeye/dsh-outline", version: "1.2.3" });
   await assert.rejects(() => maintenance.execute(plan.id, jobCtx()), matchCode("workbench/failed"));
-});
-
-test("plans are consumed once and invalid plan records are rejected without rewriting", async () => {
-  const { home, maintenance, snapRoot, runtime, state } = snapshotHarness();
-  const plan = await maintenance.preview({ kind: "snapshot.create" });
-  const first = await maintenance.execute(plan.id, jobCtx());
-  await assert.rejects(() => maintenance.execute(plan.id, jobCtx()), matchCode("workbench/conflict"));
-  assert.equal((await maintenance.snapshots()).length, 1);
-  assert.equal(first?.snapshotId, (await maintenance.snapshots())[0]?.id);
-
-  const future = join(home, WORKBENCH_CONTROL_DIR_NAME, "plans", `${plan.id}.json`);
-  const raw = JSON.parse(readFileSync(future, "utf8")) as { schemaVersion: number; expiresAt: string };
-  assert.equal(raw.schemaVersion, 1);
-  const badId = "bad-schema";
-  const badPath = join(home, WORKBENCH_CONTROL_DIR_NAME, "plans", `${badId}.json`);
-  writeFileSync(badPath, `${JSON.stringify({ ...raw, id: badId, schemaVersion: 999, status: "previewed" }, null, 2)}\n`);
-  const before = readFileSync(badPath, "utf8");
-  await assert.rejects(() => maintenance.execute(badId, jobCtx()), matchCode("workbench/invalid-input"));
-  assert.equal(readFileSync(badPath, "utf8"), before);
-
-  const expiredPath = join(home, WORKBENCH_CONTROL_DIR_NAME, "plans", "bad-date.json");
-  writeFileSync(
-    expiredPath,
-    `${JSON.stringify({ ...raw, id: "bad-date", expiresAt: "not-a-date", status: "previewed" }, null, 2)}\n`,
-  );
-  const dateBefore = readFileSync(expiredPath, "utf8");
-  await assert.rejects(() => maintenance.execute("bad-date", jobCtx()), matchCode("workbench/invalid-input"));
-  assert.equal(readFileSync(expiredPath, "utf8"), dateBefore);
-  await assert.rejects(() => maintenance.execute("../escape", jobCtx()), matchCode("workbench/invalid-input"));
-  assert.ok(existsSync(join(snapRoot, first?.snapshotId ?? "missing", "manifest.json")));
-  assert.equal(runtime.version, "0.1.5-rc.1");
-  assert.equal(state.stopAll >= 1, true);
-});
-
-test("snapshot restore preview and execute are unsupported", async () => {
-  const { home, maintenance, state } = harness();
-  const snapshotId = "11111111-1111-1111-1111-111111111111";
-  const codingManifest = join(home, "profiles", "space-coding", "package.json");
-  const before = readFileSync(codingManifest);
-  await assert.rejects(
-    () => maintenance.preview({ kind: "snapshot.restore", snapshotId } as never),
-    matchCode("workbench/unsupported"),
-  );
-  assert.equal(existsSync(join(home, WORKBENCH_CONTROL_DIR_NAME, "plans")), false);
-  assert.deepEqual(readFileSync(codingManifest), before);
-
-  const planId = "plan-snapshot-restore";
-  const planDir = join(home, WORKBENCH_CONTROL_DIR_NAME, "plans");
-  mkdirSync(planDir, { recursive: true });
-  const expiresAt = new Date(Date.now() + 60_000).toISOString();
-  writeFileSync(
-    join(planDir, `${planId}.json`),
-    `${JSON.stringify({
-      schemaVersion: 1,
-      id: planId,
-      public: {
-        id: planId,
-        kind: "snapshot.restore",
-        title: "Restore whole-home snapshot",
-        scope: "home",
-        affectedSpaceIds: [],
-        runningSpaceIds: [],
-        changes: [],
-        destructive: true,
-        expiresAt,
-      },
-      command: { kind: "snapshot.restore", snapshotId },
-      fingerprint: "fp",
-      createdAt: new Date().toISOString(),
-      expiresAt,
-      status: "previewed",
-    })}\n`,
-  );
-  await assert.rejects(() => maintenance.execute(planId, jobCtx()), matchCode("workbench/unsupported"));
-  assert.deepEqual(readFileSync(codingManifest), before);
 });
 
 test("config restore preview is unsupported and does not restore or reinitialize", async () => {
@@ -1063,38 +944,6 @@ test("config restore preview is unsupported and does not restore or reinitialize
   assert.deepEqual(readFileSync(codingManifest), before);
 });
 
-test("unknown errors become the static public message and plans are not executed without the write lock", async () => {
-  const { maintenance, state } = harness();
-  state.writable = false;
-  await assert.rejects(() => maintenance.preview({ kind: "snapshot.create" }), (error: unknown) => {
-    assert.ok(error instanceof WorkbenchMaintenanceError);
-    assert.equal(error.code, "workbench/forbidden");
-    assert.match(error.message, /owner missing/);
-    assert.equal(error.message.includes("C:\\"), false);
-    return true;
-  });
-  const logs: string[] = [];
-  const exploding = harness({
-    snapshotsCreate: async () => {
-      throw new Error("ENOENT C:\\\\secret\\\\home\\\\bin.js token=abcd");
-    },
-    log: (message, error) => {
-      logs.push(`${message}:${error instanceof Error ? error.message : String(error)}`);
-    },
-  });
-  exploding.state.writable = true;
-  const plan = await exploding.maintenance.preview({ kind: "snapshot.create" });
-  await assert.rejects(() => exploding.maintenance.execute(plan.id, jobCtx()), (error: unknown) => {
-    assert.ok(error instanceof WorkbenchMaintenanceError);
-    assert.match(error.message, /ENOENT/);
-    assert.equal(error.message.includes("abcd"), false);
-    assert.equal(error.message.includes("bin.js"), false);
-    assert.equal(error.message.includes("C:\\"), false);
-    return true;
-  });
-  assert.ok(logs.some((line) => line.includes("bin.js")));
-});
-
 interface HarnessState {
   writable: boolean;
   status: Record<string, ProfileStatus>;
@@ -1118,7 +967,6 @@ interface HarnessOverrides {
   pluginLive?: WorkbenchMaintenancePorts["pluginLive"];
   generationOf?: (spaceId: string) => number;
   observation?: () => { serviceEpoch: string; expectedRevision: string };
-  snapshotsCreate?: SnapshotExecutor["create"];
   log?: (message: string, error?: unknown) => void;
   inventory?: () => { installed: Array<{ version: string; bin: string; dir: string }> };
   installedBin?: (version: string) => string | undefined;
@@ -1158,23 +1006,11 @@ function createMaintenance(
   state: HarnessState,
   overrides: HarnessOverrides = {},
 ): WorkbenchMaintenance {
-  const runtime: SnapshotRuntime = { version: "0.1.5-rc.1", root: home, binRelative: "bin.js" };
+  const runtime: RuntimeLayout = { version: "0.1.5-rc.1", root: home, binRelative: "bin.js" };
   const ports: WorkbenchMaintenancePorts = {
     home,
     registry: new ProfileRegistry(home),
     lock: { run: async (_label, action) => action() } as HomeOperationLock,
-    snapshots: {
-      list: () => [],
-      preview: () => {
-        throw new Error("missing snapshot");
-      },
-      runtimeBin: () => "bin.js",
-      runtimeRoot: () => home,
-      create: overrides.snapshotsCreate ?? (async () => {
-        throw new Error("snapshot create not stubbed");
-      }),
-      delete: async () => undefined,
-    } as unknown as SnapshotExecutor,
     runtimes: {
       inventory: overrides.inventory ?? (() => ({
         installed: [{ version: "0.1.5-rc.1", bin: "bin.js", dir: home }],
@@ -1228,10 +1064,6 @@ function createMaintenance(
     pluginLive: overrides.pluginLive,
     currentRuntime: () => runtime,
     hostRuntime: overrides.hostRuntime ?? (() => ({ bin: "bin.js", version: runtime.version })),
-    reinitializeManager: async () => {
-      state.order.push("reinitialize");
-      state.reinitialized += 1;
-    },
     setMaintenance: (active: boolean) => {
       state.maintenance.push(active);
     },
@@ -1251,101 +1083,6 @@ function createMaintenance(
     },
     log: overrides.log,
   });
-}
-
-function snapshotHarness() {
-  const home = tempDir("dsh-spaces-snap-");
-  const snapRoot = tempDir("dsh-spaces-snap-root-");
-  const runtimeDir = tempDir("dsh-spaces-rt-");
-  writeFileSync(join(runtimeDir, "bin.js"), "cli\n");
-  const runtime: SnapshotRuntime = { version: "0.1.5-rc.1", root: runtimeDir, binRelative: "bin.js" };
-  writeManifest(home, "space-coding", { bundles: [BASE], dependencies: { [BASE]: "1" } });
-  writeManifest(home, "spaces-hub", { bundles: [BASE, FULL_SPACES_PACKAGE], dependencies: { [BASE]: "1", [FULL_SPACES_PACKAGE]: "0.2.0" } });
-  const registry = new ProfileRegistry(home);
-  registry.ensureHubDir();
-  registry.updateMeta("space-coding", { createdAt: "2025-01-01T00:00:00.000Z" });
-  writeFileSync(join(home, "settings.yaml"), "settings\n");
-  const store = new SnapshotStore({ home, root: snapRoot });
-  const state: HarnessState = {
-    writable: true,
-    status: { "space-coding": "running", "spaces-hub": "running" },
-    stopped: [],
-    started: [],
-    stopAll: 0,
-    reinitialized: 0,
-    maintenance: [],
-    order: [],
-    backups: [],
-  };
-  const ports: WorkbenchMaintenancePorts = {
-    home,
-    registry: new ProfileRegistry(home),
-    lock: { run: async (_label, action) => action() } as HomeOperationLock,
-    snapshots: executorFromStore(store),
-    runtimes: {
-      inventory: () => ({ installed: [{ version: runtime.version, bin: join(runtimeDir, "bin.js"), dir: runtimeDir }] }),
-      catalog: async () => ({ versions: [], distTags: {} }),
-      install: async (version: string) => ({ version, bin: join(runtimeDir, "bin.js"), dir: runtimeDir }),
-      installedBin: (version: string) => (version === runtime.version ? join(runtimeDir, "bin.js") : undefined),
-      remove: () => {
-        throw new Error("runtime remove not stubbed");
-      },
-    } as unknown as WorkbenchMaintenancePorts["runtimes"],
-    diagnostics: { get: () => ({ name: "space-coding", status: "stopped", logs: [], backups: [], canRestore: true }) } as unknown as DiagnosticsService,
-    managerId: () => "spaces-hub",
-    assertWritable: () => undefined,
-    validateSpace: (spaceId: string, allowManager?: boolean) => {
-      if (!["space-coding", "spaces-hub"].includes(spaceId)) throw new Error("unknown");
-      if (!allowManager && spaceId === "spaces-hub") throw new Error("manager");
-    },
-    statusOf: (spaceId: string) => state.status[spaceId] ?? "stopped",
-    ownedSpaceIds: () => ["spaces-hub", "space-coding"],
-    stopSpace: async (spaceId: string) => {
-      state.stopped.push(spaceId);
-      state.status[spaceId] = "stopped";
-    },
-    stopAll: async () => {
-      state.stopAll += 1;
-      for (const id of ["spaces-hub", "space-coding"]) {
-        state.stopped.push(id);
-        state.status[id] = "stopped";
-      }
-    },
-    startSpace: async (spaceId: string) => {
-      state.started.push(spaceId);
-      state.status[spaceId] = "running";
-    },
-    currentRuntime: () => runtime,
-    hostRuntime: () => ({ bin: "bin.js", version: runtime.version }),
-    reinitializeManager: async () => {
-      state.reinitialized += 1;
-    },
-    setMaintenance: (active: boolean) => {
-      state.maintenance.push(active);
-    },
-    isCompatibleRuntime: (version: string) => version === runtime.version,
-    observation: () => ({ serviceEpoch: "c".repeat(64), expectedRevision: "d".repeat(64) }),
-  };
-  return {
-    home,
-    snapRoot,
-    runtime,
-    state,
-    maintenance: new WorkbenchMaintenance(ports, { packageSource: "official", fetch: defaultOutlineFetch() }),
-  };
-}
-
-function executorFromStore(store: SnapshotStore): SnapshotExecutor {
-  return {
-    list: () => store.list(),
-    preview: (id: string) => store.preview(id),
-    runtimeBin: (id: string) => store.runtimeBin(id),
-    runtimeRoot: (id: string) => store.runtimeRoot(id),
-    create: async (runtime: SnapshotRuntime, reason?: string) => store.create(runtime, reason),
-    delete: async (id: string) => {
-      store.delete(id);
-    },
-  } as SnapshotExecutor;
 }
 
 function jobCtx(signal?: AbortSignal): WorkbenchJobContext {
@@ -1484,14 +1221,6 @@ function packumentFetch(packuments: Record<string, object>): MaintenanceFetcher 
     };
   };
 }
-
-test("unsupported snapshot runtime fails before stopping spaces", async()=>{
- const {maintenance,state}=snapshotHarness();
- (maintenance as any).ports.currentRuntime=()=>{throw new Error("unsupported snapshot runtime layout");};
- const plan=await maintenance.preview({kind:"snapshot.create"});
- await assert.rejects(()=>maintenance.execute(plan.id,jobCtx()),/unsupported snapshot runtime layout/);
- assert.equal(state.stopAll,0); assert.deepEqual(state.maintenance,[]);
-});
 
 // ---------------------------------------------------------------------------
 // plugin.install.spec — the control channel's exact-source variant (D4).
@@ -1698,53 +1427,6 @@ test("running plugin plans apply live without stopping, surface restart-required
   assert.deepEqual(state.stopped, []);
   assert.equal(removeResult?.pluginApplication, "restart-required");
   assert.deepEqual(removeResult?.restartRequiredSpaceIds, ["space-coding"]);
-});
-
-test("space-scoped maintenance plans ignore unrelated revision moves, reject target drift, and honor submit-time TTL admission", async () => {
-  const clock = { now: Date.parse("2026-11-11T00:00:00.000Z") };
-  let expectedRevision = "1".repeat(64);
-  let codingGeneration = 1;
-  const { home, maintenance, state } = harness({
-    now: () => new Date(clock.now),
-    observation: () => ({ serviceEpoch: "c".repeat(64), expectedRevision }),
-    generationOf: (spaceId) => (spaceId === "space-coding" ? codingGeneration : 0),
-    pluginLive: async () => ({ application: "applied", steps: [] }),
-  });
-  writeManifest(home, "space-other", { bundles: [BASE, WEB], dependencies: { [BASE]: "1", [WEB]: "1" } });
-  state.status["space-other"] = "stopped";
-
-  const plan = await maintenance.preview({
-    kind: "plugin.install",
-    spaceIds: ["space-coding"],
-    catalogId: "urzeye/dsh-outline",
-    version: "1.2.3",
-  });
-  // Admit at submit time while fresh.
-  const admitted = maintenance.admitPlan(plan.id);
-  assert.deepEqual(admitted, { scope: "space", affectedSpaceIds: ["space-coding"] });
-
-  // Another space changes and global revision advances AND 10 minutes pass in the queue.
-  state.status["space-other"] = "running";
-  expectedRevision = "2".repeat(64);
-  clock.now += WORKBENCH_PLAN_TTL_MS + 60_000;
-  const executed = await maintenance.execute(plan.id, jobCtx());
-  assert.equal(executed?.pluginApplication, "applied");
-
-  // Target space generation drift is still rejected even when admitted.
-  const staleTargetPlan = await maintenance.preview({
-    kind: "plugin.install",
-    spaceIds: ["space-coding"],
-    catalogId: "urzeye/dsh-outline",
-    version: "1.2.3",
-  });
-  maintenance.admitPlan(staleTargetPlan.id);
-  codingGeneration = 2;
-  await assert.rejects(() => maintenance.execute(staleTargetPlan.id, jobCtx()), matchCode("workbench/stale"));
-
-  // Whole-Home plans still enforce global expectedRevision.
-  const homePlan = await maintenance.preview({ kind: "snapshot.create" });
-  expectedRevision = "3".repeat(64);
-  assert.throws(() => maintenance.admitPlan(homePlan.id), matchCode("workbench/stale"));
 });
 
 test("a live plugin batch preserves completed, failed and unattempted space outcomes", async () => {

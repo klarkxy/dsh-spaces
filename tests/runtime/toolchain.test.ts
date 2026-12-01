@@ -27,10 +27,10 @@ test("findNodeDir locates a supported nested windows node distribution", () => {
   assert.equal(findNodeDir(root), nested);
 });
 
-test("findNodeDir accepts Node 24.21 without replacing it and ignores older Node 24", () => {
+test("findNodeDir accepts Node 24.21 without replacing it and ignores Node 24 below the floor", () => {
   const root = mkdtempSync(join(tmpdir(), "dsh-toolchain-"));
   temps.push(root);
-  const old = join(root, "node", "node-v24.20.0-win-x64");
+  const old = join(root, "node", "node-v24.8.0-win-x64");
   const supported = join(root, "node", "node-v24.21.0-win-x64");
   for (const dir of [old, supported]) {
     mkdirSync(dir, { recursive: true });

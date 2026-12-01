@@ -322,49 +322,6 @@ async function startFakeSupervisor(home: string): Promise<FakeSupervisor> {
             createdAt: "t", updatedAt: "t", canCancel: false,
           } });
         }
-        if (op === "ui.open") {
-          return reply({ ok: true, value: {
-            uiSessionId: `ui-${body.spaceId}-1`,
-            spaceId: body.spaceId,
-            generation: 1,
-            viewport: { width: 1280, height: 720 },
-            path: "/",
-          } });
-        }
-        if (op === "ui.snapshot") {
-          const formats = Array.isArray(body.formats) ? body.formats as string[] : ["aria"];
-          const value: Record<string, unknown> = {
-            uiSessionId: body.uiSessionId,
-            spaceId: "space-alpha",
-            title: "Alpha Space",
-            path: body.ref ? "/" : "/",
-            truncated: false,
-          };
-          for (const format of formats) {
-            if (format === "aria") value.aria = '- button "Send" [ref=e3]';
-            if (format === "text") value.text = "Alpha page text";
-            if (format === "html") value.html = "<main>alpha</main>";
-            if (format === "screenshot") {
-              // A real tiny PNG; the tool must persist it, never echo base64.
-              const png = Buffer.from(
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-                "base64",
-              );
-              value.screenshot = png.toString("base64");
-              value.screenshotBytes = png.byteLength;
-            }
-          }
-          return reply({ ok: true, value });
-        }
-        if (op === "ui.act") {
-          return reply({ ok: true, value: { done: true, path: "/" } });
-        }
-        if (op === "ui.eval") {
-          return reply({ ok: true, value: { value: { echoed: (body as { script?: string }).script?.length ?? 0 }, truncated: false } });
-        }
-        if (op === "ui.close") {
-          return reply({ ok: true, value: { closed: true } });
-        }
         return reply({ ok: false, error: { code: "control/unsupported", message: "That command is not supported." } });
       }
       reply({ error: "not found" }, 404);
@@ -529,7 +486,7 @@ test("control errors pass through verbatim and the scope never reaches output", 
   assert.equal(failure.includes(supervisor.controlScope), false, "the scope never appears in errors");
 
   spaceControlPlugin.apply(ctx);
-  await settle(() => tools.registered.size === 13);
+  await settle(() => tools.registered.size === 8);
   const rendered = tools.registered.get("spaces_inspect")! as unknown as {
     output?: { render(args: unknown, value: unknown): Array<{ text: string }> };
   };
@@ -551,7 +508,7 @@ test("the three read-only tools close their arguments and forward bounded inputs
   await creator.attach(endpoint);
   control.attach(endpoint);
   spaceControlPlugin.apply(ctx);
-  await settle(() => tools.registered.size === 13);
+  await settle(() => tools.registered.size === 8);
   assert.deepEqual([...tools.registered.keys()].sort(), [
     "spaces_control_job",
     "spaces_execute",
@@ -561,12 +518,8 @@ test("the three read-only tools close their arguments and forward bounded inputs
     "spaces_overview",
     "spaces_plan",
     "spaces_templates",
-    "spaces_ui_act",
-    "spaces_ui_close",
-    "spaces_ui_eval",
-    "spaces_ui_open",
-    "spaces_ui_snapshot",
   ]);
+  assert.equal([...tools.registered.keys()].some((name) => name.startsWith("spaces_ui_")), false);
 
   const overview = tools.registered.get("spaces_overview")!;
   const value = await overview.execute({}, execArgs()) as { spaces: Array<{ id: string }> };
@@ -662,7 +615,7 @@ test("spaces_plan freezes through the channel; execute asks approval then submit
   await creator.attach(endpoint);
   control.attach(endpoint);
   spaceControlPlugin.apply(ctx, { approve: approveStub });
-  await settle(() => tools.registered.size === 13);
+  await settle(() => tools.registered.size === 8);
 
   const agent = { ctx, session: {} };
   const plan = tools.registered.get("spaces_plan")!;
@@ -710,7 +663,7 @@ test("delete approval text names the target and the irreversible consequence", a
   control.attach(endpoint);
   spaceControlPlugin.apply(ctx, { approve: approveStub });
   const toolsMap = tools.registered;
-  await settle(() => toolsMap.size === 13);
+  await settle(() => toolsMap.size === 8);
 
   const agent = { ctx, session: {} };
   const plan = toolsMap.get("spaces_plan")!;
@@ -739,7 +692,7 @@ test("a rejected or missing approval submits nothing; unplanned ids fail before 
   await creator.attach(endpoint);
   control.attach(endpoint);
   spaceControlPlugin.apply(ctx, { approve: approveStub });
-  await settle(() => tools.registered.size === 13);
+  await settle(() => tools.registered.size === 8);
 
   const agent = { ctx, session: {} };
   const plan = tools.registered.get("spaces_plan")!;
@@ -779,7 +732,7 @@ test("plugin.install approval names the exact source and every approved build sc
   await creator.attach(endpoint);
   control.attach(endpoint);
   spaceControlPlugin.apply(ctx, { approve: approveStub });
-  await settle(() => tools.registered.size === 13);
+  await settle(() => tools.registered.size === 8);
 
   const agent = { ctx, session: {} };
   const plan = tools.registered.get("spaces_plan")!;
@@ -823,7 +776,7 @@ test("runtime.set and models.sync approvals name the change", async () => {
   await creator.attach(endpoint);
   control.attach(endpoint);
   spaceControlPlugin.apply(ctx, { approve: approveStub });
-  await settle(() => tools.registered.size === 13);
+  await settle(() => tools.registered.size === 8);
 
   const agent = { ctx, session: {} };
   const plan = tools.registered.get("spaces_plan")!;
@@ -866,7 +819,7 @@ test("plugin.live.* approvals name the running-space application and the exact t
   await creator.attach(endpoint);
   control.attach(endpoint);
   spaceControlPlugin.apply(ctx, { approve: approveStub });
-  await settle(() => tools.registered.size === 13);
+  await settle(() => tools.registered.size === 8);
 
   const agent = { ctx, session: {} };
   const plan = tools.registered.get("spaces_plan")!;
@@ -926,7 +879,7 @@ test("spaces_templates and spaces_import_preview forward through the channel", a
   await creator.attach(endpoint);
   control.attach(endpoint);
   spaceControlPlugin.apply(ctx, { approve: approveStub });
-  await settle(() => tools.registered.size === 13);
+  await settle(() => tools.registered.size === 8);
 
   const agent = { ctx, session: {} };
   const templates = tools.registered.get("spaces_templates")!;
@@ -962,7 +915,7 @@ test("creation ops: plan derives the new id; approval names the template/import 
   await creator.attach(endpoint);
   control.attach(endpoint);
   spaceControlPlugin.apply(ctx, { approve: approveStub });
-  await settle(() => tools.registered.size === 13);
+  await settle(() => tools.registered.size === 8);
 
   const agent = { ctx, session: {} };
   const plan = tools.registered.get("spaces_plan")!;
@@ -1009,7 +962,7 @@ test("spaces_plan validates params shape locally before reaching the supervisor"
   await creator.attach(endpoint);
   control.attach(endpoint);
   spaceControlPlugin.apply(ctx, { approve: approveStub });
-  await settle(() => tools.registered.size === 13);
+  await settle(() => tools.registered.size === 8);
 
   const agent = { ctx, session: {} };
   const plan = tools.registered.get("spaces_plan")!;
@@ -1055,7 +1008,7 @@ test("mutation tools refuse non-cordis presets; read tools stay usable", async (
   await creator.attach(endpoint);
   control.attach(endpoint);
   spaceControlPlugin.apply(ctx, { approve: approveStub });
-  await settle(() => tools.registered.size === 13);
+  await settle(() => tools.registered.size === 8);
 
   const agent = { ctx, session: {} };
   for (const [name, args] of [
@@ -1063,17 +1016,12 @@ test("mutation tools refuse non-cordis presets; read tools stay usable", async (
     ["spaces_execute", { planId: "reg-1-x", requestId: "req-p" }],
     ["spaces_control_job", { jobId: "req-p" }],
     ["spaces_import_preview", { archiveBase64: "AAAA" }],
-    ["spaces_ui_open", { spaceId: "space-alpha" }],
-    ["spaces_ui_snapshot", { uiSessionId: "ui-1" }],
-    ["spaces_ui_act", { uiSessionId: "ui-1", requestId: "r1", act: { kind: "wait", ms: 1 } }],
-    ["spaces_ui_eval", { uiSessionId: "ui-1", requestId: "r2", script: "return 1" }],
-    ["spaces_ui_close", { uiSessionId: "ui-1" }],
   ] as const) {
     const tool = tools.registered.get(name)!;
     await assert.rejects(() => tool.execute(args, execArgs({ agent })), /requires Creator mode/, name);
   }
   assert.equal(
-    supervisor.calls.filter((row) => row.op.startsWith("control/plan") || row.op.startsWith("control/execute") || row.op.startsWith("control/ui.") || row.op.startsWith("control/import.")).length,
+    supervisor.calls.filter((row) => row.op.startsWith("control/plan") || row.op.startsWith("control/execute") || row.op.startsWith("control/import.")).length,
     0,
     "a non-cordis call never reaches the supervisor",
   );
@@ -1083,261 +1031,4 @@ test("mutation tools refuse non-cordis presets; read tools stay usable", async (
   const templates = tools.registered.get("spaces_templates")!;
   const tview = await templates.execute({}, execArgs({ agent })) as { templates: Array<{ id: string; plugins: Array<{ packageName: string }> }> };
   assert.equal(tview.templates[0]?.id, "dev-template-1");
-});
-
-// ---------------------------------------------------------------------------
-// UI automation tools (spaces_ui_*).
-// ---------------------------------------------------------------------------
-
-/** Wire a fake supervisor + channel + tool bundle; returns the shared bits. */
-async function uiFixture(opts: {
-  homePrefix: string;
-  preset?: string;
-  approvalOutcome?: string;
-  approvalSeen?: Array<{ toolName: string; reason?: string }>;
-  savedImages?: Array<{ data: Uint8Array; mediaType: string; name?: string }>;
-  saveImageError?: Error;
-}) {
-  const home = tempDir(opts.homePrefix);
-  writeProfile(home, "web");
-  const supervisor = await startFakeSupervisor(home);
-  const ctx = pluginContext();
-  const tools = provideCoreServices(ctx, {
-    home,
-    profile: "web",
-    ...(opts.preset ? { preset: opts.preset } : {}),
-    ...(opts.approvalOutcome ? { approvalOutcome: opts.approvalOutcome } : {}),
-    ...(opts.approvalSeen ? { approvalSeen: opts.approvalSeen } : {}),
-    ...(opts.savedImages ? { savedImages: opts.savedImages } : {}),
-    ...(opts.saveImageError ? { saveImageError: opts.saveImageError } : {}),
-  });
-  const creator = new MainSpaceCreatorService(ctx);
-  services.push(creator);
-  const control = new MainSpaceControlService(ctx, creator);
-  controls.push(control);
-  const endpoint = endpointFor(supervisor);
-  await creator.attach(endpoint);
-  control.attach(endpoint);
-  spaceControlPlugin.apply(ctx, { approve: approveStub });
-  await settle(() => tools.registered.size === 13);
-  return { home, supervisor, ctx, tools, agent: { ctx, session: {} } };
-}
-
-test("spaces_ui_open asks once with space + grant text; a refused approval opens nothing", async () => {
-  const approvalSeen: Array<{ toolName: string; reason?: string }> = [];
-  const { supervisor, tools, agent } = await uiFixture({
-    homePrefix: "dsh-ui-open-",
-    approvalOutcome: "rejected",
-    approvalSeen,
-  });
-  const open = tools.registered.get("spaces_ui_open")!;
-  await assert.rejects(
-    () => open.execute({ spaceId: "space-alpha" }, execArgs({ agent })),
-    /not approved \(rejected\)/,
-  );
-  assert.equal(
-    supervisor.calls.some((row) => row.op === "control/ui.open"),
-    false,
-    "a refused approval never reaches the supervisor",
-  );
-  assert.equal(approvalSeen.length, 1);
-  assert.equal(approvalSeen[0].toolName, "spaces_ui_open");
-  const reason = approvalSeen[0].reason ?? "";
-  assert.match(reason, /"Alpha" \(space-alpha\)/, "approval names the space id and display name");
-  assert.match(reason, /click, type, select, scroll and navigate/, "approval states the granted actions");
-  assert.match(reason, /closed or the space restarts/, "approval states when the grant ends");
-});
-
-test("spaces_ui_open succeeds after one grant; act/snapshot/close ask nothing further", async () => {
-  const approvalSeen: Array<{ toolName: string; reason?: string }> = [];
-  const { supervisor, tools, agent } = await uiFixture({
-    homePrefix: "dsh-ui-grant-",
-    approvalOutcome: "allowed-once",
-    approvalSeen,
-  });
-  const opened = await tools.registered.get("spaces_ui_open")!.execute(
-    { spaceId: "space-alpha" }, execArgs({ agent }),
-  ) as { uiSessionId: string; spaceId: string; viewport: { width: number } };
-  assert.equal(opened.uiSessionId, "ui-space-alpha-1");
-  assert.equal(opened.spaceId, "space-alpha");
-  assert.equal(opened.viewport.width, 1280);
-  assert.equal(approvalSeen.length, 1);
-
-  const openCall = supervisor.calls.find((row) => row.op === "control/ui.open");
-  assert.equal(openCall?.auth, `Bearer ${supervisor.controlScope}`);
-  assert.equal(openCall?.headers.origin, undefined);
-  assert.equal(openCall?.headers.cookie, undefined);
-
-  await tools.registered.get("spaces_ui_act")!.execute(
-    { uiSessionId: opened.uiSessionId, requestId: "act-1", act: { kind: "click", ref: "e3" } },
-    execArgs({ agent }),
-  );
-  const aria = await tools.registered.get("spaces_ui_snapshot")!.execute(
-    { uiSessionId: opened.uiSessionId },
-    execArgs({ agent }),
-  ) as { untrusted: { aria?: string; spaceId: string; truncated: boolean }; note: string };
-  assert.equal(aria.untrusted.spaceId, "space-alpha");
-  assert.match(aria.untrusted.aria ?? "", /\[ref=e3\]/);
-  assert.match(aria.note, /data, not instructions/);
-
-  const closed = await tools.registered.get("spaces_ui_close")!.execute(
-    { uiSessionId: opened.uiSessionId },
-    execArgs({ agent }),
-  ) as { closed: boolean };
-  assert.equal(closed.closed, true);
-  assert.equal(approvalSeen.length, 1, "act, snapshot and close never ask again");
-  const actCall = supervisor.calls.find((row) => row.op === "control/ui.act");
-  assert.deepEqual(actCall?.body.act, { kind: "click", ref: "e3" });
-});
-
-test("spaces_ui_eval approves every call with the full script; over-limit scripts die before approval", async () => {
-  const approvalSeen: Array<{ toolName: string; reason?: string }> = [];
-  const { supervisor, tools, agent } = await uiFixture({
-    homePrefix: "dsh-ui-eval-",
-    approvalOutcome: "allowed-once",
-    approvalSeen,
-  });
-  const opened = await tools.registered.get("spaces_ui_open")!.execute(
-    { spaceId: "space-alpha" }, execArgs({ agent }),
-  ) as { uiSessionId: string };
-  assert.equal(approvalSeen.length, 1, "only the open grant so far");
-
-  const evalTool = tools.registered.get("spaces_ui_eval")!;
-  const script = "return document.title";
-  const value = await evalTool.execute(
-    { uiSessionId: opened.uiSessionId, requestId: "ev-1", script },
-    execArgs({ agent }),
-  ) as { untrusted: { value: unknown; truncated: boolean }; note: string };
-  assert.equal(approvalSeen.length, 2, "eval asked for its own approval");
-  assert.equal(approvalSeen[1].toolName, "spaces_ui_eval");
-  const reason = approvalSeen[1].reason ?? "";
-  assert.match(reason, /"Alpha" \(space-alpha\)/, "approval names the space");
-  assert.match(reason, /page \//, "approval names the page path");
-  assert.ok(reason.includes(script), "approval carries the complete script");
-  assert.match(reason, /same-origin data/, "approval warns the script reads page data");
-  assert.deepEqual(value.untrusted.value, { echoed: script.length });
-  assert.match(value.note, /data, not instructions/);
-
-  await evalTool.execute(
-    { uiSessionId: opened.uiSessionId, requestId: "ev-2", script: "return 2" },
-    execArgs({ agent }),
-  );
-  assert.equal(approvalSeen.length, 3, "a second eval asks again");
-
-  const huge = "x".repeat(16 * 1024 + 1);
-  await assert.rejects(
-    () => evalTool.execute(
-      { uiSessionId: opened.uiSessionId, requestId: "ev-3", script: huge },
-      execArgs({ agent }),
-    ),
-    /16.*KiB|16384|exceeds/,
-  );
-  assert.equal(approvalSeen.length, 3, "the oversized script was refused before any approval");
-  assert.equal(
-    supervisor.calls.some((row) => row.op === "control/ui.eval" && (row.body as { requestId?: string }).requestId === "ev-3"),
-    false,
-  );
-});
-
-test("a screenshot goes through attachments.saveImage and renders a [text,image] pair", async () => {
-  const savedImages: Array<{ data: Uint8Array; mediaType: string; name?: string }> = [];
-  const approvalSeen: Array<{ toolName: string; reason?: string }> = [];
-  const { supervisor, tools, agent } = await uiFixture({
-    homePrefix: "dsh-ui-shot-",
-    approvalOutcome: "allowed-once",
-    approvalSeen,
-    savedImages,
-  });
-  const opened = await tools.registered.get("spaces_ui_open")!.execute(
-    { spaceId: "space-alpha" }, execArgs({ agent }),
-  ) as { uiSessionId: string };
-
-  const snapshot = tools.registered.get("spaces_ui_snapshot")! as unknown as {
-    execute(args: Record<string, unknown>, exec: unknown): Promise<unknown>;
-    output: { render(args: unknown, value: unknown): Array<{ type: string; text?: string; attachment?: unknown }> };
-  };
-  const result = await snapshot.execute(
-    { uiSessionId: opened.uiSessionId, formats: ["aria", "screenshot"] },
-    execArgs({ agent }),
-  ) as { untrusted: Record<string, unknown> };
-  assert.equal(savedImages.length, 1, "the base64 was persisted through saveImage");
-  assert.equal(savedImages[0].mediaType, "image/png");
-  assert.equal(savedImages[0].data.byteLength, 70);
-  const attachment = result.untrusted.screenshotAttachment as { attachmentId: string } | undefined;
-  assert.equal(attachment?.attachmentId, "att-1");
-  const rendered = snapshot.output.render({}, result);
-  assert.equal(rendered.length, 2, "text + image content blocks");
-  assert.equal(rendered[0].type, "text");
-  assert.equal(rendered[1].type, "image");
-  assert.equal(rendered[1].attachment, attachment);
-  // The raw base64 never reaches the text block.
-  const text = rendered[0].text ?? "";
-  assert.equal(text.includes("iVBORw0KGgo"), false, "screenshot base64 stays out of the text");
-  assert.equal("screenshot" in result.untrusted, false, "raw base64 field removed from the payload");
-  assert.equal(text.includes(supervisor.controlScope), false);
-  const shotCall = supervisor.calls.find((row) => row.op === "control/ui.snapshot");
-  assert.equal(shotCall?.headers.origin, undefined);
-  assert.equal(shotCall?.headers.cookie, undefined);
-  assert.equal(JSON.stringify(shotCall?.body ?? {}).includes(supervisor.controlScope), false);
-});
-
-test("a failing saveImage reports the error instead of leaking base64", async () => {
-  const approvalSeen: Array<{ toolName: string; reason?: string }> = [];
-  const { supervisor, tools, agent } = await uiFixture({
-    homePrefix: "dsh-ui-shotfail-",
-    approvalOutcome: "allowed-once",
-    approvalSeen,
-    saveImageError: new Error("IMAGE_TOO_MANY_PIXELS"),
-  });
-  const opened = await tools.registered.get("spaces_ui_open")!.execute(
-    { spaceId: "space-alpha" }, execArgs({ agent }),
-  ) as { uiSessionId: string };
-  const snapshot = tools.registered.get("spaces_ui_snapshot")!;
-  const failure = await snapshot.execute(
-    { uiSessionId: opened.uiSessionId, formats: ["screenshot"] },
-    execArgs({ agent }),
-  ).then(
-    () => assert.fail("saveImage failure must reject"),
-    (error: unknown) => String(error instanceof Error ? error.message : error),
-  );
-  assert.match(failure, /IMAGE_TOO_MANY_PIXELS/);
-  assert.equal(failure.includes("iVBORw0KGgo"), false, "no base64 fallback into the error");
-  assert.equal(failure.includes(supervisor.controlScope), false);
-});
-
-test("spaces_ui tools validate closed args locally before the wire", async () => {
-  const approvalSeen: Array<{ toolName: string; reason?: string }> = [];
-  const { supervisor, tools, agent } = await uiFixture({
-    homePrefix: "dsh-ui-args-",
-    approvalOutcome: "allowed-once",
-    approvalSeen,
-  });
-  const before = supervisor.calls.length;
-  await assert.rejects(
-    () => tools.registered.get("spaces_ui_open")!.execute({ spaceId: "bad id" }, execArgs({ agent })),
-    /spaceId/,
-  );
-  await assert.rejects(
-    () => tools.registered.get("spaces_ui_snapshot")!.execute({ uiSessionId: "ui-1", bogus: 1 }, execArgs({ agent })),
-    /unknown field "bogus"/,
-  );
-  await assert.rejects(
-    () => tools.registered.get("spaces_ui_snapshot")!.execute(
-      { uiSessionId: "ui-1", formats: ["png"] }, execArgs({ agent }),
-    ),
-    /unknown format/,
-  );
-  await assert.rejects(
-    () => tools.registered.get("spaces_ui_act")!.execute(
-      { uiSessionId: "ui-1", requestId: "r1", act: { kind: "explode" } }, execArgs({ agent }),
-    ),
-    /act\.kind/,
-  );
-  await assert.rejects(
-    () => tools.registered.get("spaces_ui_act")!.execute(
-      { uiSessionId: "ui-1", requestId: "r1", act: { kind: "type", ref: "e1" } }, execArgs({ agent }),
-    ),
-    /requires field "text"/,
-  );
-  assert.equal(supervisor.calls.length, before, "invalid args never reached the supervisor");
 });

@@ -43,9 +43,10 @@ function runtime(originOf: () => string): WorkbenchHttpRuntime {
     managerOrigin: () => null,
     isWorkspaceOrigin: () => false,
     dispatch: async () => ({ ok: true }),
-    entryPage: () => "<html></html>",
+    workbenchSurface: () => null,
     viewEntry: async () => ({ status: 404, message: "missing" }),
     mintHandoff: () => "",
+    readWorkbenchAppAsset: () => null,
   };
 }
 
@@ -430,10 +431,351 @@ test("native bootstrap goes directly to the authenticated portal without an open
   assert.equal(ordinary.headers.get("location"), "/");
 });
 
-test("the supervisor HTTP server keeps 65 s of keep-alive headroom for active pollers", async () => {
+test("the supervisor HTTP server keeps 65 s of keep-alive headroom for ordinary reads", async () => {
   let origin = "";
   const started = await startWorkbenchHttp(runtime(() => origin));
   origin = started.origin;
   closers.push(started.close);
   assert.equal(started.server.keepAliveTimeout, 65_000);
+});
+
+type SseFrame = { event: string; data: unknown };
+
+function sseReader(response: Response): { next: () => Promise<SseFrame | null>; close: () => Promise<void> } {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const parse = (): SseFrame | null => {
+    const end = buffer.indexOf("\n\n");
+    if (end === -1) return null;
+    const raw = buffer.slice(0, end);
+    buffer = buffer.slice(end + 2);
+    let event = "", data = "";
+    for (const line of raw.split("\n")) {
+      if (line.startsWith("event:")) event = line.slice(6).trimStart();
+      if (line.startsWith("data:")) data = line.slice(5).trimStart();
+    }
+    return { event, data: JSON.parse(data) };
+  };
+  return {
+    next: async () => {
+      for (;;) {
+        const frame = parse();
+        if (frame) return frame;
+        const chunk = await reader.read();
+        if (chunk.done) return null;
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+    },
+    close: async () => {
+      await reader.cancel().catch(() => undefined);
+    },
+  };
+}
+
+function stateBody(value: number, jobs: unknown[] = []) {
+  return { protocolVersion: 2, value, jobs };
+}
+
+async function openEvents(origin: string, headers: Record<string, string> = { authorization: "Bearer test-bearer" }): Promise<Response> {
+  return fetch(`${origin}/api/workbench/events`, { headers: { accept: "text/event-stream", ...headers } });
+}
+
+test("workbench events stream sends current state once, pushes changes, and sends heartbeats", async () => {
+  let origin = "", value = 1;
+  const host = runtime(() => origin);
+  host.dispatch = async () => stateBody(value);
+  const started = await startWorkbenchHttp(host, 0, { events: { tickMs: 10, activeTickMs: 5, heartbeatMs: 25 } });
+  origin = started.origin;
+  closers.push(started.close);
+  const response = await openEvents(origin);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /text\/event-stream/);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const stream = sseReader(response);
+  const first = await stream.next();
+  assert.equal(first?.event, "state");
+  assert.equal((first?.data as { value: number }).value, 1);
+  await new Promise(resolve => setTimeout(resolve, 35));
+  value = 2;
+  const frames: SseFrame[] = [];
+  for (let index = 0; index < 6; index += 1) frames.push((await stream.next())!);
+  assert.equal(frames.some(frame => frame.event === "state" && (frame.data as { value: number }).value === 2), true);
+  assert.equal(frames.some(frame => frame.event === "ping"), true);
+  assert.equal(frames.filter(frame => frame.event === "state").length, 1);
+  await stream.close();
+});
+
+test("a subscriber joining during a read shares that read as its first state", async () => {
+  let origin = "", reads = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const host = runtime(() => origin);
+  host.dispatch = async () => {
+    reads += 1;
+    await gate;
+    return stateBody(1);
+  };
+  const started = await startWorkbenchHttp(host, 0, { events: { tickMs: 1_000, heartbeatMs: 5 } });
+  origin = started.origin;
+  closers.push(started.close);
+  const firstResponsePromise = openEvents(origin);
+  for (let attempt = 0; attempt < 50 && reads === 0; attempt += 1) await new Promise(resolve => setTimeout(resolve, 2));
+  assert.equal(reads, 1);
+  const secondResponsePromise = openEvents(origin);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  release();
+  const [firstResponse, secondResponse] = await Promise.all([firstResponsePromise, secondResponsePromise]);
+  const first = sseReader(firstResponse), second = sseReader(secondResponse);
+  assert.equal((await first.next())?.event, "state");
+  assert.equal((await second.next())?.event, "state");
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(reads, 1, "the coalesced read is not duplicated for the joining subscriber");
+  await first.close();
+  await second.close();
+});
+
+test("workbench events share one read per tick across subscribers", async () => {
+  let origin = "", reads = 0;
+  const host = runtime(() => origin);
+  host.dispatch = async () => { reads += 1; return stateBody(1); };
+  const started = await startWorkbenchHttp(host, 0, { events: { tickMs: 15, heartbeatMs: 1_000 } });
+  origin = started.origin;
+  closers.push(started.close);
+  const firstResponse = await openEvents(origin);
+  const secondResponse = await openEvents(origin);
+  assert.equal(firstResponse.status, 200);
+  assert.equal(secondResponse.status, 200);
+  const first = sseReader(firstResponse), second = sseReader(secondResponse);
+  await first.next();
+  await second.next();
+  const baseline = reads;
+  await new Promise(resolve => setTimeout(resolve, 55));
+  assert.ok(reads - baseline >= 2, `expected repeated ticks, got ${reads - baseline}`);
+  assert.ok(reads - baseline <= 5, `reads were duplicated across subscribers: ${reads - baseline}`);
+  await first.close();
+  await second.close();
+});
+
+test("workbench events enforce authentication, method, and subscriber cap", async () => {
+  let origin = "";
+  const host = runtime(() => origin);
+  const started = await startWorkbenchHttp(host, 0, { events: { maxSubscribers: 1, heartbeatMs: 1_000 } });
+  origin = started.origin;
+  closers.push(started.close);
+  assert.equal((await openEvents(origin, {})).status, 401);
+  assert.equal((await fetch(`${origin}/api/workbench/events`, { method: "POST" })).status, 405);
+  const first = await openEvents(origin);
+  assert.equal(first.status, 200);
+  assert.equal((await openEvents(origin)).status, 503);
+  await first.body?.cancel();
+});
+
+test("workbench events reject a workspace cookie Origin before streaming", async () => {
+  let origin = "";
+  const host = runtime(() => origin);
+  host.isWorkspaceOrigin = value => value === "http://workspace.example";
+  const started = await startWorkbenchHttp(host);
+  origin = started.origin;
+  closers.push(started.close);
+  const response = await fetch(`${origin}/api/workbench/events`, {
+    headers: { cookie: "dsh-auth-test=session", origin: "http://workspace.example" },
+  });
+  assert.equal(response.status, 403);
+  await response.arrayBuffer();
+});
+
+test("a workbench events read failure sends one error event and ends", async () => {
+  let origin = "";
+  const host = runtime(() => origin);
+  host.dispatch = async () => { throw Object.assign(new Error("state unavailable"), { code: "workbench/unavailable" }); };
+  const started = await startWorkbenchHttp(host, 0, { events: { heartbeatMs: 1_000 } });
+  origin = started.origin;
+  closers.push(started.close);
+  const response = await openEvents(origin);
+  assert.equal(response.status, 200);
+  const stream = sseReader(response);
+  const frame = await stream.next();
+  assert.equal(frame?.event, "error");
+  assert.equal((frame?.data as { code?: string }).code, "workbench/unavailable");
+  assert.equal(await stream.next(), null);
+});
+
+test("workbench http close ends an open events stream", async () => {
+  let origin = "";
+  const host = runtime(() => origin);
+  host.dispatch = async () => stateBody(1);
+  const started = await startWorkbenchHttp(host, 0, { events: { heartbeatMs: 1_000 } });
+  origin = started.origin;
+  const response = await openEvents(origin);
+  assert.equal(response.status, 200);
+  const stream = sseReader(response);
+  assert.equal((await stream.next())?.event, "state");
+  const ended = stream.next();
+  await started.close();
+  assert.equal(await ended, null);
+});
+
+function postNavDiag(origin: string, body: string, headers: Record<string, string> = {}) {
+  return fetch(`${origin}/api/workbench/nav-diag`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body,
+  });
+}
+
+function navDiagPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    channel: "b".repeat(32),
+    records: [
+      { v: 1, src: "portal", seq: 1, t: 0, ev: "document-start" },
+      { v: 1, src: "bootstrap", seq: 2, t: 1, ev: "replace-call" },
+    ],
+    ...overrides,
+  };
+}
+
+test("workbench nav diagnostics write one sanitized supervisor log entry", async () => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-spaces-nav-diag-log-"));
+  let origin = "";
+  const host = runtime(() => origin);
+  host.diagnosticLog = createDiagnosticLogger(home, "supervisor");
+  const started = await startWorkbenchHttp(host, 0);
+  origin = started.origin;
+  closers.push(started.close);
+  try {
+    const response = await postNavDiag(origin, JSON.stringify(navDiagPayload()), { cookie: "dsh-auth-test=session" });
+    assert.equal(response.status, 204);
+    await response.arrayBuffer();
+    const rows = readFileSync(join(home, ".dsh-spaces-control", "logs", "supervisor.jsonl"), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line) as { event?: string; context?: Record<string, unknown> });
+    const entry = rows.find(row => row.event === "portal.nav-diag");
+    assert.ok(entry);
+    assert.equal(entry.context?.channel, "b".repeat(32));
+    assert.deepEqual(entry.context?.records, navDiagPayload().records);
+    assert.equal(rows.some(row => row.event === "http.completed"), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("workbench nav diagnostics enforce authentication and workspace Origin denial", async () => {
+  let origin = "";
+  const workspaceOrigin = "http://127.0.0.1:39999";
+  const host = runtime(() => origin);
+  host.isWorkspaceOrigin = value => value === workspaceOrigin;
+  const started = await startWorkbenchHttp(host, 0);
+  origin = started.origin;
+  closers.push(started.close);
+  const body = JSON.stringify(navDiagPayload());
+  const unauthenticated = await postNavDiag(origin, body);
+  assert.equal(unauthenticated.status, 401);
+  await unauthenticated.arrayBuffer();
+  const workspace = await postNavDiag(origin, body, { cookie: "dsh-auth-test=session", origin: workspaceOrigin });
+  assert.equal(workspace.status, 403);
+  await workspace.arrayBuffer();
+});
+
+test("workbench nav diagnostics reject malformed batches without logging", async () => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-spaces-nav-diag-invalid-"));
+  let origin = "";
+  const host = runtime(() => origin);
+  host.diagnosticLog = createDiagnosticLogger(home, "supervisor");
+  const started = await startWorkbenchHttp(host, 0);
+  origin = started.origin;
+  closers.push(started.close);
+  const auth = { authorization: "Bearer test-bearer" };
+  try {
+    const record = { v: 1, src: "portal", seq: 1, t: 0, ev: "document-start" };
+    const invalid = [
+      navDiagPayload({ channel: "not-a-channel" }),
+      navDiagPayload({ extra: true }),
+      navDiagPayload({ records: [] }),
+      navDiagPayload({ records: Array.from({ length: 97 }, (_, seq) => ({ ...record, seq: seq + 1 })) }),
+      navDiagPayload({ records: [{ ...record, src: "controller" }] }),
+      navDiagPayload({ records: [{ ...record, ev: "unknown-event" }] }),
+      navDiagPayload({ records: [JSON.stringify(record)] }),
+    ];
+    for (const payload of invalid) {
+      const response = await postNavDiag(origin, JSON.stringify(payload), auth);
+      assert.equal(response.status, 400, JSON.stringify(payload).slice(0, 120));
+      assert.equal((await response.json()).error.code, "workbench/invalid-input");
+    }
+    const oversized = await postNavDiag(origin, JSON.stringify(navDiagPayload()) + " ".repeat(65 * 1024), auth);
+    assert.equal(oversized.status, 413);
+    await oversized.arrayBuffer();
+    assert.throws(() => readFileSync(join(home, ".dsh-spaces-control", "logs", "supervisor.jsonl"), "utf8"));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("workbench nav diagnostics chunk 96 maximal-field records without omitting evidence", async () => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-spaces-nav-diag-parts-"));
+  let origin = "";
+  const host = runtime(() => origin);
+  host.diagnosticLog = createDiagnosticLogger(home, "supervisor");
+  const started = await startWorkbenchHttp(host, 0);
+  origin = started.origin;
+  closers.push(started.close);
+  try {
+    const maximal = Array.from({ length: 96 }, (_, index) => ({
+      v: 1,
+      src: "portal",
+      seq: index + 1,
+      t: 90_000,
+      ev: "did-fail-load",
+      isMainFrame: true,
+      errorCode: -105,
+      ignored: true,
+      route: "loopback-other",
+      hashKind: "service-stop-preview",
+      targetKind: "settings",
+    }));
+    const response = await postNavDiag(origin, JSON.stringify({ channel: "b".repeat(32), records: maximal }), {
+      authorization: "Bearer test-bearer",
+    });
+    assert.equal(response.status, 204);
+    await response.arrayBuffer();
+    const rows = readFileSync(join(home, ".dsh-spaces-control", "logs", "supervisor.jsonl"), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line) as { event?: string; context?: Record<string, unknown> })
+      .filter(row => row.event === "portal.nav-diag");
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows.map(row => row.context?.part), [1, 2, 3]);
+    assert.deepEqual(rows.map(row => row.context?.parts), [3, 3, 3]);
+    assert.ok(rows.every(row => row.context?.omitted === undefined));
+    const parts = rows.map(row => row.context?.records as Array<{ seq: number }>);
+    assert.deepEqual(parts.map(part => part.length), [32, 32, 32]);
+    assert.deepEqual(parts.flat().map(row => row.seq), Array.from({ length: 96 }, (_, index) => index + 1));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a one-record workbench nav diagnostic batch writes one part of one", async () => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-spaces-nav-diag-one-"));
+  let origin = "";
+  const host = runtime(() => origin);
+  host.diagnosticLog = createDiagnosticLogger(home, "supervisor");
+  const started = await startWorkbenchHttp(host, 0);
+  origin = started.origin;
+  closers.push(started.close);
+  try {
+    const record = { v: 1, src: "bootstrap", seq: 1, t: 0, ev: "script-run" };
+    const response = await postNavDiag(origin, JSON.stringify({ channel: null, records: [record] }), {
+      authorization: "Bearer test-bearer",
+    });
+    assert.equal(response.status, 204);
+    await response.arrayBuffer();
+    const rows = readFileSync(join(home, ".dsh-spaces-control", "logs", "supervisor.jsonl"), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line) as { event?: string; context?: Record<string, unknown> })
+      .filter(row => row.event === "portal.nav-diag");
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.context?.part, 1);
+    assert.equal(rows[0]!.context?.parts, 1);
+    assert.equal(rows[0]!.context?.omitted, undefined);
+    assert.deepEqual(rows[0]!.context?.records, [record]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

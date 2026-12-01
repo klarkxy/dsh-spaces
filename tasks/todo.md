@@ -2,6 +2,32 @@
 
 > 只列当前仍需跟踪的事项。完整日期日志和已关闭条目在 [tasks/archive](archive/README.md)，不要在这里追加长日志。
 
+## D1c 模型同步修复
+
+- [x] 模型同步：统一运行中 records/64 步边界，账本化首次不猜删/二次精确清理，执行时核对已批准运行中预览；旧 ref 保守保留，真实宿主端到端待验。
+
+## 2026-11-28 架构审查 issue #24–#30
+
+用户授权修订故障政策（故障只影响所属空间、可释放确认属于自己的资源、致命失败就退出、回收持有者已死亡的锁），执行顺序 A→B→C→D；spaces_ui_* 与 playwright-core 直接移除。#25（xp-compatibility、message-bus 有生产调用方）与 #28（`llm.apiKeyHint` 不存在）的事实更正已评论到 issue。
+
+- [x] A：#24 永久自锁与停机账本，加 #28 Creator 失败缓存（`d3f845e`）。
+- [x] B：#25 移除 Blueprint、Browser base 与在线快照（保留 xp-compatibility、message-bus 与单空间配置备份；快照 worker 改名为 runtime-install-worker）；#26 头像与品牌图改为 WebP，24MB 原图移出仓库，分发构建压缩 client。文档已对齐，`docs/blueprint.md` 归档。test:workbench 中 startup-observation 的 700ms 墙钟用例在满载下偶发超时，单独运行通过，归入已跟踪的计时敏感用例。
+- [x] C：#27 spaces_ui_* / Playwright 已移除（`efe13cb`）；spaces-hub 进程裁撤、工作台由 Supervisor 同源托管、遗留 bootstrap 标记归档与旧 profile 保留已完成。最终 `check:all` 15/15 通过（含 28 项浏览器用例、包预检和发布检查）；真实 Desktop/Web 仍待实机验收。
+- [ ] D：#28 控制面合并、#29 侧边栏/SSE/i18n、#30 Node 版本区间与源码门禁。
+  - [x] D1d：#28 维持 Home 单主宿主独占，不做多主宿主共存；`creator/conflict` 指明占用宿主 profile 与处理方式，补跨宿主（web 占用、desktop 拒绝）与宿主侧接入失败测试。
+  - [x] D3a：#29 Supervisor `/api/workbench/events` SSE 替代工作台与门户的 state 轮询；流断或 45 秒无帧即终态失败，隐藏时关流、可见后新建。
+  - [x] D3b：#29 Desktop 原生侧栏改为宿主 bearer 订阅 Supervisor SSE、经 typert 流转给渲染层，替代 presentationSnapshot 轮询；流断或 45 秒无帧即终态失败，隐藏时关流、可见后新建。真实 Desktop 待验。
+  - [x] D3c：#29 宿主活动灯轮询在页面隐藏时暂停，可见时立即读取一次后恢复。
+  - [x] D3d：#29 navDiag 不再经控制台抓取；门户与引导页阶段记录写入 Supervisor 日志（`portal.nav-diag`，按通道号对应），Desktop 超时详情与失败报告只含宿主侧阶段并附通道号。
+  - [x] D3e：#29 六套词表收敛为 `src/shared/i18n/catalog` 按域分表（server/workbench/host/meta），统一 `resolveUiLocale`：已保存偏好优先，否则跟随系统语言；插件 locale JSON 由 meta 生成并校验。
+  - [x] D3f：#29 侧栏与宿主控制器合并为 `HostShellCore` + 传输/启动策略（Desktop：`NativeGuestTransport`/`DesktopLaunchPolicy`；Web：`WebPortalSurface`）与共用 `SpacesRail`/`HostShellView`；Web 门户改用系统界面与 `@settings`/意图消息；Web 主宿主可点击启动、右键启停（`capabilities.spaceActions`），整服务启停仍只限 Desktop。真实 Desktop/Web 待验。
+  - [x] D2a：支持区间降为 Node 24.9+（24.x）或 26.x，对齐官方宿主下限；CI 改为 24.9.0/26.10.0。
+  - [x] D2b-1：源码字符串门禁改为运行时行为断言或删除（已有行为覆盖）；保留 core 依赖边界、web 写路径与 `--dsw-*` token 三处静态 lint，包预检仍检查制品默认日志级别。
+  - [x] D2b-2：维护服务六层继承改为组合，`WorkbenchMaintenance` 公有 API 与执行语义不变；维护用例与 recovery 通过，满载目标命令中三例网络夹具/端口分配计时敏感失败单独运行通过。客户端 `WorkbenchController`（工作台 store）九层单线链仍在，#29 的宿主内核合并未涉及它；待改为组合（`WorkbenchContext` + 各 part 协作者 + facade），是 #30 剩余的验收项。
+  - [x] D2c：view-bridge 归档改由构建期确定性生成并随组件组校验/分发，冷启动不再运行 `npm pack` 或下载私有 Node。
+  - [x] D2d：诊断日志仍同步写入，但目录校验与归档修剪降为首次/轮换/失败后，减少逐行 syscall。
+  - [x] D2e：CI pnpm store 改为稳定路径并缓存；保留根私有 wrapper、packages/plugin 与 hoisted 拓扑，因为 Git 根安装依赖根包 prepare/files 白名单且测试/官方 profile 布局依赖扁平 node_modules。
+
 ## 2026-11-27 正常停机恢复与 Creator 死宿主回收
 
 - [x] 按用户授权修订 `AGENTS.md`、`let-it-crash.md` 与 `architecture.md`：正常停机账本 `clean-stop-spaces.json`（全部停止成功才写、非维护启动读后即删、默认按 `restoreRunningSpacesOnLaunch` 串行各启动一次）、手动服务启动/重启三种恢复方式与忙碌告警、Creator 注册仅在旧身份端点拒绝连接或 nonce 证明失败时回收。审查补充已闭环注册退役共享清理、停机恢复竞态、公开错误脱敏和手动重启默认恢复模式；Windows 并发 reclaim 不可安全检查按 ambiguous 失败关闭。代码与隔离自动化验证完成（test、test:workbench、typecheck、build），真实 Desktop/Web 待验。
@@ -15,11 +41,11 @@
 
 背景：2026-11-27 18:38 Desktop 门户 `state-request` / `portal/request-deadline`（HTTP 200 但响应体未读完），发生在 Windows 息屏（Kernel-Power 566）后约 12 秒；Supervisor 与各空间进程均存活。
 
-- [x] Desktop Supervisor portal 的 `state`/`view` 10 秒请求期限只累计页面可见时间；首个状态握手即使页面 hidden 也会发出，已有快照后的隐藏 tick 不发起新的状态轮询，重新可见时恢复正常轮询；耗尽剩余可见预算仍按原路径终态失败，不重试。
+- [x] Desktop Supervisor portal 的 `state`/`view` 10 秒请求期限只累计页面可见时间；首个状态握手即使页面 hidden 也会发出，耗尽剩余可见预算仍按原路径终态失败，不重试。隐藏关流、可见新建流的行为随后由 D3a 的 SSE 状态流取代轮询。
 - [x] 前端失败报告补充有界 `visibility`（当前状态与最近变化时间），`host.client-failed` 日志上下文记录 `visibilityState`/`visibilityChangedAt`；缺失证据时记录 `null`。
 - [ ] 真实 Desktop 待验：息屏/Modern Standby 时 Electron webview 是否真的报告 hidden；下一次同类失败看 `visibilityState`/`visibilityChangedAt`。
 - [x] 在本机 Electron 44.7.0 实验中观察到同站异端口 iframe 带 `Origin-Agent-Cluster: ?1` 会进入独立渲染进程并脱离 P0 主线程；首个带头的 P3 文档导航到无头路径后仍保持独立进程。默认 sandbox 在此环境退出，实验使用 `--no-sandbox`；原始数据留在 `.sandbox/exp-oac/`。
-- [ ] 普通子空间视图首个文档改为 view-bridge 入口路由 `/__dsh-spaces/view-entry`（带 `Origin-Agent-Cluster: ?1`，再 `location.replace("/")`），使子空间页面崩溃或长任务不再拖垮 portal/manager；管理空间保持 `/`。子空间 OOPIF 崩溃目前只在该空间位置显示崩溃页，框架不感知也不留证，另需设计。真实 Desktop 待验。
+- [ ] 普通子空间视图首个文档改为 view-bridge 入口路由 `/__dsh-spaces/view-entry`（带 `Origin-Agent-Cluster: ?1`，再 `location.replace("/")`），使子空间页面崩溃或长任务不再拖垮 portal/workbench。子空间 OOPIF 崩溃目前只在该空间位置显示崩溃页，框架不感知也不留证，另需设计。真实 Desktop 待验。
 - [x] 结论：原生外层 90 秒 `selection-timeout` 保持框架级失败，不收窄到目标空间。portal 内层 35 秒选择期限已按空间返回 `selection-rejected`；外层只在 guest/portal 自身无应答时触发，归属到目标空间属于猜测。
 
 ## 2026-11-24 Desktop 桥接诊断、热重载生命周期与仅前端重载
@@ -53,7 +79,7 @@
 ## 本地诊断轮换日志
 
 - [x] 2026-11-16 停止超时修正：单次协作停止窗口改为 30 秒，延迟退出按具体进程记录，保留失败作业和服务运行权；6 项新增回归、完整检查各组及最终受影响组复核通过。见 [记录](archive/stop-timeout-20261116.md)。
-- [ ] 应用上述修复后的真实重启：旧 Supervisor PID `44488` 在子空间全部退出后仍持有失败运行权，正常关闭入口已失效；待用户明确允许一次性结束此旧进程，不能绕过既定禁止强杀边界。见同一记录。
+- [ ] 应用上述修复后的真实重启：旧 Supervisor PID `44488` 在子空间全部退出后仍持有失败运行权，正常关闭入口已失效；待用户明确允许一次性结束此旧进程。2026-11-28 起停机失败会直接退出，新版本不再产生这种进程。见同一记录。
 
 - [x] 实现本地 `debug` / `info` / `error` / `fault` JSONL 日志，位于 Home 的 `.dsh-spaces-control/logs/`，按 7 天/100 MiB 轮换并清理归档，分发构建默认从 `info` 开始。不自动恢复或重启。
 - [x] 修复正式 `~/.dsh` 下诊断日志误触发真实 Home 拒绝保护：为 `RotatingDiagnosticLogger`、宿主插件/启动引导及 Supervisor CLI 入口透传 `allowRealHome`，保持未确认宿主身份不落盘与默认测试保护不变。
@@ -78,7 +104,7 @@
 - [ ] 最终 0.5.0 制品验收：真实 Desktop 加载后的删除/新建验收；失败空间与作业保留，不自动补配置或重放。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 新空间无模型与自定义图标同屏报插件路径错误。
 - [ ] 主空间模型配置一次性同步（删除 `@dsh-spaces/llm-bridge` 与实时 LLM 委派）：原有一次性同步已完成隔离 `dsh web` 验收；批次 1 的运行中免停机同步、下一次请求生效和摘要预览仍需在真实 Desktop 与隔离实例实测，旧空间首次启动卸载退役包同样待验。
 - [ ] 空间注意光晕：三种空间栏按 `dsh-spaces:space-attention` 通道投影待审批/待提问状态；已有空间的 view-bridge 需按新组件组重新对齐才会上报（此前为 `unknown`、无光晕），真实 Desktop 尚未实测。
-- [ ] 真实 Desktop EXE 与 `cordis` 会话内的 `spaces_plan` / `spaces_execute` / `spaces_ui_*` 审批端到端尚未实测。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 主空间空间总控插件设计。
+- [ ] 真实 Desktop EXE 与 `cordis` 会话内的 `spaces_plan` / `spaces_execute` 审批端到端尚未实测。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 主空间空间总控插件设计。
 - [ ] `plugin.live.*` 对真实子 DSH 进程（真实 cookie 交换 + 真实 `pluginManager`）的端到端冒烟尚未执行。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 主空间空间总控插件设计。
 
 ## 2026-11-10 文案与文档维护态收敛

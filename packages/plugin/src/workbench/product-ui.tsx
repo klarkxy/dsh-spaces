@@ -13,9 +13,7 @@ import type { ThemePreference } from "../../../../src/shared/types";
 import type { SpaceImportResult, SpaceSharePreview } from "../../../../src/shared/space-share";
 import type { WorkbenchProductOutcome } from "../../../../src/shared/workbench-product";
 import { formatDateTime, t, type WorkbenchLocale } from "./i18n";
-import { BlueprintApplyResult } from "./blueprint/apply";
 import { InlineErrors } from "./inline-error";
-import { isBlueprintApplyOutcome } from "./blueprint-session";
 import type { ImportPreviewState, WorkbenchController, WorkbenchUiState } from "./store";
 import { CopyButton } from "./view/shared";
 import { useModalDialog } from "./view/use-modal-dialog";
@@ -297,9 +295,6 @@ export function ProductOutcomeCard({
   outcome: WorkbenchProductOutcome | null;
 }): ReactElement | null {
   if (!outcome) return null;
-  if (isBlueprintApplyOutcome(outcome)) {
-    return <BlueprintApplyResult locale={locale} outcome={outcome} />;
-  }
   if (outcome.kind !== "template.create" && outcome.kind !== "space.import") {
     return null;
   }

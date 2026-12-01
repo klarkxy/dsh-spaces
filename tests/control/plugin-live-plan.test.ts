@@ -21,7 +21,9 @@ import {
 } from "../../src/shared/control.ts";
 import type { CreatorIssueResult } from "../../src/shared/creator.ts";
 import type { ModelSyncSummary, WorkbenchPlanRequest } from "../../src/shared/workbench.ts";
-import type { MainModelSnapshot } from "../../src/adapters/node/llm/main-model-sync.ts";
+import type { MainModelSnapshot, PreparedMainModelSync } from "../../src/adapters/node/llm/main-model-sync.ts";
+import { emptyModelSyncCleanup } from "../../src/adapters/node/llm/main-model-sync.ts";
+import { assertLiveModelSyncPreview, previewLiveModelSync } from "../../src/adapters/node/llm/live-model-sync.ts";
 import { SupervisorControl, type SupervisorControlPorts } from "../../src/adapters/node/supervisor/control.ts";
 import { SupervisorCreator, type SupervisorCreatorPorts } from "../../src/adapters/node/supervisor/creator.ts";
 import { SupervisorPlans } from "../../src/adapters/node/supervisor/plans.ts";
@@ -151,6 +153,7 @@ function makeFixture(home: string, options: { running?: string[]; starting?: str
     home, registry, lifecycle, runs,
     processes: () => processes,
     managerId: () => "spaces-hub",
+    workbenchSurfaceReady: () => true,
   });
   const creator = new SupervisorCreator({
     home,
@@ -181,6 +184,25 @@ function makeFixture(home: string, options: { running?: string[]; starting?: str
     setActiveJob: () => undefined,
   } satisfies SupervisorCreatorPorts);
 
+  const liveModelPreview = async (prepared: PreparedMainModelSync, id: string) => {
+    const settings = {
+      writable: true,
+      namespaces: [
+        { ns: "llm-pi-ai", value: { providers: {} }, revision: 1 },
+        { ns: "llm-deepseek-api-key", value: {}, revision: 1 },
+        { ns: "agent-default-model", value: {}, revision: 1 },
+      ],
+    };
+    const client = {
+      call: async (method: string, args: Record<string, unknown>) => {
+        if (method === "settings/describe") return settings;
+        if (method === "credentials/describe") return Object.fromEntries((args.refs as string[]).map(ref => [ref, { configured: true, writable: true }]));
+        throw new Error(`read-only preview attempted ${method}`);
+      },
+    } as unknown as ChildRemoteClient;
+    return (await previewLiveModelSync(client, prepared, id)).summary;
+  };
+
   const plansHost: SupervisorPlansHost = {
     diagnosticLog: createDiagnosticLogger(home, "supervisor"),
     home,
@@ -207,7 +229,7 @@ function makeFixture(home: string, options: { running?: string[]; starting?: str
       fixture.mutable.starting.delete(id);
       fixture.mutable.stopping.delete(id);
     },
-    stopOwnedAll: async () => undefined,
+    stopOwnedAll: async () => ({ terminated: [] }),
     captureCleanStop: () => [],
     writeCleanStop: () => {},
     startSpace: async (id) => {
@@ -222,6 +244,8 @@ function makeFixture(home: string, options: { running?: string[]; starting?: str
       return {
         summary,
         snapshot: fixture.modelSyncSnapshot,
+        cleanup: emptyModelSyncCleanup(),
+        writeProvenance: () => undefined,
         apply: async () => {
           fixture.modelSyncCalls.push(`apply:${id}`);
           if (fixture.modelApplyError) throw fixture.modelApplyError;
@@ -229,7 +253,9 @@ function makeFixture(home: string, options: { running?: string[]; starting?: str
         },
       };
     },
-    modelLive: async (_prepared, id) => {
+    modelLivePreview: async (prepared, id) => liveModelPreview(prepared, id),
+    modelLive: async (prepared, id, _ctx, expected) => {
+      assertLiveModelSyncPreview(await liveModelPreview(prepared, id), expected);
       fixture.modelSyncCalls.push(`live:${id}`);
       return { spaceId: id, steps: [{ step: "live-models", status: "done" }] };
     },
@@ -303,7 +329,6 @@ function makeFixture(home: string, options: { running?: string[]; starting?: str
     stagedImport: () => { throw new WorkbenchPublicError("workbench/not-found", "no staged import"); },
     sharePreview: async () => { throw new WorkbenchPublicError("workbench/unavailable", "no staging"); },
     runProductCommand: async () => ({}),
-    uiAutomation: () => undefined,
   };
   fixture.control = new SupervisorControl(controlPorts);
   fixture.jobs = jobs;
@@ -564,7 +589,65 @@ test("models.sync uses the running child's writer and direct files only while st
       state === "running" ? "live:space-alpha" : "apply:space-alpha",
     ]);
     assert.equal(fx.mutable.running.has("space-alpha"), state === "running");
+    if (state === "stopped") {
+      const persisted = JSON.parse(readFileSync(join(home, ".dsh-spaces-control", "jobs", `${job.id}.json`), "utf8"));
+      assert.deepEqual(persisted.result.modelsSync, fx.modelSyncSummary);
+      assert.equal(JSON.stringify(persisted).includes("test-gw-value"), false);
+    }
   }
+});
+
+test("models.sync refuses live credential records at preview and never reaches the writer", async () => {
+  const home = tempHome();
+  writeProfile(home, "web");
+  writeSpace(home, "alpha");
+  const fx = makeFixture(home, { running: ["space-alpha"] });
+  fx.modelSyncSnapshot.records = { "llm-pi-ai/gw": { kind: "api-key", key: "test-record-secret" } };
+  fx.modelSyncSummary.credentials = ["llm-pi-ai/gw"];
+  await assert.rejects(
+    fx.plans.previewLocal({ kind: "space.models.sync", spaceId: "space-alpha" }),
+    (error) => error instanceof WorkbenchPublicError && error.code === "workbench/unsupported" && /provider credential records/.test(error.message),
+  );
+  assert.deepEqual(fx.modelSyncCalls, ["prepare:space-alpha"]);
+  assert.equal(fx.plans.plans.size, 0);
+});
+
+test("models.sync refuses an over-limit live plan at preview while stopped creation files stay supported", async () => {
+  const home = tempHome();
+  writeProfile(home, "web");
+  writeSpace(home, "alpha");
+  const fx = makeFixture(home, { running: ["space-alpha"] });
+  fx.modelSyncSnapshot.refs = Object.fromEntries(Array.from({ length: 65 }, (_, index) => [`KEY_${index}`, `test-secret-${index}`]));
+  fx.modelSyncSummary.credentials = Object.keys(fx.modelSyncSnapshot.refs);
+  await assert.rejects(
+    fx.plans.previewLocal({ kind: "space.models.sync", spaceId: "space-alpha" }),
+    (error) => error instanceof WorkbenchPublicError && error.code === "workbench/unsupported" && /64/.test(error.message),
+  );
+  assert.deepEqual(fx.modelSyncCalls, ["prepare:space-alpha"]);
+  assert.equal(fx.plans.plans.size, 0);
+
+  const stopped = makeFixture(home);
+  stopped.modelSyncSnapshot = fx.modelSyncSnapshot;
+  stopped.modelSyncSummary = fx.modelSyncSummary;
+  const plan = await stopped.plans.previewLocal({ kind: "space.models.sync", spaceId: "space-alpha" });
+  assert.equal(plan.runningSpaceIds.length, 0);
+  assert.equal(stopped.modelSyncCalls.at(-1), "prepare:space-alpha");
+});
+
+test("control models.sync maps live capability refusal to control/unsupported without a writer", async () => {
+  const home = tempHome();
+  writeProfile(home, "web");
+  writeSpace(home, "alpha");
+  const fx = makeFixture(home, { running: ["space-alpha"] });
+  fx.modelSyncSnapshot.records = { "llm-pi-ai/gw": { kind: "api-key", key: "test-record-secret" } };
+  fx.modelSyncSummary.credentials = ["llm-pi-ai/gw"];
+  await serve(fx);
+  const listener = await startIdentityServer({ home, profile: "web" });
+  const scope = await issueScope(fx, listener);
+  const result = await call(fx, "plan", scope, { op: "models.sync", spaceId: "space-alpha" });
+  assert.equal(result.body.error?.code, "control/unsupported", JSON.stringify(result.body));
+  assert.equal(fx.modelSyncCalls.filter(row => row.startsWith("live:") || row.startsWith("apply:")).length, 0);
+  assert.equal(fx.plans.plans.size, 0);
 });
 
 test("models.sync refuses starting and stopping spaces before reading or writing", async () => {

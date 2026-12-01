@@ -4,17 +4,17 @@ import { inferPackageSource } from "../../src/shared/types.ts";
 import { readFileSync } from "node:fs";
 import { assertSupportedNode, SUPPORTED_NODE_RANGE } from "../../src/shared/node-version.ts";
 
-test("official Desktop Node 24.21 and Node 26 are supported", () => {
-  for (const version of ["24.21.0", "v24.21.0", "24.22.0", "26.0.0", "26.10.0"]) {
+test("official DSH host Node 24.9 floor and Node 26 are supported", () => {
+  for (const version of ["24.9.0", "v24.9.0", "24.21.0", "24.22.0", "26.0.0", "26.10.0"]) {
     assert.doesNotThrow(() => assertSupportedNode(version), version);
   }
-  for (const version of ["22.23.2", "24.20.0", "24.21.0-rc.1", "25.0.0", "27.0.0", "26.1", "unknown"]) {
-    assert.throws(() => assertSupportedNode(version), /requires Node.js 24.21\+ \(24.x\) or 26.x/);
+  for (const version of ["22.23.2", "24.8.0", "24.9.0-rc.1", "25.0.0", "27.0.0", "26.1", "unknown"]) {
+    assert.throws(() => assertSupportedNode(version), /requires Node.js 24.9\+ \(24.x\) or 26.x/);
   }
 });
 
 test("distributed package engines admit exactly the supported runtime range", () => {
-  for (const path of ["package.json", ...["plugin", "supervisor", "doctor", "browser", "view-bridge", "blueprint"].map(name => `packages/${name}/package.json`)]) {
+  for (const path of ["package.json", ...["plugin", "supervisor", "doctor", "view-bridge"].map(name => `packages/${name}/package.json`)]) {
     const manifest = JSON.parse(readFileSync(new URL(`../../${path}`, import.meta.url), "utf8"));
     assert.equal(manifest.engines.node, SUPPORTED_NODE_RANGE, path);
   }

@@ -22,7 +22,7 @@ export interface HostActivityReport { attention: HostAttention; working: HostWor
 /** The one presentation value: no light, green, or yellow. */
 export type HostGlow = SpaceGlow;
 
-/** Same cadence as the native directory refresh. */
+/** Visible-page cadence for sequential host activity samples. */
 export const HOST_ACTIVITY_POLL_MS = 1500;
 /** Bounded read deadline so a hung transport cannot keep an old light alive. */
 export const HOST_ACTIVITY_READ_TIMEOUT_MS = 5000;
@@ -46,6 +46,20 @@ const browserTimers: HostActivityTimers = {
   clearTimeout: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
 };
 
+export interface HostActivityVisibility {
+  hidden(): boolean;
+  onChange(listener: () => void): () => void;
+}
+const browserVisibility: HostActivityVisibility = {
+  hidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
+  onChange: listener => {
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return () => undefined;
+    const target = document;
+    target.addEventListener("visibilitychange", listener);
+    return () => target.removeEventListener("visibilitychange", listener);
+  },
+};
+
 /**
  * Sequential poller. One read in flight at most; the next read is scheduled
  * only after the previous one settled.
@@ -57,23 +71,28 @@ export class HostActivityPoller {
   private running = false;
   private epoch = 0;
   private glow: HostGlow = null;
+  private unsubscribeVisibility: (() => void) | undefined;
   constructor(
     private read: (signal: AbortSignal) => Promise<unknown>,
     private apply: (glow: HostGlow) => void,
     private timers: HostActivityTimers = browserTimers,
     private intervalMs = HOST_ACTIVITY_POLL_MS,
     private readTimeoutMs = HOST_ACTIVITY_READ_TIMEOUT_MS,
+    private visibility: HostActivityVisibility = browserVisibility,
   ) {}
   get active(): boolean { return this.running; }
   start = (): void => {
     if (this.running) return;
     this.running = true;
+    this.unsubscribeVisibility = this.visibility.onChange(() => this.visibilityChanged());
     const epoch = ++this.epoch;
-    void this.tick(epoch);
+    if (!this.visibility.hidden()) void this.tick(epoch);
   };
   stop = (): void => {
     if (!this.running) return;
     this.running = false;
+    this.unsubscribeVisibility?.();
+    this.unsubscribeVisibility = undefined;
     this.epoch++;
     if (this.timer !== undefined) this.timers.clearTimeout(this.timer);
     this.timer = undefined;
@@ -83,6 +102,22 @@ export class HostActivityPoller {
     this.inflight = undefined;
     this.set(null);
   };
+  private visibilityChanged(): void {
+    if (!this.running) return;
+    this.epoch++;
+    if (this.timer !== undefined) this.timers.clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.deadline !== undefined) this.timers.clearTimeout(this.deadline);
+    this.deadline = undefined;
+    this.inflight?.abort();
+    this.inflight = undefined;
+    if (this.visibility.hidden()) {
+      this.set(null);
+      return;
+    }
+    void this.tick(this.epoch);
+  }
+
   private set(glow: HostGlow): void {
     if (glow === this.glow) return;
     this.glow = glow;

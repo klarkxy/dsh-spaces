@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -34,7 +34,7 @@ function fixture(drifted = true, retired = false) {
   const calls: string[] = [];
   const removes: string[] = [];
   const input = {home, profileId:"writing",payloadRoot,
-    install: async(component: "view-bridge"|"browser") => {calls.push(component); cpSync(join(payloadRoot,component),installed(component),{recursive:true});},
+    install: async(component: "view-bridge") => {calls.push(component); cpSync(join(payloadRoot,component),installed(component),{recursive:true});},
     remove: async(name: string) => {
       removes.push(name);
       const current = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -75,15 +75,16 @@ test("a retired LLM bridge without a removal port rejects before writes", async(
   assert.deepEqual(f.bundlesNow(),["@dsh-spaces/view-bridge",RETIRED_LLM_BRIDGE]);
   assert.equal(f.calls.length,0);
 });
-test("a failed retired-bridge removal keeps its marker and is never replayed", async()=>{
+test("a failed retired-bridge removal archives its marker and recomputes on the next start", async()=>{
   const f=fixture(false,true); let removes=0;
   f.input.remove=async()=>{removes++;throw new Error("remove failed");};
   await assert.rejects(alignProfileComponents(f.input),/remove failed/);
   assert.ok(existsSync(f.marker));
-  assert.match(readFileSync(f.marker,"utf8"),/llm-bridge/);
-  await assert.rejects(alignProfileComponents(f.input),/Interrupted component alignment/);
-  assert.equal(removes,1);
-  assert.equal(f.calls.length,0);
+  await assert.rejects(alignProfileComponents(f.input),/remove failed/);
+  assert.equal(removes,2);
+  assert.equal(existsSync(f.marker),true);
+  const failures=join(f.home,".dsh-spaces-control","failures");
+  assert.equal(readdirSync(failures).some((name)=>name.startsWith("component-alignment-writing-")),true);
 });
 test("a removal that leaves the bundle in place reports the membership and keeps evidence", async()=>{
   const f=fixture(false,true);
@@ -98,13 +99,16 @@ test("unscoped native settings cannot start even with current bridge bytes",asyn
   await assert.rejects(alignProfileComponents(f.input),/scoped settings/);
   assert.equal(f.calls.length,0);
 });
-test("failed installation retains marker and cannot be replayed on launch",async()=>{
+test("failed installation archives its marker and recomputes on launch",async()=>{
   const f=fixture(); let calls=0;
   f.input.install=async()=>{calls++;throw new Error("installation failed");};
   await assert.rejects(alignProfileComponents(f.input),/installation failed/);
   assert.ok(existsSync(f.marker));
-  await assert.rejects(alignProfileComponents(f.input),/Interrupted component alignment/);
-  assert.equal(calls,1);
+  await assert.rejects(alignProfileComponents(f.input),/installation failed/);
+  assert.equal(calls,2);
+  assert.equal(existsSync(f.marker),true);
+  const failures=join(f.home,".dsh-spaces-control","failures");
+  assert.equal(readdirSync(failures).some((name)=>name.startsWith("component-alignment-writing-")),true);
 });
 test("same SDK version with drifted view-bridge bytes is reinstalled from the selected payload",async()=>{
   const f=fixture(false);writeFileSync(join(f.installed("view-bridge"),"lib/index.js"),"changed");
@@ -112,29 +116,6 @@ test("same SDK version with drifted view-bridge bytes is reinstalled from the se
   assert.deepEqual(f.calls,["view-bridge"]);
   assert.equal(readFileSync(join(f.installed("view-bridge"),"lib/index.js"),"utf8"),"target");
   assert.equal(existsSync(f.marker),false);
-});
-test("an installed browser whose bytes drift is reinstalled from the selected payload",async()=>{
-  const f=fixture(false);
-  const target=join(f.input.payloadRoot,"browser");mkdirSync(join(target,"lib"),{recursive:true});
-  writeFileSync(join(target,"package.json"),JSON.stringify({name:"@dsh-spaces/browser",version:"0.4.0"}));
-  writeFileSync(join(target,"lib/index.js"),"target");writeFileSync(join(target,"cordis.patch.yml"),"browser: dummy\n");
-  cpSync(target,f.installed("browser"),{recursive:true});
-  writeFileSync(join(f.installed("browser"),"lib/index.js"),"changed");
-  await alignProfileComponents(f.input);
-  assert.deepEqual(f.calls,["browser"]);
-  assert.equal(readFileSync(join(f.installed("browser"),"lib/index.js"),"utf8"),"target");
-  assert.equal(existsSync(f.marker),false);
-});
-test("a foreign package at the browser path is still rejected instead of replaced",async()=>{
-  const f=fixture(false);
-  const target=join(f.input.payloadRoot,"browser");mkdirSync(join(target,"lib"),{recursive:true});
-  writeFileSync(join(target,"package.json"),JSON.stringify({name:"@dsh-spaces/browser",version:"0.4.0"}));
-  writeFileSync(join(target,"lib/index.js"),"target");writeFileSync(join(target,"cordis.patch.yml"),"browser: dummy\n");
-  const dir=f.installed("browser");cpSync(target,dir,{recursive:true});
-  writeFileSync(join(dir,"package.json"),JSON.stringify({name:"squatter",version:"0.4.0"}));
-  writeFileSync(join(dir,"lib/index.js"),"changed");
-  await assert.rejects(alignProfileComponents(f.input),/does not match/);
-  assert.equal(f.calls.length,0);assert.equal(existsSync(f.marker),false);
 });
 test("installation readback must match selected bytes",async()=>{
   const f=fixture(); f.input.install=async()=>{};

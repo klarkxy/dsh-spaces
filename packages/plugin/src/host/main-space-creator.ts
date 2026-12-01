@@ -20,9 +20,9 @@
  *
  * The server requires a native request: no Origin, Cookie or sec-fetch-site
  * header is ever sent. One live registration per service epoch; a live
- * registration elsewhere conflicts instead of rotating, and a failed issue is
- * terminal for this endpoint — the same rejection is reported on every later
- * call until the supervisor endpoint itself changes.
+ * registration elsewhere conflicts instead of rotating. A failed issue is
+ * reported for that call only; a later tool call is a new user request and
+ * may issue again against the same endpoint.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
@@ -102,9 +102,9 @@ export class MainSpaceCreatorService {
   private bearer = randomBytes(32).toString("hex");
   private closed = false;
   /**
-   * Settled issue for the current endpoint — success AND failure are terminal.
-   * A rejected issue is never retried against the same endpoint; only a real
-   * endpoint change (attach/afterSupervisorStopped) clears it.
+   * In-flight issue for the current endpoint. Success is memoized through
+   * `registration`; rejection clears this slot so the next operation is a new
+   * user-requested registration attempt rather than a replayed failure.
    */
   private issuing?: Promise<Registration>;
   private readonly server = createServer((req, res) => {
@@ -250,9 +250,16 @@ export class MainSpaceCreatorService {
     if (this.closed) throw error("MAIN_CLOSED");
     if (this.registration) return this.registration.scope;
     if (!this.endpoint) throw error("workbench/unavailable");
-    // Once settled, `issuing` stays memoized for this endpoint: a failed issue
-    // replays the same rejection instead of retrying against the server.
-    if (!this.issuing) this.issuing = this.issue();
+    // A rejection is reported to this caller only. Clearing the in-flight slot
+    // lets the next tool call make one new registration request; nothing retries
+    // automatically in the background.
+    if (!this.issuing) {
+      const pending = this.issue();
+      this.issuing = pending;
+      pending.catch(() => {
+        if (this.issuing === pending) this.issuing = undefined;
+      });
+    }
     const registration = await this.issuing;
     // A stop/dispose raced the issue: the endpoint was released meanwhile, so
     // this late registration must not be installed.

@@ -99,19 +99,14 @@ test("same request id concurrent submit runs the handler once", async () => {
   assert.equal(store.job("req-1").status, "succeeded");
 });
 
-test("Browser create preset survives the actual job command validator", async () => {
+test("retired browser create input is unsupported in the job command validator", async () => {
   const home = tempHome();
   const store = new WorkbenchJobStore({ home });
-  const command: WorkbenchCommand = { kind: "space.create", input: { name: "browser", browser: true } };
-  await store.submit(command, "browser-create", noop());
-  await store.whenIdle();
-  const record = JSON.parse(readFileSync(jobFile(home, "browser-create"), "utf8")) as { command: WorkbenchCommand };
-  assert.deepEqual(record.command, command);
-  assert.equal(store.job("browser-create").status, "succeeded");
-  await assert.rejects(() => store.submit({ kind: "space.create", input: { name: "other", browser: "yes" } } as never,
-    "browser-invalid", noop()), { code: "workbench/invalid-input" });
+  await assert.rejects(
+    () => store.submit({ kind: "space.create", input: { name: "browser", browser: true } } as never, "browser-create", noop()),
+    { code: "workbench/unsupported" },
+  );
 });
-
 test('main model create choice survives job parsing and rejects ambiguous legacy choices',async()=>{
   const home=tempHome(),store=new WorkbenchJobStore({home});
   const command:WorkbenchCommand={kind:'space.create',input:{name:'main-model',modelSource:'main'}};

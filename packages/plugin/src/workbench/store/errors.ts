@@ -9,6 +9,7 @@
 import type { LocalePreference } from "../../../../../src/shared/types";
 import type { WorkbenchCommand } from "../../../../../src/shared/workbench";
 import type { WorkbenchProductOutcome } from "../../../../../src/shared/workbench-product";
+import { resolveUiLocale } from "../../../../../src/shared/i18n/locale";
 import type { WorkbenchLocale } from "../i18n";
 
 export function localLogMessage(error: unknown): string | null {
@@ -45,10 +46,8 @@ export function intentKey(command: WorkbenchCommand): string {
   return JSON.stringify(command);
 }
 
-export function mapLocale(value: LocalePreference): WorkbenchLocale {
-  if (value === "en") return "en";
-  if (value === "zh") return "zh";
-  return "zh";
+export function mapLocale(value: LocalePreference, systemTag?: string): WorkbenchLocale {
+  return resolveUiLocale(value, systemTag);
 }
 
 export function importSpaceId(product: WorkbenchProductOutcome | undefined): string | undefined {

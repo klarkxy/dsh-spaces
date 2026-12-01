@@ -53,7 +53,7 @@ export function packageHasWebApp(pkg: unknown): boolean {
   if (!pkg || typeof pkg !== "object") return false;
   const dsh = (pkg as { dsh?: { profile?: { bundles?: unknown } } }).dsh;
   const bundles = dsh?.profile?.bundles;
-  return Array.isArray(bundles) && (bundles.includes(WEB_APP_BUNDLE) || bundles.includes('@dsh-spaces/browser'));
+  return Array.isArray(bundles) && (bundles.includes(WEB_APP_BUNDLE));
 }
 
 export function assertValidProfileName(name: string): void {

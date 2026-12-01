@@ -5,6 +5,7 @@ import type {
   WorkbenchJobErrorInfo,
   WorkbenchJobStep,
   WorkbenchView,
+  ModelSyncSummary,
 } from "../../../../shared/workbench";
 import { isExactRuntimeVersion } from "../../../../shared/runtime";
 import { LLM_ERROR, LlmConfigError, type LlmErrorCode } from "../../../../shared/llm-connections";
@@ -12,6 +13,7 @@ import { parseWorkbenchProductOutcome } from "../../../../shared/workbench-produ
 import { WORKBENCH_JOB_ERROR, WorkbenchJobError, isJobErrorCode, visibleJobMessage, type WorkbenchJobResult } from "./contract";
 import { parseCommand } from "./command";
 import { ENTITY_ID_RE, REQUEST_ID_RE, canonicalize, isPlainObject, parseStringArray, sanitizeJobText } from "./util";
+import { modelSyncSummarySchema } from "../../../../shared/model-sync-schemas";
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
@@ -97,9 +99,6 @@ export function publicResult(value: unknown): WorkbenchJobResult | undefined {
   if (!isPlainObject(value)) return undefined;
   const result: WorkbenchJobResult = {};
   if (typeof value.spaceId === "string" && ENTITY_ID_RE.test(value.spaceId)) result.spaceId = value.spaceId;
-  if (typeof value.snapshotId === "string" && ENTITY_ID_RE.test(value.snapshotId)) {
-    result.snapshotId = value.snapshotId;
-  }
   if (typeof value.runtimeVersion === "string" && isExactRuntimeVersion(value.runtimeVersion)) {
     result.runtimeVersion = value.runtimeVersion;
   }
@@ -124,6 +123,10 @@ export function publicResult(value: unknown): WorkbenchJobResult | undefined {
   if (restartRequired) result.restartRequiredSpaceIds = restartRequired;
   const steps = publicSteps(value.steps);
   if (steps) result.steps = steps;
+  if (value.modelsSync !== undefined) {
+    const parsed = modelSyncSummarySchema.safeParse(value.modelsSync);
+    if (parsed.success) result.modelsSync = parsed.data as ModelSyncSummary;
+  }
   return result;
 }
 
@@ -131,7 +134,6 @@ function parseStrictResult(value: unknown): WorkbenchJobResult | undefined {
   if (!isPlainObject(value)) return undefined;
   const allowed = new Set([
     "spaceId",
-    "snapshotId",
     "runtimeVersion",
     "dshVersion",
     "view",
@@ -139,12 +141,10 @@ function parseStrictResult(value: unknown): WorkbenchJobResult | undefined {
     "pluginApplication",
     "restartRequiredSpaceIds",
     "steps",
+    "modelsSync",
   ]);
   if (Object.keys(value).some((key) => !allowed.has(key))) return undefined;
   if (value.spaceId !== undefined && (typeof value.spaceId !== "string" || !ENTITY_ID_RE.test(value.spaceId))) {
-    return undefined;
-  }
-  if (value.snapshotId !== undefined && (typeof value.snapshotId !== "string" || !ENTITY_ID_RE.test(value.snapshotId))) {
     return undefined;
   }
   if (value.runtimeVersion !== undefined) {
@@ -165,6 +165,7 @@ function parseStrictResult(value: unknown): WorkbenchJobResult | undefined {
     return undefined;
   }
   if (value.steps !== undefined && !publicSteps(value.steps)) return undefined;
+  if (value.modelsSync !== undefined && !modelSyncSummarySchema.safeParse(value.modelsSync).success) return undefined;
   if (value.product !== undefined) {
     try {
       parseWorkbenchProductOutcome(value.product);

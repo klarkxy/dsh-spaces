@@ -14,9 +14,9 @@ import type {
   WorkbenchPlanRequest,
   WorkbenchPlugin,
   WorkbenchRuntime,
-  WorkbenchSnapshot,
   WorkbenchSpace,
   WorkbenchState,
+  ModelSyncCleanupSummary,
   WorkbenchView as WorkbenchViewInfo,
 } from "../../src/shared/workbench.ts";
 import type { WorkbenchProductRequest, WorkbenchProductResult } from "../../src/shared/workbench-product.ts";
@@ -45,6 +45,8 @@ import {
   writePersist,
 } from "../../packages/plugin/src/workbench/persistence.ts";
 import { localizeError, t } from "../../packages/plugin/src/workbench/i18n.ts";
+import type { WorkbenchClientApi } from "../../packages/plugin/src/workbench/http-api.ts";
+import { controlledStateEvents, stateEventsFromState } from "../helpers/workbench-state-events.ts";
 
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
@@ -411,7 +413,7 @@ test("a state failure after a healthy frame stays visible without unloading that
   assert.equal(ctrl.getSnapshot().selected, "alpha");
 });
 
-test("polling does not duplicate a hanging view request or postpone its timeout", async () => {
+test("repeated explicit state reads do not duplicate a hanging view request or postpone its timeout", async () => {
   const pending = deferred<WorkbenchViewInfo>();
   const timers: Array<() => void> = [];
   let calls = 0;
@@ -463,13 +465,13 @@ function planOf(request: WorkbenchPlanRequest, partial: Partial<WorkbenchPlan> =
   };
 }
 
-interface SpyApi extends WorkbenchApi {
+interface SpyApi extends WorkbenchClientApi {
   calls: Array<{ method: string; arg: unknown; context?: unknown }>;
 }
 
-function fakeApi(overrides: Partial<WorkbenchApi> = {}): SpyApi {
+function fakeApi(overrides: Partial<WorkbenchClientApi> = {}): SpyApi {
   const calls: SpyApi["calls"] = [];
-  const api: SpyApi = {
+  const api = {
     calls,
     state: async () => {
       calls.push({ method: "state", arg: undefined });
@@ -485,7 +487,6 @@ function fakeApi(overrides: Partial<WorkbenchApi> = {}): SpyApi {
         space: { id: spaceId, displayName: spaceId, isHost: spaceId === "hub", hasWebApp: true, status: "running" },
         models: { status: "configured", routeNames: ["gw"], defaultModel: "gw/gw-large", missingCredentials: [] },
         plugins: [{ name: "demo", version: "1.0.0" }],
-        snapshots: [],
         diagnostics: [{ level: "warning", code: "NEED_CHECK", message: "check" }],
       } satisfies SpaceDetail;
     },
@@ -534,30 +535,6 @@ function fakeApi(overrides: Partial<WorkbenchApi> = {}): SpyApi {
         } satisfies WorkbenchPlugin,
       ];
     },
-    snapshots: async () => {
-      calls.push({ method: "snapshots", arg: undefined });
-      return [
-        {
-          id: "snap-1",
-          createdAt: "2026-09-12T00:00:00.000Z",
-          runtimeVersion: "0.1.5-rc.1",
-          spaceIds: ["alpha"],
-          bytes: 1048576,
-          restorable: true,
-        } satisfies WorkbenchSnapshot,
-      ];
-    },
-    snapshot: async (id) => {
-      calls.push({ method: "snapshot", arg: id });
-      return {
-        id,
-        createdAt: "2026-09-12T00:00:00.000Z",
-        runtimeVersion: "0.1.5-rc.1",
-        spaceIds: ["alpha"],
-        bytes: 1048576,
-        restorable: true,
-      };
-    },
     runtimes: async () => {
       calls.push({ method: "runtimes", arg: undefined });
       return [{ version: "0.1.5-rc.1", installed: true, host: true, pinnedBy: [], removable: false, compatible: true } satisfies WorkbenchRuntime];
@@ -567,7 +544,11 @@ function fakeApi(overrides: Partial<WorkbenchApi> = {}): SpyApi {
       return [{ id: "bak-1", createdAt: "2026-09-12T00:00:00.000Z", reason: "auto" } satisfies WorkbenchBackup];
     },
     ...overrides,
-  };
+  } as SpyApi;
+  if (!overrides.stateEvents) {
+    api.stateEvents = stateEventsFromState(() => api.state());
+    (api as SpyApi & { defaultStateEvents?: boolean }).defaultStateEvents = true;
+  }
   return api;
 }
 
@@ -575,6 +556,7 @@ function env(overrides: Partial<WorkbenchEnv> = {}): Partial<WorkbenchEnv> {
   return {
     uuid: () => "uuid-1",
     storage: memoryStorage(),
+    systemLocaleTag: () => "zh-CN",
     hidden: () => false,
     onVisibilityChange: () => () => undefined,
     addMessageListener: () => () => undefined,
@@ -586,8 +568,12 @@ function env(overrides: Partial<WorkbenchEnv> = {}): Partial<WorkbenchEnv> {
 
 const controllers: WorkbenchController[] = [];
 afterEach(() => { for (const instance of controllers.splice(0)) instance.stop(); });
-function controller(api: WorkbenchApi = fakeApi(), extra?: Partial<WorkbenchEnv>): WorkbenchController {
-  const instance = new WorkbenchController(api, env(extra));
+function controller(api: WorkbenchClientApi = fakeApi(), extra?: Partial<WorkbenchEnv>): WorkbenchController {
+  const environment = env(extra);
+  if ((api as WorkbenchClientApi & { defaultStateEvents?: boolean }).defaultStateEvents) {
+    api.stateEvents = stateEventsFromState(() => api.state(), environment);
+  }
+  const instance = new WorkbenchController(api, environment);
   controllers.push(instance);
   return instance;
 }
@@ -936,7 +922,6 @@ test("D1: a delete, a version switch and a service shutdown still ask for a conf
     { kind: "space.delete", spaceId: "alpha", removeData: false },
     { kind: "space.runtime.set", spaceId: "alpha", version: "0.2.0" },
     { kind: "service.shutdown" },
-    { kind: "snapshot.create" },
     { kind: "runtime.remove", version: "0.2.0" },
   ] as WorkbenchPlanRequest[]) {
     const api = fakeApi();
@@ -949,7 +934,7 @@ test("D1: a delete, a version switch and a service shutdown still ask for a conf
   }
 });
 
-test("the settings navigation exposes four flat destinations and keeps plugins and blueprints out of the top level", async () => {
+test("the settings navigation exposes four flat destinations and keeps plugin internals out of the top level", async () => {
   const ctrl = controller();
   await ctrl.poll();
   ctrl.openSettings();
@@ -958,19 +943,18 @@ test("the settings navigation exposes four flat destinations and keeps plugins a
   assert.deepEqual(ids(html), ["spaces", "templates", "general", "overview"]);
   assert.ok(!html.includes('id="dsh-wb-settings-maintenance"'), "collapsible maintenance group is gone");
   assert.ok(!html.includes('id="settings-tab-plugins"'));
-  assert.ok(!html.includes('id="settings-tab-blueprints"'));
   assert.ok(!html.includes('id="settings-tab-snapshots"'));
   assert.ok(!html.includes('id="settings-tab-runtime"'));
   assert.ok(!html.includes('id="settings-tab-advanced"'));
 });
 
-test("the maintenance page splits status, backups, runtime versions and service into sub-tabs while keeping the left nav on maintenance", async () => {
+test("the maintenance page splits status, runtime versions and service into sub-tabs while keeping the left nav on maintenance", async () => {
   const ctrl = controller();
   await ctrl.poll();
   ctrl.openSettings();
   const html = ready(ctrl);
   assert.ok(html.includes(t("zh", "settings.nav.maintenance")), "the maintenance group is always visible");
-  for (const alias of ["runtime", "snapshots", "advanced", "overview"] as const) {
+  for (const alias of ["runtime", "advanced", "overview"] as const) {
     ctrl.setSettingsTab(alias);
     await flush();
     const page = ready(ctrl);
@@ -979,7 +963,6 @@ test("the maintenance page splits status, backups, runtime versions and service 
   }
   const active = ready(ctrl);
   assert.ok(active.includes('data-maintenance-tablist="true"'));
-  assert.ok(active.includes('data-maintenance-section="backups"'));
   assert.ok(active.includes('data-maintenance-section="runtime"'));
   assert.ok(active.includes('data-settings-service="true"'));
 });
@@ -1064,7 +1047,48 @@ test("localStorage only keeps selectedId, locale and theme", async () => {
   });
 });
 
-test("poll delay is 500ms when jobs are active, 1s otherwise, slower when hidden", () => {
+test("an empty workbench persist follows the system locale", () => {
+  for (const [tag, expected] of [["en-US", "en"], ["zh-CN", "zh"], ["fr-FR", "en"]] as const) {
+    const ctrl = controller(fakeApi(), { storage: memoryStorage(), systemLocaleTag: () => tag });
+    assert.equal(ctrl.getSnapshot().locale, expected);
+  }
+});
+
+test("a persisted workbench locale wins over the system locale", () => {
+  const storage = memoryStorage();
+  writePersist(storage, { selectedId: "__home__", locale: "zh", theme: "system" });
+  assert.equal(controller(fakeApi(), { storage, systemLocaleTag: () => "en-US" }).getSnapshot().locale, "zh");
+  writePersist(storage, { selectedId: "__home__", locale: "en", theme: "system" });
+  assert.equal(controller(fakeApi(), { storage, systemLocaleTag: () => "zh-CN" }).getSnapshot().locale, "en");
+});
+
+test("Home clientDefaults seed an empty workbench persist through the shared locale rule", async () => {
+  for (const [preference, tag, expected] of [
+    ["system", "en-US", "en"],
+    ["system", "zh-CN", "zh"],
+    ["en", "zh-CN", "en"],
+    ["zh", "en-US", "zh"],
+  ] as const) {
+    const api = fakeApi({
+      product: async (request) => {
+        if (request.method === "settings") {
+          return {
+            method: "settings",
+            settings: { portStart: 3100, portEnd: 3199, packageSource: "official", catalogUrl: "", restoreRunningSpacesOnLaunch: true },
+            clientDefaults: { locale: preference, theme: "system" },
+            observation: OBSERVATION,
+          };
+        }
+        return productResult(request);
+      },
+    });
+    const ctrl = controller(api, { storage: memoryStorage(), systemLocaleTag: () => tag });
+    await ctrl.loadSettings();
+    assert.equal(ctrl.getSnapshot().locale, expected);
+  }
+});
+
+test("the shutdown job read delay is 500ms when active, 1s otherwise, slower when hidden", () => {
   assert.equal(pollDelayMs(true, false), 500);
   assert.equal(pollDelayMs(false, false), 1000);
   assert.equal(pollDelayMs(true, true), 2000);
@@ -1083,8 +1107,8 @@ test("icons accept known glyphs and local data images, reject remote URLs", () =
   assert.equal(validateWorkbenchIcon(svg).ok, false);
 });
 
-test("SSR WorkbenchApp defaults to Chinese loading chrome with a 72px rail", () => {
-  const html = renderToStaticMarkup(React.createElement(WorkbenchApp, { api: fakeApi() }));
+test("SSR WorkbenchApp renders Chinese loading chrome under a Chinese system locale", () => {
+  const html = renderToStaticMarkup(React.createElement(WorkbenchApp, { api: fakeApi(), env: { systemLocaleTag: () => "zh-CN" } }));
   assert.ok(html.includes('data-locale="zh"'));
   assert.ok(html.includes("dsh-wb-rail"));
   assert.ok(html.includes("width: 72px"));
@@ -1199,12 +1223,6 @@ test("SSR ready home shows management actions and plugin install wording", async
   assert.ok(html.includes(t("zh", "plugins.installLatest")) || html.includes(t("zh", "plugins.chooseVersion")));
   assert.ok(html.includes(t("zh", "plugins.toggleHint")));
   assert.ok(!html.includes(t("zh", "plugins.cleanup")), "cleanup is hidden unless dsh-spaces is misinstalled");
-  ctrl.setHomeTab("snapshots");
-  await flush();
-  const snap = ready(ctrl);
-  assert.ok(snap.includes(t("zh", "snapshots.create")));
-  assert.ok(snap.includes('data-snapshots-offline-hint="true"'));
-  assert.ok(!snap.includes("snapshot.restore"));
   ctrl.setHomeTab("runtime");
   await flush();
   const runtime = ready(ctrl);
@@ -2301,7 +2319,7 @@ test("repeat submit of the same pending intent reuses requestId and does not res
   assert.equal(submits, before);
 });
 
-test("settings.update success then later dirty edit is not overwritten by polling the same terminal job", async () => {
+test("settings.update success then later dirty edit is not overwritten by an explicit read of the same terminal job", async () => {
   const saved = { portStart: 3100, portEnd: 3199, packageSource: "official" as PackageSource, catalogUrl: "", restoreRunningSpacesOnLaunch: true };
   let settingsReads = 0;
   let jobs: WorkbenchJob[] = [];
@@ -2538,24 +2556,6 @@ test("a failure whose owning surface is no longer on screen falls back to the ba
   assert.ok(!html.includes('data-inline-error="detail:alpha"'), "the detail surface is not on screen");
 });
 
-test("a failure from a surface without an inline host stays visible in the banner", async () => {
-  const api = fakeApi({
-    preview: async () => {
-      throw Object.assign(new Error("nope"), { code: "workbench/invalid-input" });
-    },
-  });
-  const ctrl = controller(api);
-  await ctrl.poll();
-  ctrl.openSettings();
-  ctrl.setSettingsTab("snapshots");
-  await flush();
-  ctrl.preview({ kind: "snapshot.create" });
-  await flush();
-  assert.equal(ctrl.getSnapshot().requestOrigin, "backups");
-  const html = ready(ctrl);
-  assert.equal(html.split(t("zh", "app.invalidInput")).length - 1, 1, "the backups failure is shown in the banner");
-});
-
 test("a failed preview keeps the settings surface open so the reason stays in place", async () => {
   const api = fakeApi({
     preview: async () => {
@@ -2580,7 +2580,6 @@ test("a failed preview keeps the settings surface open so the reason stays in pl
 test("an empty list offers the next step", async () => {
   const api = fakeApi({
     state: async () => state({ spaces: [manager] }),
-    snapshots: async () => [],
   });
   const ctrl = controller(api);
   await ctrl.poll();
@@ -2591,11 +2590,7 @@ test("an empty list offers the next step", async () => {
   assert.ok(spaces.includes('data-empty="spaces"'), "the space list says what is missing");
   assert.ok(spaces.includes(t("zh", "app.newSpace")), "and offers the next step");
 
-  ctrl.setSettingsTab("snapshots");
-  await flush();
-  const backups = ready(ctrl);
-  assert.ok(backups.includes('data-empty="backups"'));
-  assert.ok(backups.includes(t("zh", "snapshots.create")));
+
 });
 
 test("a space without plugins points at the plugin search", async () => {
@@ -2799,6 +2794,52 @@ test("a running model sync confirmation keeps the space running", async () => {
   const button = html.match(/<button[^>]*data-plan-id="plan-1"[^>]*>([\s\S]*?)<\/button>/)?.[0] ?? "";
   assert.ok(button.includes(t("zh", "plan.confirm.syncModels")));
   assert.equal(button.includes("停止并同步"), false);
+});
+
+test("a running model sync confirmation shows planned cleanup and keeps old summaries explicitly unknown", async () => {
+  const cleanup: ModelSyncCleanupSummary = {
+    removedRoutes: ["old"], removedCredentials: ["OLD_KEY"], removedDefaults: ["agent-default-model"],
+    retainedRoutes: [{ name: "user-route", reason: "changed" }],
+    retainedCredentials: [{ name: "IN_USE", reason: "referenced" }, { name: "LIVE_KEY", reason: "live-value-unverifiable" }],
+    retainedDefaults: [], unsupportedRecords: [],
+  };
+  const api = fakeApi({
+    preview: async (request) => planOf(request, {
+      runningSpaceIds: ["alpha"],
+      modelsSync: {
+        mainProfile: "web", routes: ["gw"], deepseek: false, defaultModel: "gw/gw-large",
+        credentials: ["GW_KEY"], skipped: [], missingCredentials: [], cleanup,
+      },
+    }),
+  });
+  const ctrl = controller(api);
+  await ctrl.poll();
+  ctrl.preview({ kind: "space.models.sync", spaceId: "alpha" });
+  await flush();
+  const html = ready(ctrl);
+  assert.ok(html.includes(t("zh", "plan.models.cleanup")));
+  assert.ok(html.includes("old"));
+  assert.ok(html.includes("OLD_KEY"));
+  assert.ok(html.includes("user-route"));
+  assert.ok(html.includes(t("zh", "plan.models.retain.changed")));
+  assert.ok(html.includes(t("zh", "plan.models.retain.referenced")));
+  assert.ok(html.includes(t("zh", "plan.models.retain.live-value-unverifiable")));
+
+  const legacyApi = fakeApi({
+    preview: async (request) => planOf(request, {
+      modelsSync: {
+        mainProfile: "web", routes: ["gw"], deepseek: false,
+        credentials: ["GW_KEY"], skipped: [], missingCredentials: [],
+      },
+    }),
+  });
+  const legacy = controller(legacyApi);
+  await legacy.poll();
+  legacy.preview({ kind: "space.models.sync", spaceId: "alpha" });
+  await flush();
+  const legacyHtml = ready(legacy);
+  assert.ok(legacyHtml.includes(t("zh", "plan.models.cleanupUnknown")));
+  assert.equal(legacyHtml.includes(t("zh", "plan.models.cleanupEmpty")), false);
 });
 
 test("model sync waits for starting and stopping spaces", async () => {
@@ -3392,11 +3433,13 @@ test("space menu unifies space actions and child overlays stack cleanly above we
   assert.deepEqual(ctrl.getSnapshot().overlay, { type: "settings" });
 });
 
-test("a submitted shutdown job is read until terminal and its failure resumes polling", async () => {
+test("a submitted shutdown job is read until terminal and its failure resumes state observation", async () => {
   const timers: Array<() => void> = [];
   const jobReads: string[] = [];
   const submissions: unknown[] = [];
+  const events = controlledStateEvents();
   const api = fakeApi({
+    stateEvents: events.stateEvents,
     submit: async (command, requestId) => {
       submissions.push(command);
       return job({ id: "job-shutdown", requestId, kind: "plan.execute", status: "queued", canCancel: true });
@@ -3412,7 +3455,11 @@ test("a submitted shutdown job is read until terminal and its failure resumes po
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     clearTimeout: () => {},
   });
-  await ctrl.poll();
+  ctrl.start();
+  await flush();
+  assert.equal(events.streams.length, 1);
+  events.streams[0].push({ type: "state", state: state() });
+  await flush();
   ctrl.preview({ kind: "service.shutdown" });
   await flush();
   assert.ok(ctrl.getSnapshot().pendingPlan);
@@ -3420,6 +3467,7 @@ test("a submitted shutdown job is read until terminal and its failure resumes po
   await flush();
   assert.deepEqual(submissions, [{ kind: "plan.execute", planId: "plan-1" }]);
   assert.match(ctrl.getSnapshot().commandError ?? "", /尚未确认|not been resent/);
+  assert.equal(events.streams[0].signal.aborted, true, "shutdown closes the state stream");
   for (let attempt = 0; attempt < 20 && jobReads.length < 2; attempt++) {
     timers.pop()?.();
     await flush();
@@ -3428,10 +3476,9 @@ test("a submitted shutdown job is read until terminal and its failure resumes po
   assert.equal(submissions.length, 1, "the shutdown request is never resubmitted");
   assert.match(ctrl.getSnapshot().commandError ?? "", /Stop failed/);
   assert.equal(ctrl.getSnapshot().error, null);
-  const states = api.calls.filter((call) => call.method === "state").length;
-  await ctrl.poll();
   await flush();
-  assert.equal(api.calls.filter((call) => call.method === "state").length, states + 1, "polling resumes after the failed shutdown");
+  assert.equal(events.streams.length, 2, "a failed shutdown opens state observation again");
+  assert.equal(events.streams[1].signal.aborted, false);
 });
 
 test("a shutdown job read failure keeps the unconfirmed notice instead of the state error page", async () => {
@@ -3554,4 +3601,127 @@ test("contained controller with disableAutoRestore keeps persisted child space f
   } finally {
     detach();
   }
+});
+
+test("state observation opens one stream on start", async () => {
+  const events = controlledStateEvents();
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }));
+  ctrl.start();
+  await flush();
+  assert.equal(events.streams.length, 1);
+  events.streams[0].push({ type: "state", state: state() });
+  await flush();
+  assert.equal(ctrl.getSnapshot().state?.serviceEpoch, EPOCH);
+  assert.equal(ctrl.getSnapshot().boot, "ready");
+});
+
+test("state observation closes while hidden and opens a fresh stream when visible", async () => {
+  const events = controlledStateEvents();
+  let hidden = false;
+  let visibility: (() => void) | undefined;
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    hidden: () => hidden,
+    onVisibilityChange: listener => { visibility = listener; return () => undefined; },
+  });
+  ctrl.start();
+  await flush();
+  assert.equal(events.streams.length, 1);
+  events.streams[0].push({ type: "state", state: state() });
+  await flush();
+  hidden = true;
+  visibility!();
+  await events.streams[0].aborted;
+  assert.equal(events.streams.length, 1);
+  hidden = false;
+  visibility!();
+  await flush();
+  assert.equal(events.streams.length, 2);
+});
+
+test("a state stream error is terminal and never reopens", async () => {
+  const events = controlledStateEvents();
+  let visibility: (() => void) | undefined;
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    onVisibilityChange: listener => { visibility = listener; return () => undefined; },
+  });
+  ctrl.start();
+  await flush();
+  events.streams[0].fail(Object.assign(new Error("stream failed"), { code: "workbench/unavailable" }));
+  await flush();
+  assert.match(ctrl.getSnapshot().error ?? "", /stream failed/);
+  assert.equal(ctrl.getSnapshot().boot, "error");
+  visibility!();
+  await flush();
+  assert.equal(events.streams.length, 1);
+  const ended = controlledStateEvents();
+  const second = controller(fakeApi({ stateEvents: ended.stateEvents }));
+  second.start();
+  await flush();
+  ended.streams[0].end();
+  await flush();
+  assert.match(second.getSnapshot().error ?? "", /state stream ended|workbench request failed/i);
+  assert.equal(ended.streams.length, 1);
+});
+
+test("the 45 second state stream watchdog is a terminal failure", async () => {
+  const events = controlledStateEvents();
+  const timers: Array<() => void> = [];
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    setTimeout: callback => { timers.push(callback); return timers.length; },
+    clearTimeout: () => undefined,
+  });
+  ctrl.start();
+  await flush();
+  events.streams[0].push({ type: "state", state: state() });
+  await flush();
+  assert.equal(ctrl.getSnapshot().error, null);
+  timers.at(-1)!();
+  await flush();
+  assert.match(ctrl.getSnapshot().error ?? "", /stopped sending state updates/);
+  assert.equal(ctrl.getSnapshot().boot, "ready");
+  assert.equal(events.streams.length, 1);
+});
+
+test("shutdown aborts the state stream and its end stays silent", async () => {
+  const events = controlledStateEvents();
+  const ctrl = controller(fakeApi({
+    stateEvents: events.stateEvents,
+    submit: async (command, requestId) => job({ id: `job-${requestId}`, requestId, kind: command.kind, status: "running", canCancel: true }),
+  }));
+  ctrl.start();
+  await flush();
+  events.streams[0].push({ type: "state", state: state() });
+  await flush();
+  ctrl.preview({ kind: "service.shutdown" });
+  await flush();
+  ctrl.confirmPlan();
+  await flush();
+  assert.equal(events.streams[0].signal.aborted, true);
+  events.streams[0].end();
+  await flush();
+  assert.equal(ctrl.getSnapshot().error, null);
+  assert.match(ctrl.getSnapshot().commandError ?? "", /尚未确认|not been resent/);
+});
+
+test("a pushed state wins over a slower explicit state read", async () => {
+  const events = controlledStateEvents();
+  const explicit = deferred<WorkbenchState>();
+  const api = fakeApi({
+    state: async () => explicit.promise,
+    stateEvents: events.stateEvents,
+  });
+  const ctrl = controller(api);
+  ctrl.start();
+  await flush();
+  events.streams[0].push({ type: "state", state: state() });
+  await flush();
+  const reading = ctrl.poll();
+  await flush();
+  events.streams[0].push({ type: "state", state: state({ revision: REVISION_NEXT, spaces: [manager, alpha] }) });
+  await flush();
+  explicit.resolve(state());
+  await reading;
+  await flush();
+  assert.equal(ctrl.getSnapshot().state?.revision, REVISION_NEXT);
+  assert.equal(ctrl.getSnapshot().state?.spaces.some(item => item.id === "beta"), false);
 });

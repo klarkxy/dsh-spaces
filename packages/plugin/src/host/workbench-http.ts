@@ -2,12 +2,6 @@ import { parseSpaceHostAudience, type SpaceHostAudience } from "../../../../src/
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { parseControlEndpoint } from "../../../../src/adapters/node/home/home-lease";
 import { MAX_SPACE_ICON_FILE_BYTES } from "../../../../src/shared/space-icon";
-import {
-  isBlueprintLargeRequestMethod,
-  isBlueprintLargeResponseMethod,
-  WORKBENCH_BLUEPRINT_REQUEST_BODY_LIMIT,
-  WORKBENCH_BLUEPRINT_RESPONSE_BODY_LIMIT,
-} from "../../../../src/shared/workbench-blueprint";
 import { MAX_WORKBENCH_SHARE_BASE64 } from "../../../../src/shared/workbench-product";
 import {
   WORKBENCH_API,
@@ -16,7 +10,9 @@ import {
   type WorkbenchApiArgs,
   type WorkbenchApiMethod,
   type WorkbenchApiResult,
+  type WorkbenchState,
 } from "../../../../src/shared/workbench";
+import { readWorkbenchEventFrames } from "../../../../src/shared/workbench-events";
 import { reportedOrFallback } from "../../../../src/shared/public-reason";
 import {
   LLM_PUBLIC_ERROR,
@@ -34,6 +30,11 @@ export const WORKBENCH_HTTP_METHODS = WORKBENCH_API_METHODS;
 
 export type WorkbenchHttpMethod = WorkbenchApiMethod;
 export { WORKBENCH_API_METHODS };
+
+export type WorkbenchStateEvent = { type: "state"; state: WorkbenchState } | { type: "ping" };
+export type WorkbenchHttpClientApi = WorkbenchApi & {
+  stateEvents(signal: AbortSignal): AsyncIterable<WorkbenchStateEvent>;
+};
 
 /**
  * The two LLM methods carry their request as the whole request body instead of
@@ -87,7 +88,7 @@ function workbenchBody<K extends WorkbenchApiMethod>(method: K, args: WorkbenchA
  * Bearer is attached here and never returned to the browser Remote face.
  * Extra fields, paths, commands and original tokens are rejected by schema.
  */
-export function createWorkbenchHttpClient(options: WorkbenchHttpClientOptions): WorkbenchApi {
+export function createWorkbenchHttpClient(options: WorkbenchHttpClientOptions): WorkbenchHttpClientApi {
   const origin = originOf(options.endpoint.origin);
   const doFetch = options.fetch ?? fetch;
   const call = <K extends WorkbenchApiMethod>(
@@ -115,11 +116,73 @@ export function createWorkbenchHttpClient(options: WorkbenchHttpClientOptions): 
     preview: async (request, context) => call("preview", [request, context]),
     product: async (request) => call("product", [request]),
     plugins: async (query) => call("plugins", [query]),
-    snapshots: async () => call("snapshots", []),
-    snapshot: async (id) => call("snapshot", [id]),
     runtimes: async () => call("runtimes", []),
     backups: async (spaceId) => call("backups", [spaceId]),
+    stateEvents: (signal) => workbenchStateEvents(doFetch, origin, options.endpoint.bearer, signal),
   };
+}
+
+/** Node-side SSE subscription to the supervisor state stream. */
+async function* workbenchStateEvents(
+  doFetch: WorkbenchHttpFetch,
+  origin: string,
+  bearer: string,
+  signal: AbortSignal,
+): AsyncGenerator<WorkbenchStateEvent> {
+  const method = "events";
+  const started = Date.now();
+  let response: Response;
+  try {
+    response = await doFetch(`${origin}/api/workbench/events`, {
+      method: "GET",
+      headers: {
+        accept: "text/event-stream",
+        authorization: `Bearer ${bearer}`,
+        origin,
+      },
+      redirect: "error",
+      signal,
+    });
+  } catch (error) {
+    if (signal.aborted) return;
+    throw transportUnavailable(method, error, started);
+  }
+  if (!response.ok) {
+    let body: unknown = null;
+    try { body = await response.json(); } catch { /* invalid envelope below */ }
+    if (body && typeof body === "object" && !Array.isArray(body) && (body as { ok?: unknown }).ok === false) {
+      throw remoteFromSupervisorError((body as { error?: unknown }).error);
+    }
+    throw publicError("workbench/unavailable", "The workbench response was not a completed result.");
+  }
+  if (!(response.headers.get("content-type") ?? "").toLowerCase().includes("text/event-stream")) {
+    throw publicError("workbench/unavailable", "The workbench response did not match the expected result.");
+  }
+  try {
+    for await (const frame of readWorkbenchEventFrames(response)) {
+      if (signal.aborted) return;
+      if (frame.event === "ping") {
+        yield { type: "ping" };
+      } else if (frame.event === "state") {
+        try {
+          yield { type: "state", state: WORKBENCH_API_CODECS.state.result.schema.parse(frame.data) as WorkbenchState };
+        } catch {
+          throw publicError("workbench/unavailable", "The workbench response did not match the expected result.");
+        }
+      } else if (frame.event === "error") {
+        throw remoteFromSupervisorError(frame.data);
+      } else {
+        throw publicError("workbench/unavailable", "The workbench response was not a completed result.");
+      }
+    }
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error instanceof RemoteError) throw error;
+    if (error instanceof Error && error.name === "WorkbenchEventsInvalid") {
+      throw publicError("workbench/unavailable", "The workbench response was not valid JSON.");
+    }
+    throw publicError("workbench/unavailable", "The workbench response could not be read.");
+  }
 }
 
 export async function workbenchPost<T>(
@@ -244,18 +307,12 @@ function requestBodyLimit(method: WorkbenchHttpMethod, body: unknown): number {
   if (method === "product" && productMethodOf(body) === "share.previewImport") {
     return WORKBENCH_PRODUCT_SHARE_BODY_LIMIT;
   }
-  if (method === "product" && isBlueprintLargeRequestMethod(productMethodOf(body) ?? "")) {
-    return WORKBENCH_BLUEPRINT_REQUEST_BODY_LIMIT;
-  }
   return WORKBENCH_HTTP_BODY_LIMIT;
 }
 
 function responseBodyLimit(method: WorkbenchHttpMethod, body: unknown): number {
   if (method === "product" && productMethodOf(body) === "share.export") {
     return WORKBENCH_PRODUCT_SHARE_BODY_LIMIT;
-  }
-  if (method === "product" && isBlueprintLargeResponseMethod(productMethodOf(body) ?? "")) {
-    return WORKBENCH_BLUEPRINT_RESPONSE_BODY_LIMIT;
   }
   return WORKBENCH_HTTP_BODY_LIMIT;
 }

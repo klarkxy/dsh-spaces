@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { HomeOperationLock } from "../../src/adapters/node/home/home-operation-lock.ts";
-import { WorkbenchProductService, type WorkbenchProductPorts } from "../../src/adapters/node/products/workbench-products.ts";
+import { WorkbenchProductService, type WorkbenchProductCreateInput, type WorkbenchProductPorts } from "../../src/adapters/node/products/workbench-products.ts";
 import type { WorkbenchJobContext } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
 import { archiveRelPath, upsertLibraryEntry } from "../../src/adapters/node/products/plugin-library.ts";
 import { CATALOG_CACHE_FILE } from "../../src/adapters/node/products/plugin-catalog.ts";
@@ -718,6 +718,43 @@ test("space.import consumes once, binds epoch and TTL, and keeps a partial failu
     service.execute({ kind: "space.import", importId: preview3.importId, name: "later" }, expired),
     /expired/,
   );
+});
+
+test("recipe creation delegates only the narrow provision input and never starts the import", async () => {
+  const dir = home();
+  const inputs: WorkbenchProductCreateInput[] = [];
+  const installed: string[] = [];
+  const service = createService(dir, {
+    createSpace: async (input) => { inputs.push(input); },
+    installPlugin: async (_spaceId, spec) => { installed.push(spec); },
+  });
+  const archive = shareArchive([{
+    name: "from-git",
+    requestedSpec: "github:example/from-git",
+    resolvedVersion: "1.0.0",
+    version: "1.0.0",
+    protected: false as const,
+  }]);
+  const preview = await service.read({ method: "share.previewImport", archiveBase64: archive.toString("base64") });
+  assert.equal(preview.method, "share.previewImport");
+  if (preview.method !== "share.previewImport") return;
+  const { ctx } = jobCtx();
+  const outcome = await service.execute(
+    { kind: "space.import", importId: preview.importId, name: "bounded", displayName: "Bounded" },
+    ctx,
+  );
+  assert.equal(outcome.kind, "space.import");
+  if (outcome.kind !== "space.import") return;
+  assert.equal(outcome.import.definition, "imported");
+  assert.equal(outcome.import.plugins, "pending-manual");
+  assert.equal(outcome.import.start, "not-run");
+  assert.deepEqual(inputs, [{
+    name: "bounded",
+    displayName: "Bounded",
+    icon: undefined,
+    modelSource: "local",
+  }]);
+  assert.deepEqual(installed, [], "a Git recipe source stays pendingManual and gains no arbitrary install capability");
 });
 
 test("template save and create reuse the recipe pipeline", async () => {

@@ -1,9 +1,9 @@
 import { inside, lstatSync, realpathSync, samePath } from "../../../shared/node/filesystem";
 /** Node-only v2 component payload. Do not import this from browser shared contracts. */
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { list as listTarArchive } from "tar";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { create as createTarArchive, list as listTarArchive } from "tar";
 import { atomicWrite } from "../atomic";
 import { assertNotRealHome, isInsideRealHome } from "../home/home-guard";
 import { isExactRuntimeVersion } from "../../../shared/runtime";
@@ -26,7 +26,6 @@ export const COMPONENT_PAYLOAD_NAMES = [
   "supervisor",
   "manager-plugin",
   "view-bridge",
-  "browser",
   "installation-worker",
 ] as const;
 
@@ -36,7 +35,6 @@ export const COMPONENT_PAYLOAD_PACKAGES: Record<ComponentPayloadName, string> = 
   supervisor: "@dsh-spaces/supervisor",
   "manager-plugin": "dsh-spaces",
   "view-bridge": "@dsh-spaces/view-bridge",
-  browser: "@dsh-spaces/browser",
   "installation-worker": "@dsh-spaces/supervisor",
 };
 
@@ -44,28 +42,14 @@ export const COMPONENT_PAYLOAD_ENTRIES: Record<ComponentPayloadName, string> = {
   supervisor: "lib/supervisor/index.js",
   "manager-plugin": "lib/index.js",
   "view-bridge": "lib/view-bridge/lib/index.js",
-  browser: "lib/browser/lib/index.js",
-  "installation-worker": "lib/supervisor/snapshot-worker.mjs",
+  "installation-worker": "lib/supervisor/runtime-install-worker.mjs",
 };
-
-/**
- * The pinned UI automation engine: playwright-core copied verbatim next to
- * the supervisor bundle so the packaged payload never resolves it through a
- * profile's node_modules. The loader (ui-playwright.ts) imports only
- * UI_ENGINE_ENTRY_PATH at this fixed position.
- */
-export const UI_ENGINE_PACKAGE_VERSION = "1.62.1";
-export const UI_ENGINE_DIR_REL = "lib/supervisor/ui-engine";
-export const UI_ENGINE_MANIFEST_REL = `${UI_ENGINE_DIR_REL}/node_modules/playwright-core/package.json`;
-export const UI_ENGINE_ENTRY_PATH = `${UI_ENGINE_DIR_REL}/node_modules/playwright-core/index.mjs`;
 
 export const COMPONENT_PAYLOAD_REQUIRED_FILES: Record<ComponentPayloadName, readonly string[]> = {
   supervisor: [
     "lib/supervisor/package.json",
     "lib/supervisor/index.js",
-    UI_ENGINE_MANIFEST_REL,
-    UI_ENGINE_ENTRY_PATH,
-    `${UI_ENGINE_DIR_REL}/node_modules/playwright-core/index.js`,
+    "lib/supervisor/workbench-app.js",
   ],
   "manager-plugin": [
     "package.json",
@@ -75,6 +59,7 @@ export const COMPONENT_PAYLOAD_REQUIRED_FILES: Record<ComponentPayloadName, read
     "lib/typert.remote-client.js",
     "lib/client.js",
     "lib/space-control.js",
+    "lib/view-bridge.tgz",
   ],
   "view-bridge": [
     "lib/view-bridge/package.json",
@@ -84,18 +69,13 @@ export const COMPONENT_PAYLOAD_REQUIRED_FILES: Record<ComponentPayloadName, read
     "lib/view-bridge/lib/settings.js",
     "lib/view-bridge/lib/typert.host.js",
   ],
-  browser: [
-    "lib/browser/package.json", "lib/browser/cordis.patch.yml", "lib/browser/lib/index.js",
-    "lib/browser/lib/client.js", "lib/browser/lib/typert.host.js",
-  ],
-  "installation-worker": ["lib/supervisor/snapshot-worker.mjs"],
+  "installation-worker": ["lib/supervisor/runtime-install-worker.mjs"],
 };
 
 export const COMPONENT_PAYLOAD_OPTIONAL_FILES: Record<ComponentPayloadName, readonly string[]> = {
   supervisor: ["lib/supervisor/LICENSE"],
   "manager-plugin": ["LICENSE"],
   "view-bridge": ["lib/view-bridge/LICENSE"],
-  browser: ["lib/browser/LICENSE"],
   "installation-worker": [],
 };
 
@@ -103,7 +83,6 @@ const IDENTITY_JSON: Record<ComponentPayloadName, string> = {
   supervisor: "lib/supervisor/package.json",
   "manager-plugin": "package.json",
   "view-bridge": "lib/view-bridge/package.json",
-  browser: "lib/browser/package.json",
   "installation-worker": "lib/supervisor/package.json",
 };
 
@@ -191,6 +170,39 @@ export function writeComponentPayloadManifest(payloadRootLib: string): Validated
   assertDeclaredFiles(roots.packageRoot, manifest, joinFromRel(roots.packageRoot, COMPONENT_PAYLOAD_MANIFEST_REL));
   atomicWrite(joinFromRel(roots.packageRoot, COMPONENT_PAYLOAD_MANIFEST_REL), serializeManifest(manifest));
   return validateComponentPayload(roots.payloadRootLib);
+}
+
+const VIEW_BRIDGE_SOURCE_PREFIX = "lib/view-bridge/";
+const VIEW_BRIDGE_ARCHIVE_MTIME = new Date("1985-10-26T08:15:00.000Z");
+
+/**
+ * Write the npm-shaped view-bridge archive into the payload before the
+ * manifest is hashed. File selection is exactly the view-bridge component
+ * selection, with paths relative to lib/view-bridge/ below package/.
+ */
+export function writeViewBridgeArchive(payloadRootLib: string): string {
+  const roots = resolvePayloadRoots(payloadRootLib);
+  const files = collectComponentFiles(roots.packageRoot, "view-bridge").map((file) => {
+    if (!file.path.startsWith(VIEW_BRIDGE_SOURCE_PREFIX)) {
+      fail(`Component view-bridge declares a file outside its package: ${file.path}`);
+    }
+    return file.path.slice(VIEW_BRIDGE_SOURCE_PREFIX.length);
+  }).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const artifact = joinFromRel(roots.packageRoot, "lib/view-bridge.tgz");
+  createTarArchive(
+    {
+      file: artifact,
+      cwd: joinFromRel(roots.packageRoot, "lib/view-bridge"),
+      prefix: "package",
+      portable: true,
+      mtime: VIEW_BRIDGE_ARCHIVE_MTIME,
+      gzip: true,
+      sync: true,
+    },
+    files,
+  );
+  readRegularFile(roots.packageRoot, "lib/view-bridge.tgz");
+  return artifact;
 }
 
 /**
@@ -404,93 +416,11 @@ function assertDeclaredFiles(packageRoot: string, manifest: ComponentPayloadMani
   }
 }
 
-/**
- * Fixed-size engine scan cap. playwright-core@1.62.1 ships ~140 files; the
- * cap exists so a corrupt source tree fails the manifest write instead of
- * growing the payload unboundedly.
- */
-const UI_ENGINE_SCAN_MAX_FILES = 4_096;
-const UI_ENGINE_SCAN_MAX_BYTES = 64 * 1024 * 1024;
-
-/** Every regular file under the ui-engine directory, hashed into the payload. */
-function collectUiEngineFiles(packageRoot: string): ComponentPayloadFile[] {
-  const root = joinFromRel(packageRoot, UI_ENGINE_DIR_REL);
-  let st;
-  try {
-    st = lstatSync(root);
-  } catch {
-    throw fail(`Component supervisor is missing its ui-engine directory: ${UI_ENGINE_DIR_REL}`);
-  }
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw fail(`Component supervisor ui-engine is not a real directory: ${UI_ENGINE_DIR_REL}`);
-  }
-  const found: string[] = [];
-  let totalBytes = 0;
-  const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const abs = join(dir, entry.name);
-      let stat;
-      try {
-        stat = lstatSync(abs);
-      } catch {
-        throw fail(`Component supervisor ui-engine file could not be read: ${abs}`);
-      }
-      if (stat.isSymbolicLink()) {
-        throw fail(`Component supervisor ui-engine file is a symlink or junction: ${abs}`);
-      }
-      if (stat.isDirectory()) {
-        walk(abs);
-        continue;
-      }
-      if (!stat.isFile()) continue;
-      const rel = relative(packageRoot, abs).split(sep).join("/");
-      found.push(rel);
-      totalBytes += stat.size;
-      if (found.length > UI_ENGINE_SCAN_MAX_FILES || totalBytes > UI_ENGINE_SCAN_MAX_BYTES) {
-        throw fail("Component supervisor ui-engine exceeds the payload scan limits.");
-      }
-    }
-  };
-  walk(root);
-  if (!found.length) {
-    throw fail(`Component supervisor ui-engine directory is empty: ${UI_ENGINE_DIR_REL}`);
-  }
-  return found.sort((a, b) => a.localeCompare(b)).map((rel) => {
-    const onDisk = readRegularFile(packageRoot, rel);
-    return { path: rel, sha256: onDisk.sha256, size: onDisk.size };
-  });
-}
-
-/**
- * The bundled engine manifest must declare the pinned playwright-core: any
- * other content at that position means the build copied the wrong thing.
- */
-function assertUiEngineIdentity(packageRoot: string): void {
-  const onDisk = readRegularFile(packageRoot, UI_ENGINE_MANIFEST_REL);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(onDisk.bytes.toString("utf8"));
-  } catch {
-    throw fail(`Component supervisor ui-engine manifest is not valid JSON: ${UI_ENGINE_MANIFEST_REL}`);
-  }
-  const row = parsed as { name?: unknown; version?: unknown };
-  if (row?.name !== "playwright-core" || row?.version !== UI_ENGINE_PACKAGE_VERSION) {
-    throw fail(
-      `Component supervisor ui-engine must be playwright-core@${UI_ENGINE_PACKAGE_VERSION}, got ${String(row?.name)}@${String(row?.version)}.`,
-    );
-  }
-}
-
 function collectComponentFiles(packageRoot: string, name: ComponentPayloadName): ComponentPayloadFile[] {
   const files: ComponentPayloadFile[] = [];
   for (const rel of COMPONENT_PAYLOAD_REQUIRED_FILES[name]) {
     const onDisk = readRegularFile(packageRoot, rel);
     files.push({ path: rel, sha256: onDisk.sha256, size: onDisk.size });
-  }
-  if (name === "supervisor") {
-    assertUiEngineIdentity(packageRoot);
-    const listed = new Set(files.map((file) => file.path));
-    files.push(...collectUiEngineFiles(packageRoot).filter((file) => !listed.has(file.path)));
   }
   for (const rel of COMPONENT_PAYLOAD_OPTIONAL_FILES[name]) {
     const abs = joinFromRel(packageRoot, rel);
@@ -697,14 +627,10 @@ const TAR_TIMEOUT_MS = 15_000;
 const MAX_TAR_ENTRY_BYTES = 16 * 1024 * 1024;
 const MAX_TAR_LIST_BYTES = 256 * 1024;
 const DIGEST_ID_LENGTH = 32;
-const PLUGIN_ARCHIVE_PREFIX = "dsh-spaces-plugin";
 const VIEW_BRIDGE_ARCHIVE_PREFIX = "dsh-spaces-view-bridge";
-const BROWSER_ARCHIVE_PREFIX = "dsh-spaces-browser";
 
 export type ComponentArtifactPaths = {
-  pluginArtifact: string;
   viewBridgeArtifact: string;
-  browserArtifact: string;
 };
 
 export interface ComponentArtifactInspection {
@@ -727,7 +653,7 @@ export async function validateComponentPayloadArtifacts(
   assertPackedMatchesPayload(await inspectComponentPayloadArtifacts(current, artifacts), current);
 }
 
-function bridgeFiles(payload: ValidatedComponentPayload, name: "view-bridge" | "browser"): string[] {
+function bridgeFiles(payload: ValidatedComponentPayload, name: "view-bridge"): string[] {
   const prefix = `lib/${name}/`;
   return payload.manifest.components[name].files.map((file) => {
     if (!file.path.startsWith(prefix)) {
@@ -737,7 +663,7 @@ function bridgeFiles(payload: ValidatedComponentPayload, name: "view-bridge" | "
   });
 }
 
-function assertBridgeMatchesPayload(payload: ValidatedComponentPayload, name: "view-bridge" | "browser", artifact: ComponentArtifactInspection): void {
+function assertBridgeMatchesPayload(payload: ValidatedComponentPayload, name: "view-bridge", artifact: ComponentArtifactInspection): void {
   const component = payload.manifest.components[name];
   const prefix = `lib/${name}/`;
   if (artifact.version !== component.version || artifact.packageName !== component.packageName) {
@@ -751,94 +677,27 @@ function assertBridgeMatchesPayload(payload: ValidatedComponentPayload, name: "v
 }
 
 async function inspectComponentPayloadArtifacts(payload: ValidatedComponentPayload, artifacts: ComponentArtifactPaths) {
-  const [plugin, viewBridge, browser] = await Promise.all([
-    inspectPluginArchive(artifacts.pluginArtifact),
-    inspectArtifact(artifacts.viewBridgeArtifact, COMPONENT_PAYLOAD_PACKAGES["view-bridge"], bridgeFiles(payload, "view-bridge"), VIEW_BRIDGE_ARCHIVE_PREFIX),
-    inspectArtifact(artifacts.browserArtifact, COMPONENT_PAYLOAD_PACKAGES.browser, bridgeFiles(payload, "browser"), BROWSER_ARCHIVE_PREFIX),
-  ]);
-  return { plugin, viewBridge, browser };
+  return {
+    viewBridge: await inspectArtifact(
+      artifacts.viewBridgeArtifact,
+      COMPONENT_PAYLOAD_PACKAGES["view-bridge"],
+      bridgeFiles(payload, "view-bridge"),
+      VIEW_BRIDGE_ARCHIVE_PREFIX,
+    ),
+  };
 }
 
 function assertPackedMatchesPayload(
-  packed: { plugin: ComponentArtifactInspection; viewBridge: ComponentArtifactInspection; browser: ComponentArtifactInspection },
+  packed: { viewBridge: ComponentArtifactInspection },
   payload: ValidatedComponentPayload,
 ): void {
-  if (packed.plugin.packageName !== COMPONENT_PAYLOAD_PACKAGES["manager-plugin"]) {
-    fail("Packed plugin is not the official Spaces plugin.");
-  }
-  if (packed.viewBridge.packageName !== COMPONENT_PAYLOAD_PACKAGES["view-bridge"] || packed.browser.packageName !== COMPONENT_PAYLOAD_PACKAGES.browser) {
+  if (packed.viewBridge.packageName !== COMPONENT_PAYLOAD_PACKAGES["view-bridge"]) {
     fail("Packed workbench artifacts are not official packages.");
-  }
-  if (packed.plugin.version !== payload.manifest.components["manager-plugin"].version) {
-    fail("Packed plugin version does not match the staged manager plugin.");
   }
   if (packed.viewBridge.version !== payload.manifest.components["view-bridge"].version) {
     fail("Packed view-bridge version does not match the staged view-bridge.");
   }
-  if (packed.browser.version !== payload.manifest.components.browser.version) {
-    fail("Packed browser version does not match the staged browser.");
-  }
-  for (const [name, artifact] of [["view-bridge", packed.viewBridge], ["browser", packed.browser]] as const) {
-    assertBridgeMatchesPayload(payload, name, artifact);
-  }
-  for (const file of payload.files) {
-    if (packed.plugin.files[file.path] !== file.sha256) {
-      fail("Packed workbench plugin does not match the staged payload.");
-    }
-  }
-  for (const [rel, hash] of Object.entries(packed.plugin.files)) {
-    const listed = payload.files.find((file) => file.path === rel);
-    if (!listed || listed.sha256 !== hash) {
-      fail("Packed workbench plugin does not match the staged payload.");
-    }
-  }
-}
-
-async function inspectPluginArchive(artifact: string): Promise<ComponentArtifactInspection> {
-  const resolved = resolve(artifact);
-  const entries = await listTarEntries(resolved);
-  const root = archivePackageRoot(entries);
-  const manifestBytes = await readTarEntry(resolved, `${root}${COMPONENT_PAYLOAD_MANIFEST_REL}`);
-  const parsed = parseComponentPayloadManifest(JSON.parse(manifestBytes.toString("utf8")));
-  const hashes: Record<string, string> = {};
-  const seen = new Set<string>();
-  for (const name of COMPONENT_PAYLOAD_NAMES) {
-    const row = parsed.components[name];
-    const listed = new Set(row.files.map((file) => file.path));
-    for (const required of COMPONENT_PAYLOAD_REQUIRED_FILES[name]) {
-      if (!listed.has(required)) fail(`component is missing ${required}`);
-    }
-    if (!listed.has(row.entry) || row.entry !== COMPONENT_PAYLOAD_ENTRIES[name]) {
-      fail(`component does not list its entry: ${name}`);
-    }
-    for (const file of row.files) {
-      if (seen.has(file.path)) fail(`duplicate component path ${file.path}`);
-      seen.add(file.path);
-      const bytes = await readTarEntry(resolved, `${root}${file.path}`);
-      if (bytes.length !== file.size) {
-        fail(`component file size does not match archive: ${file.path}`);
-      }
-      const digest = sha256Bytes(bytes);
-      if (digest !== file.sha256) {
-        fail(`component file digest does not match archive: ${file.path}`);
-      }
-      hashes[file.path] = digest;
-    }
-    const identity = parsePackageIdentity((await readTarEntry(resolved, `${root}${IDENTITY_JSON[name]}`)).toString("utf8"));
-    if (!identity || identity.name !== row.packageName || identity.version !== row.version) {
-      fail(`component identity does not match archive: ${name}`);
-    }
-  }
-  const pkg = parsed.components["manager-plugin"];
-  const fileDigest = sha256File(resolved);
-  return {
-    packageName: pkg.packageName,
-    version: pkg.version,
-    artifact: resolved,
-    fileDigest,
-    archiveId: `${PLUGIN_ARCHIVE_PREFIX}-${fileDigest.slice(0, DIGEST_ID_LENGTH)}`,
-    files: hashes,
-  };
+  assertBridgeMatchesPayload(payload, "view-bridge", packed.viewBridge);
 }
 
 async function inspectArtifact(

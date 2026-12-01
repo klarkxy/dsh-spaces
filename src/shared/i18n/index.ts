@@ -1,44 +1,27 @@
 import type { LocalePreference } from "../types";
-import { en, type MessageKey, type Messages } from "./en";
-import { zh } from "./zh";
+import { interpolate, resolveUiLocale, type MessageParams, type UiLocale } from "./locale";
+import { en, zh, type ServerMessageKey } from "./catalog/server";
 
-export type AppLocale = "en" | "zh";
-export type { MessageKey, Messages, LocalePreference };
-export { en, zh };
+export type MessageKey = ServerMessageKey;
+export type Messages = Record<MessageKey, string>;
+export type { LocalePreference, MessageParams, UiLocale };
+export { en, zh, interpolate, resolveUiLocale };
 
-const dictionaries: Record<AppLocale, Messages> = { en, zh };
+const dictionaries: Record<UiLocale, Messages> = { en, zh };
 
-let currentLocale: AppLocale = inferAppLocale();
+let currentLocale: UiLocale = resolveUiLocale();
 
-export function inferAppLocale(locale?: string): AppLocale {
-  const value = locale ?? Intl.DateTimeFormat().resolvedOptions().locale;
-  return /^zh([-_]|$)/i.test(value) ? "zh" : "en";
-}
-
-export function resolveLocale(preference: LocalePreference, systemLocale?: string): AppLocale {
-  if (preference === "en" || preference === "zh") return preference;
-  return inferAppLocale(systemLocale);
-}
-
-export function setLocale(locale: AppLocale): AppLocale {
+export function setLocale(locale: UiLocale): UiLocale {
   currentLocale = locale;
   return currentLocale;
 }
 
-export function applyAppLocale(preference: LocalePreference, systemLocale?: string): AppLocale {
-  return setLocale(resolveLocale(preference, systemLocale));
+export function applyAppLocale(preference: LocalePreference, systemLocale?: string): UiLocale {
+  return setLocale(resolveUiLocale(preference, systemLocale));
 }
 
-export type MessageParams = Record<string, string | number>;
-
-export function interpolate(template: string, params?: MessageParams): string {
-  if (!params) return template;
-  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
-    Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
-  );
-}
-
-export function t(key: MessageKey, params?: MessageParams, locale: AppLocale = currentLocale): string {
+/** Node-side process messages; the process locale defaults to the system locale. */
+export function t(key: MessageKey, params?: MessageParams, locale: UiLocale = currentLocale): string {
   const template = dictionaries[locale][key] ?? dictionaries.en[key] ?? key;
   return interpolate(template, params);
 }

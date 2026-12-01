@@ -28,5 +28,6 @@ export class PluginBatchItemError extends Error {
 
 export function uncertainMaintenance(error: unknown): boolean {
   return error instanceof ProcessTerminationError || error instanceof WorkbenchJobError &&
+    error.spaceScoped !== true &&
     (error.code === "workbench/persist-failed" || error.code === "workbench/failed");
 }

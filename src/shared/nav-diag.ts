@@ -1,6 +1,5 @@
-/** Bounded first-navigation diagnostics. Console only; never credentials, URLs, or product control. */
+/** Bounded first-navigation diagnostics. Never credentials, URLs, or product control. */
 
-export const NAV_DIAG_TAG = "dsh-spaces-nav-diag";
 export const NAV_DIAG_VERSION = 1;
 
 const SOURCES = ["controller", "portal", "bootstrap"] as const;
@@ -15,7 +14,7 @@ const EVENTS = [
   "script-run", "replace-call",
 ] as const;
 const ROUTES = ["about-blank", "bootstrap", "native-portal", "view-entry", "loopback-other", "other", "invalid"] as const;
-const HASH_KINDS = ["none", "select", "selected", "rejected", "failed", "intent", "service-stop-preview", "browser", "other"] as const;
+const HASH_KINDS = ["none", "select", "selected", "rejected", "failed", "intent", "service-stop-preview" , "other"] as const;
 const TARGET_KINDS = ["settings", "space", "none"] as const;
 const STAGES = ["state", "view", "selection"] as const;
 const RESULTS = ["selected", "rejected"] as const;
@@ -30,7 +29,7 @@ const CODES = [
   "workbench/unsupported", "workbench/busy", "workbench/conflict", "workbench/incompatible",
   "workbench/locked", "workbench/maintenance", "workbench/protected", "workbench/read-only",
   "workbench/recovery-required", "workbench/unmanaged",
-  "portal/request-deadline", "portal/transport-failed", "portal/response-invalid",
+  "portal/request-deadline", "portal/transport-failed", "portal/response-invalid", "portal/stream-stalled",
 ] as const;
 
 export type NavDiagSource = typeof SOURCES[number];
@@ -81,7 +80,7 @@ export function createNavDiag(source: string, sink?: (row: NavDiagRecord) => voi
     "script-run": 1, "replace-call": 1
   };
   var routes = { "about-blank": 1, bootstrap: 1, "native-portal": 1, "view-entry": 1, "loopback-other": 1, other: 1, invalid: 1 };
-  var hashes = { none: 1, select: 1, selected: 1, rejected: 1, failed: 1, intent: 1, "service-stop-preview": 1, browser: 1, other: 1 };
+  var hashes = { none: 1, select: 1, selected: 1, rejected: 1, failed: 1, intent: 1, "service-stop-preview": 1, other: 1 };
   var targets = { settings: 1, space: 1, none: 1 };
   var stages = { state: 1, view: 1, selection: 1 };
   var results = { selected: 1, rejected: 1 };
@@ -96,7 +95,7 @@ export function createNavDiag(source: string, sink?: (row: NavDiagRecord) => voi
     "workbench/unsupported": 1, "workbench/busy": 1, "workbench/conflict": 1, "workbench/incompatible": 1,
     "workbench/locked": 1, "workbench/maintenance": 1, "workbench/protected": 1, "workbench/read-only": 1,
     "workbench/recovery-required": 1, "workbench/unmanaged": 1,
-    "portal/request-deadline": 1, "portal/transport-failed": 1, "portal/response-invalid": 1
+    "portal/request-deadline": 1, "portal/transport-failed": 1, "portal/response-invalid": 1, "portal/stream-stalled": 1
   };
   function elapsed() {
     try {
@@ -147,7 +146,6 @@ export function createNavDiag(source: string, sink?: (row: NavDiagRecord) => voi
     if (hash === "#failed" || hash.indexOf("#failed/") === 0) return "failed";
     if (/^#intent\/create\/[1-9][0-9]{0,9}$/.test(hash)) return "intent";
     if (/^#service-stop-preview\/[1-9][0-9]{0,9}$/.test(hash)) return "service-stop-preview";
-    if (hash.indexOf("#browser/") === 0 || hash.indexOf("#browser-result/") === 0) return "browser";
     return "other";
   }
   function classifyTarget(value: any) {
@@ -156,7 +154,6 @@ export function createNavDiag(source: string, sink?: (row: NavDiagRecord) => voi
     return match[1] === "@settings" ? "settings" : "space";
   }
   function write(row: any) {
-    try { console.log("dsh-spaces-nav-diag " + JSON.stringify(row)); } catch (e) {}
     if (typeof sink === "function") {
       try { sink(row); } catch (e) {}
     }
@@ -241,12 +238,10 @@ const RECORD_KEYS = [
 ] as const;
 
 export function parseNavDiag(value: unknown): NavDiagRecord | null {
-  if (typeof value !== "string") return null;
-  const prefix = NAV_DIAG_TAG + " ";
-  const text = value.startsWith(prefix) ? value.slice(prefix.length) : value.startsWith(NAV_DIAG_TAG)
-    ? value.slice(NAV_DIAG_TAG.length).trim() : value;
-  let row: unknown;
-  try { row = JSON.parse(text); } catch { return null; }
+  let row: unknown = value;
+  if (typeof value === "string") {
+    try { row = JSON.parse(value); } catch { return null; }
+  }
   if (!row || typeof row !== "object" || Array.isArray(row)) return null;
   const rec = row as Record<string, unknown>;
   if (Object.keys(rec).some(key => !RECORD_KEYS.includes(key as typeof RECORD_KEYS[number]))) return null;
@@ -270,12 +265,38 @@ export function parseNavDiag(value: unknown): NavDiagRecord | null {
   return out;
 }
 
-export function navDiagPortalPrelude(): string {
-  return "const emitNavDiag=(function(){const __name=(fn)=>fn;return (" + createNavDiag.toString() + ')("portal");})();\ntry{emitNavDiag("document-start");}catch(e){}\n';
+export function navDiagPortalPrelude(channel: string): string {
+  return "var navDiagRows=[],navDiagFlushTimer,navDiagBeaconMode=false;\n" +
+    "function navDiagFlush(useBeacon){\n" +
+    "if(navDiagFlushTimer!==undefined){clearTimeout(navDiagFlushTimer);navDiagFlushTimer=undefined;}\n" +
+    "if(!navDiagRows.length)return;\n" +
+    "var records=navDiagRows;navDiagRows=[];\n" +
+    "var body=JSON.stringify({channel:" + JSON.stringify(channel) + ",records:records});\n" +
+    "if(useBeacon&&typeof navigator!==\"undefined\"&&typeof navigator.sendBeacon===\"function\"&&typeof Blob!==\"undefined\"){\n" +
+    "try{if(navigator.sendBeacon(\"/api/workbench/nav-diag\",new Blob([body],{type:\"application/json\"})))return;}catch(e){}\n" +
+    "}\n" +
+    "try{fetch(\"/api/workbench/nav-diag\",{method:\"POST\",credentials:\"include\",keepalive:true,headers:{\"content-type\":\"application/json\"},body:body}).catch(function(){});}catch(e){}\n" +
+    "}\n" +
+    "function navDiagSink(row){\n" +
+    "navDiagRows.push(row);\n" +
+    "if(row.ev===\"terminal\"||row.ev===\"fail\"||row.ev===\"deadline\"){\n" +
+    "if(!navDiagBeaconMode)navDiagFlush(false);\n" +
+    "}else if(navDiagFlushTimer===undefined){navDiagFlushTimer=setTimeout(function(){navDiagFlush(false);},500);}\n" +
+    "}\n" +
+    "const emitNavDiag=(function(){const __name=(fn)=>fn;return (" + createNavDiag.toString() + ')(\"portal\",navDiagSink);})();\n' +
+    "function flushNavDiag(useBeacon){try{navDiagFlush(useBeacon);}catch(e){}}\n" +
+    "function armNavDiagBeacon(){try{navDiagBeaconMode=true;}catch(e){}}\n" +
+    "try{emitNavDiag(\"document-start\");}catch(e){}\n";
 }
 
-/** Static bootstrap markers. Destination and cookies stay out of these strings. */
-export const NAV_DIAG_BOOTSTRAP_SCRIPT_RUN =
-  'try{console.log("dsh-spaces-nav-diag "+\'{"v":1,"src":"bootstrap","seq":1,"t":0,"ev":"script-run"}\')}catch(e){}';
-export const NAV_DIAG_BOOTSTRAP_REPLACE_CALL =
-  'try{console.log("dsh-spaces-nav-diag "+\'{"v":1,"src":"bootstrap","seq":2,"t":0,"ev":"replace-call"}\')}catch(e){}';
+const NAV_DIAG_BOOTSTRAP_PAYLOAD = JSON.stringify({
+  channel: null,
+  records: [
+    { v: 1, src: "bootstrap", seq: 1, t: 0, ev: "script-run" },
+    { v: 1, src: "bootstrap", seq: 2, t: 0, ev: "replace-call" },
+  ],
+});
+
+/** Static bootstrap beacon. Destination and cookies stay out of this string. */
+export const NAV_DIAG_BOOTSTRAP_BEACON =
+  'try{navigator.sendBeacon("/api/workbench/nav-diag",new Blob([' + JSON.stringify(NAV_DIAG_BOOTSTRAP_PAYLOAD) + '],{type:"application/json"}))}catch(e){}';

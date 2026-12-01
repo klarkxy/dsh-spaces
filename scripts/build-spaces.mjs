@@ -12,10 +12,6 @@ const common = { bundle: true, format: 'esm', target: 'es2022', logLevel: 'info'
 const diagnosticBuild = { define: { __DSH_SPACES_LOG_LEVEL__: JSON.stringify(distribution ? 'info' : 'debug') } };
 const nodeRequire = 'import { createRequire as __spacesCreateRequire } from "node:module"; const require = __spacesCreateRequire(import.meta.url);';
 
-// Spaces consumes the independently packaged Blueprint protocol, including v1.
-const blueprintBuild = spawnSync(process.execPath, [at('packages/blueprint/scripts/build.mjs')], { cwd: root, stdio: 'inherit', windowsHide: true });
-if (blueprintBuild.status !== 0) throw new Error('Blueprint build failed', { cause: blueprintBuild.error });
-
 async function buildNodeCli(entryPoint, outfile, extra = {}) {
   const source = await readFile(at(entryPoint), 'utf8');
   const banner = source.startsWith('#!') ? nodeRequire : `#!/usr/bin/env node\n${nodeRequire}`;
@@ -25,7 +21,7 @@ async function buildNodeCli(entryPoint, outfile, extra = {}) {
 }
 
 async function buildClient(packageName, entryPoint, outfile) {
-  const client = await build({ ...common, platform: 'browser', format: 'cjs', jsx: 'automatic', external: ['@deepseek-ai/*', 'react', 'react/*'], entryPoints: [entryPoint], write: false, metafile: true });
+  const client = await build({ ...common, platform: 'browser', format: 'cjs', jsx: 'automatic', minify: distribution, external: ['@deepseek-ai/*', 'react', 'react/*'], entryPoints: [entryPoint], write: false, metafile: true });
   const clientJs = client.outputFiles.find(file => file.path.endsWith('.js') || file.path === '<stdout>');
   if (!clientJs || client.outputFiles.length !== 1) throw new Error('The client must bundle its styles and code into one host module');
   for (const path of Object.keys(client.metafile.inputs)) {
@@ -33,6 +29,32 @@ async function buildClient(packageName, entryPoint, outfile) {
     if (/src[\\/](?:adapters|shared[\\/]node)[\\/]/.test(path)) throw new Error('Client imported Node-only code');
   }
   await writeFile(at(outfile), `window.__ModuleLoader__.load({id:${JSON.stringify(packageName)},factory:(require)=>{const module={exports:{}};const exports=module.exports;\n${clientJs.text}\nreturn module.exports;}});\n`);
+}
+
+
+async function buildStandaloneWorkbench(outfile) {
+  const result = await build({
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    jsx: 'automatic',
+    target: 'es2022',
+    logLevel: 'info',
+    absWorkingDir: root,
+    minify: distribution,
+    define: { 'process.env.NODE_ENV': JSON.stringify(distribution ? 'production' : 'development') },
+    entryPoints: ['packages/plugin/src/workbench/standalone.tsx'],
+    outfile,
+    write: false,
+    metafile: true,
+  });
+  if (!result.outputFiles?.length) throw new Error('The standalone workbench bundle produced no output');
+  for (const path of Object.keys(result.metafile.inputs)) {
+    if (/node_modules[\/]@deepseek-ai[\/]/.test(path)) throw new Error('Standalone workbench imported a DSH host package');
+    if (/src[\/](?:adapters|shared[\/]node)[\/]/.test(path)) throw new Error('Standalone workbench imported Node-only code');
+  }
+  await mkdir(dirname(at(outfile)), { recursive: true });
+  await writeFile(at(outfile), result.outputFiles.find(file => file.path.endsWith('.js'))?.contents ?? result.outputFiles[0].contents);
 }
 
 const sdkExternal = ['@deepseek-ai/*'];
@@ -54,41 +76,22 @@ await build({ ...common, ...diagnosticBuild, platform: 'node', external: sdkExte
 await buildClient('@dsh-spaces/view-bridge', 'packages/view-bridge/src/client.ts', 'packages/view-bridge/lib/client.js');
 await copyFile(at('LICENSE'), at('packages/view-bridge/LICENSE'));
 
-await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire }, external: sdkExternal,
-  entryPoints: ['packages/browser/src/index.ts'], outfile: 'packages/browser/lib/index.js' });
-await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire }, external: sdkExternal,
-  entryPoints: ['packages/browser/src/typert.host.ts'], outfile: 'packages/browser/lib/typert.host.js' });
-await buildClient('@dsh-spaces/browser', 'packages/browser/src/client.tsx', 'packages/browser/lib/client.js');
-await copyFile(at('LICENSE'), at('packages/browser/LICENSE'));
-
 // The retired LLM bridge payload and main-image entry are no longer built;
 // drop their outputs from earlier builds so the plugin package stays exact.
 await rm(at('packages/plugin/lib/llm-bridge'), { recursive: true, force: true });
 await rm(at('packages/plugin/lib/llm-images.js'), { force: true });
 
-// playwright-core is copied verbatim next to the supervisor bundle: it loads
-// its own sub-paths dynamically and cannot be esbuilded. The immutable
-// component payload carries it at a fixed relative position so the packaged
-// install never depends on a profile's node_modules layout. The checkout's
-// own install is the source; its declared version must match the pin.
+// Remove the retired UI automation engine copied by older builds.
 await rm(at('packages/supervisor/lib/ui-engine'), { recursive: true, force: true });
-await cp(at('node_modules/playwright-core'), at('packages/supervisor/lib/ui-engine/node_modules/playwright-core'), { recursive: true });
-{
-  const engineManifest = JSON.parse(await readFile(at('packages/supervisor/lib/ui-engine/node_modules/playwright-core/package.json'), 'utf8'));
-  if (engineManifest.name !== 'playwright-core' || engineManifest.version !== '1.62.1') {
-    throw new Error(`ui-engine playwright-core must be 1.62.1, got ${engineManifest.name}@${engineManifest.version}`);
-  }
-}
 
-// The supervisor bundle resolves playwright-core only from ./ui-engine next
-// to itself (see src/adapters/node/supervisor/ui-playwright.ts).
+// Build the supervisor bundle and its directly hosted workbench page.
 await buildNodeCli('packages/supervisor/src/index.ts', 'packages/supervisor/lib/index.js');
+await buildStandaloneWorkbench('packages/supervisor/lib/workbench-app.js');
 await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire },
-  entryPoints: ['src/adapters/node/snapshots/snapshot-worker.ts'], outfile: 'packages/supervisor/lib/snapshot-worker.mjs' });
+  entryPoints: ['src/adapters/node/runtime/runtime-install-worker.ts'], outfile: 'packages/supervisor/lib/runtime-install-worker.mjs' });
 await copyFile(at('LICENSE'), at('packages/supervisor/LICENSE'));
 
 // These immutable program resources are copied out of profiles before launch.
-// A running executor is never replaced by a Home snapshot restore.
 await rm(at('packages/plugin/lib/supervisor'), { recursive: true, force: true });
 await cp(at('packages/supervisor/lib'), at('packages/plugin/lib/supervisor'), { recursive: true });
 await copyFile(at('packages/supervisor/package.json'), at('packages/plugin/lib/supervisor/package.json'));
@@ -96,11 +99,6 @@ await rm(at('packages/plugin/lib/view-bridge/lib'), { recursive: true, force: tr
 await cp(at('packages/view-bridge/lib'), at('packages/plugin/lib/view-bridge/lib'), { recursive: true });
 for (const file of ['package.json', 'cordis.patch.yml', 'LICENSE']) {
   await copyFile(at(`packages/view-bridge/${file}`), at(`packages/plugin/lib/view-bridge/${file}`));
-}
-await rm(at('packages/plugin/lib/browser/lib'), { recursive: true, force: true });
-await cp(at('packages/browser/lib'), at('packages/plugin/lib/browser/lib'), { recursive: true });
-for (const file of ['package.json', 'cordis.patch.yml', 'LICENSE']) {
-  await copyFile(at(`packages/browser/${file}`), at(`packages/plugin/lib/browser/${file}`));
 }
 await writeSpacesComponentPayload();
 await copyFile(at('packages/plugin/lib/supervisor/manifest.json'), at('packages/supervisor/lib/manifest.json'));
@@ -127,8 +125,12 @@ async function writeSpacesComponentPayload() {
     const check = spawnSync(process.execPath, ['--check', outfile], { cwd: root, stdio: 'inherit', windowsHide: true });
     if (check.status !== 0) throw new Error('Invalid bundled component payload module');
     const mod = await import(pathToFileURL(outfile).href);
-    if (typeof mod.writeComponentPayloadManifest !== 'function') {
-      throw new Error('component-payload module did not export writeComponentPayloadManifest');
+    if (typeof mod.writeViewBridgeArchive !== 'function' || typeof mod.writeComponentPayloadManifest !== 'function') {
+      throw new Error('component-payload module did not export the payload writers');
+    }
+    const archive = mod.writeViewBridgeArchive(at('packages/plugin/lib'));
+    if (typeof archive !== 'string' || !archive.replaceAll("\\", '/').endsWith('/lib/view-bridge.tgz')) {
+      throw new Error('view-bridge archive write did not return lib/view-bridge.tgz');
     }
     const result = mod.writeComponentPayloadManifest(at('packages/plugin/lib'));
     if (!result?.manifest || typeof result.digest !== 'string' || !/^[a-f0-9]{64}$/.test(result.digest)) {

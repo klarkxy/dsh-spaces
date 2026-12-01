@@ -5,9 +5,20 @@ import { Document, isMap, isScalar, isSeq, parseDocument, visit, type Node, type
 import { atomicWrite } from "../atomic";
 import { spaceDataRoot } from "../profile/space-data-root";
 import { WorkbenchPublicError } from "../supervisor/errors";
-import type { ModelSyncSummary } from "../../../shared/workbench";
+import type { ModelSyncCleanupSummary, ModelSyncRetainedItem, ModelSyncSummary } from "../../../shared/workbench";
 import type { SpaceModelConfig } from "../../../shared/spaces-control";
 import { currentDiagnosticLogger } from "../diagnostics/operation-log";
+import {
+  newModelSyncEntry,
+  modelSyncEntryMatches,
+  modelSyncProvenancePath,
+  readModelSyncProvenance,
+  writeModelSyncProvenance,
+  type ModelSyncProvenance,
+  type ModelSyncProvenanceEntry,
+} from "./model-sync-provenance";
+
+export { MODEL_SYNC_PROVENANCE_FILE, readModelSyncProvenance, writeModelSyncProvenance } from "./model-sync-provenance";
 
 /**
  * One-shot copy of the main space's model configuration into a managed
@@ -22,6 +33,7 @@ import { currentDiagnosticLogger } from "../diagnostics/operation-log";
 export const PI_AI_ROW = "llm-pi-ai";
 export const DEEPSEEK_ROW = "llm-deepseek";
 export const DEFAULT_MODEL_ROW = "agent-default-model";
+export const MODEL_SYNC_LIVE_STEP_LIMIT = 64;
 const CREDENTIALS_ROW = "credentials";
 const PI_AI_RECORD_SCOPE = "llm-pi-ai";
 const DEEPSEEK_DEFAULT_KEY_REF = "DEEPSEEK_API_KEY";
@@ -146,9 +158,17 @@ export function parseCredentials(text: string | undefined, source: string): Cred
   const records = new Map<string, unknown>();
   const recordsNode = doc.get("records", true);
   if (isMap(recordsNode)) {
-    for (const pair of recordsNode.items) records.set(keyName(pair.key), (pair.value as Node | null)?.toJSON?.());
+    for (const pair of recordsNode.items) records.set(keyName(pair.key), nodeToJson(pair.value));
   }
   return { doc, refs, records };
+}
+
+function nodeToJson(value: unknown): unknown {
+  if (isScalar(value)) return value.value;
+  if (value && typeof value === "object" && "toJSON" in value && typeof (value as { toJSON?: unknown }).toJSON === "function") {
+    return (value as { toJSON(): unknown }).toJSON();
+  }
+  return value;
 }
 
 /** Read the main space's composed configuration and credentials. Nothing is written. */
@@ -226,7 +246,7 @@ export function summarizeSnapshot(mainProfile: string, snapshot: MainModelSnapsh
 }
 
 /** Merge the snapshot into a space's user patch layer. Other rows and the space's own routes stay. */
-export function applySnapshotToPatch(text: string, snapshot: MainModelSnapshot, source = "space patch"): string {
+export function applySnapshotToPatch(text: string, snapshot: MainModelSnapshot, source = "space patch", cleanup?: ModelSyncCleanupSummary): string {
   const doc = parse(text, source);
   if (doc.contents === null || doc.contents === undefined) doc.contents = doc.createNode([]) as never;
   const seq = doc.contents;
@@ -251,7 +271,7 @@ export function applySnapshotToPatch(text: string, snapshot: MainModelSnapshot, 
     return created;
   };
   const routes = Object.entries(snapshot.providers);
-  if (routes.length) {
+  if (routes.length || cleanup?.removedRoutes.length) {
     const config = ensureConfig(ensureRow(PI_AI_ROW));
     const existing = config.get("providers", true);
     if (existing !== undefined && existing !== null && !isMap(existing)) fail("The space llm-pi-ai providers is not a mapping.");
@@ -261,26 +281,42 @@ export function applySnapshotToPatch(text: string, snapshot: MainModelSnapshot, 
       providers = doc.createNode({}) as YAMLMap<unknown, unknown>;
       config.set("providers", providers);
     }
+    for (const route of cleanup?.removedRoutes ?? []) providers.delete(route);
     for (const [route, profile] of routes) providers.set(route, doc.createNode(profile));
   }
-  if (snapshot.deepseekConfig) {
+  const deepseekCleanup = (cleanup?.removedDefaults ?? []).filter(name => name.startsWith(`${DEEPSEEK_ROW}.`)).map(name => name.slice(DEEPSEEK_ROW.length + 1));
+  if (snapshot.deepseekConfig || deepseekCleanup.length) {
     const config = ensureConfig(ensureRow(DEEPSEEK_ROW));
-    for (const [key, value] of Object.entries(snapshot.deepseekConfig)) config.set(key, doc.createNode(value));
+    for (const key of deepseekCleanup) config.delete(key);
+    for (const [key, value] of Object.entries(snapshot.deepseekConfig ?? {})) config.set(key, doc.createNode(value));
+    if (!config.items.length) {
+      const row = onlyRow(doc, DEEPSEEK_ROW, source);
+      row?.delete("config");
+    }
   }
-  if (snapshot.defaultModel) {
-    const config = ensureConfig(ensureRow(DEFAULT_MODEL_ROW));
-    config.set("provider", snapshot.defaultModel.provider);
-    config.set("model", snapshot.defaultModel.model);
-    if (snapshot.defaultModel.reasoningEffort) config.set("reasoningEffort", snapshot.defaultModel.reasoningEffort);
-    else config.delete("reasoningEffort");
+  if (snapshot.defaultModel || cleanup?.removedDefaults.includes(DEFAULT_MODEL_ROW)) {
+    const row = ensureRow(DEFAULT_MODEL_ROW);
+    if (!snapshot.defaultModel) {
+      const index = seq.items.findIndex(item => item === row);
+      if (index < 0) fail(`${source} default-model row could not be removed precisely.`);
+      seq.items.splice(index, 1);
+    } else {
+      const config = ensureConfig(row);
+      config.set("provider", snapshot.defaultModel.provider);
+      config.set("model", snapshot.defaultModel.model);
+      if (snapshot.defaultModel.reasoningEffort) config.set("reasoningEffort", snapshot.defaultModel.reasoningEffort);
+      else config.delete("reasoningEffort");
+    }
   }
   const body = doc.toString({ lineWidth: 0 });
   return body.endsWith("\n") ? body : `${body}\n`;
 }
 
 /** Add the referenced credentials to a space's isolated credentials document. */
-export function applySnapshotToCredentials(text: string | undefined, snapshot: MainModelSnapshot): string {
+export function applySnapshotToCredentials(text: string | undefined, snapshot: MainModelSnapshot, cleanup?: ModelSyncCleanupSummary): string {
   const { doc } = parseCredentials(text, "space credentials");
+  for (const ref of cleanup?.removedCredentials.filter(key => !key.includes("/")) ?? []) doc.deleteIn(["refs", ref]);
+  for (const key of cleanup?.removedCredentials.filter(key => key.includes("/")) ?? []) doc.deleteIn(["records", key]);
   for (const [ref, value] of Object.entries(snapshot.refs)) doc.setIn(["refs", ref], value);
   for (const [key, record] of Object.entries(snapshot.records)) doc.setIn(["records", key], doc.createNode(record));
   const body = doc.toString({ lineWidth: 0 });
@@ -291,19 +327,211 @@ function needsCredentials(snapshot: MainModelSnapshot): boolean {
   return Object.keys(snapshot.refs).length > 0 || Object.keys(snapshot.records).length > 0;
 }
 
+/** Same admission bound for preview and execution; creation/file sync has no Remote step limit. */
+export function modelSyncLiveStepNames(snapshot: MainModelSnapshot, cleanup?: Pick<ModelSyncCleanupSummary, "removedRoutes" | "removedDefaults">): string[] {
+  return [
+    ...Object.keys(snapshot.refs).map(ref => `credential:${ref}`),
+    ...(Object.keys(snapshot.providers).length || cleanup?.removedRoutes.length ? [`settings:${PI_AI_ROW}`] : []),
+    ...(snapshot.deepseekConfig || cleanup?.removedDefaults.some(name => name.startsWith(`${DEEPSEEK_ROW}.`)) ? [`settings:${DEEPSEEK_ROW}`] : []),
+    ...(snapshot.defaultModel ? [`settings:${DEFAULT_MODEL_ROW}`] : []),
+    ...(cleanup?.removedDefaults ?? []).filter(name => name === DEFAULT_MODEL_ROW).map(name => `settings-unset:${name}`),
+  ];
+}
+
+export function assertModelSyncLiveCapable(snapshot: MainModelSnapshot, cleanup?: Pick<ModelSyncCleanupSummary, "removedRoutes" | "removedDefaults">): void {
+  if (Object.keys(snapshot.records).length) {
+    throw new WorkbenchPublicError(
+      "workbench/unsupported",
+      "The main space has provider credential records that the running settings API cannot copy. Stop the space and sync while stopped; no model settings were written.",
+    );
+  }
+  if (modelSyncLiveStepNames(snapshot, cleanup).length > MODEL_SYNC_LIVE_STEP_LIMIT) {
+    throw new WorkbenchPublicError(
+      "workbench/unsupported",
+      `The model sync exceeds the ${MODEL_SYNC_LIVE_STEP_LIMIT}-entry running Remote limit. Stop the space and sync while stopped; no model settings were written.`,
+    );
+  }
+}
+
+/** Preview and execution use the exact same first-class cleanup summary. */
+export function withModelSyncCleanup(summary: ModelSyncSummary, cleanup: ModelSyncCleanupSummary): ModelSyncSummary {
+  return { ...summary, cleanup: {
+    removedRoutes: [...cleanup.removedRoutes],
+    removedCredentials: [...cleanup.removedCredentials],
+    removedDefaults: [...cleanup.removedDefaults],
+    retainedRoutes: cleanup.retainedRoutes.map(row => ({ ...row })),
+    retainedCredentials: cleanup.retainedCredentials.map(row => ({ ...row })),
+    retainedDefaults: cleanup.retainedDefaults.map(row => ({ ...row })),
+    unsupportedRecords: [...cleanup.unsupportedRecords],
+  } };
+}
+
+export function emptyModelSyncCleanup(): ModelSyncCleanupSummary {
+  return { removedRoutes: [], removedCredentials: [], removedDefaults: [], retainedRoutes: [], retainedCredentials: [], retainedDefaults: [], unsupportedRecords: [] };
+}
+
+export function buildModelSyncProvenance(spaceId: string, mainProfile: string, snapshot: MainModelSnapshot): ModelSyncProvenance {
+  const selection = snapshot.defaultModel;
+  return {
+    schemaVersion: 1,
+    spaceId,
+    mainProfile,
+    routes: Object.fromEntries(Object.entries(snapshot.providers).map(([route, config]) => [route, newModelSyncEntry(config)])),
+    deepseek: Object.fromEntries(Object.entries(snapshot.deepseekConfig ?? {}).map(([key, value]) => [key, newModelSyncEntry(value)])),
+    ...(selection ? { defaultModel: newModelSyncEntry(selection) } : {}),
+    refs: Object.fromEntries(Object.entries(snapshot.refs).map(([ref, value]) => [ref, newModelSyncEntry(value)])),
+    records: Object.fromEntries(Object.entries(snapshot.records).map(([key, value]) => [key, newModelSyncEntry(value)])),
+  };
+}
+
+function retained(name: string, reason: ModelSyncRetainedItem["reason"]): ModelSyncRetainedItem {
+  return { name, reason };
+}
+
+function routeCredentialRefs(value: unknown): string[] {
+  const row = value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  return typeof row?.apiKeyEnv === "string" && REF_RE.test(row.apiKeyEnv) ? [row.apiKeyEnv] : [];
+}
+
+interface NamespaceLike { ns: string; value?: unknown; revision: number }
+interface SettingsLike { namespaces: NamespaceLike[] }
+function recordValue(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+export function referencedRefsAfterSync(
+  snapshot: MainModelSnapshot,
+  target: { providers?: Row; deepseek?: Row; defaultModel?: Row; credentials?: CredentialsDocument; settings?: SettingsLike },
+  cleanup: ModelSyncCleanupSummary,
+  live: boolean,
+): Set<string> {
+  const refs = new Set<string>();
+  const routes: Record<string, unknown> = {};
+  if (live) {
+    Object.assign(routes, recordValue(recordValue(target.settings?.namespaces.find(row => row.ns === PI_AI_ROW)?.value)?.providers) ?? {});
+  } else {
+    const current = target.providers?.get("providers", true);
+    if (isMap(current)) for (const pair of current.items) routes[keyName(pair.key)] = isMap(pair.value) ? pair.value.toJSON() : undefined;
+  }
+  for (const route of cleanup.removedRoutes) delete routes[route];
+  Object.assign(routes, snapshot.providers);
+  for (const value of Object.values(routes)) for (const ref of routeCredentialRefs(value)) refs.add(ref);
+  const currentDeepseek = live
+    ? target.settings?.namespaces.find(row => row.ns === DEEPSEEK_ROW || row.ns === "llm-deepseek-api-key")?.value
+    : target.deepseek?.toJSON();
+  const deepseek = { ...(recordValue(currentDeepseek) ?? {}) };
+  for (const name of cleanup.removedDefaults.filter(row => row.startsWith(`${DEEPSEEK_ROW}.`))) delete deepseek[name.slice(DEEPSEEK_ROW.length + 1)];
+  Object.assign(deepseek, snapshot.deepseekConfig ?? {});
+  if (Object.keys(deepseek).length) {
+    const ref = typeof deepseek.apiKeyEnv === "string" ? deepseek.apiKeyEnv : DEEPSEEK_DEFAULT_KEY_REF;
+    refs.add(ref);
+  }
+  return refs;
+}
+
+/** Build only ledger-backed candidates. Live credentials remain retained because no value read exists. */
+export function planModelSyncCleanup(
+  snapshot: MainModelSnapshot,
+  previous: ModelSyncProvenance | undefined,
+  target: { providers?: Row; deepseek?: Row; defaultModel?: Row; credentials?: CredentialsDocument; settings?: SettingsLike },
+  live = false,
+): ModelSyncCleanupSummary {
+  const cleanup = emptyModelSyncCleanup();
+  if (!previous) return cleanup;
+  const currentRoutes = target.providers?.get("providers", true);
+  const routes = isMap(currentRoutes) ? currentRoutes : undefined;
+  for (const [route, before] of Object.entries(previous.routes)) {
+    if (Object.hasOwn(snapshot.providers, route)) continue;
+    if (live) {
+      const providers = recordValue(recordValue(target.settings?.namespaces.find(row => row.ns === PI_AI_ROW)?.value)?.providers) ?? {};
+      if (!Object.hasOwn(providers, route)) continue;
+      if (!modelSyncEntryMatches(before, providers[route])) cleanup.retainedRoutes.push(retained(route, "changed"));
+      else cleanup.removedRoutes.push(route);
+    } else {
+      const actual = routes?.get(route, true);
+      if (actual === undefined || actual === null) continue;
+      if (!isMap(actual) || hasExpression(actual) || !modelSyncEntryMatches(before, actual.toJSON())) cleanup.retainedRoutes.push(retained(route, "changed"));
+      else cleanup.removedRoutes.push(route);
+    }
+  }
+  for (const [key, before] of Object.entries(previous.records)) {
+    if (Object.hasOwn(snapshot.records, key)) continue;
+    if (!live) {
+      const value = target.credentials?.records.get(key);
+      if (value === undefined) continue;
+      if (modelSyncEntryMatches(before, value)) cleanup.removedCredentials.push(key);
+      else cleanup.retainedCredentials.push(retained(key, "changed"));
+    }
+    // The official running Remote has no provider-record delete surface.
+    if (live && !cleanup.unsupportedRecords.includes(key)) cleanup.unsupportedRecords.push(key);
+  }
+  for (const [key, before] of Object.entries(previous.deepseek)) {
+    if (snapshot.deepseekConfig && Object.hasOwn(snapshot.deepseekConfig, key)) continue;
+    const actual = live
+      ? [...(target.settings?.namespaces ?? [])].filter(row => row.ns === DEEPSEEK_ROW || row.ns === "llm-deepseek-api-key").map(row => recordValue(row.value)?.[key]).find(value => value !== undefined)
+      : target.deepseek?.get(key, true) !== undefined ? nodeToJson(target.deepseek?.get(key, true)) : undefined;
+    if (actual === undefined || actual === null) continue;
+    if (modelSyncEntryMatches(before, actual)) cleanup.removedDefaults.push(`${DEEPSEEK_ROW}.${key}`);
+    else cleanup.retainedDefaults.push(retained(`${DEEPSEEK_ROW}.${key}`, "changed"));
+  }
+  const refs = referencedRefsAfterSync(snapshot, target, cleanup, live);
+  for (const [ref, before] of Object.entries(previous.refs)) {
+    if (Object.hasOwn(snapshot.refs, ref)) continue;
+    if (refs.has(ref)) { cleanup.retainedCredentials.push(retained(ref, "referenced")); continue; }
+    if (live) {
+      cleanup.retainedCredentials.push(retained(ref, "live-value-unverifiable"));
+      continue;
+    }
+    const value = target.credentials?.refs.get(ref);
+    if (value === undefined) continue;
+    if (modelSyncEntryMatches(before, value)) cleanup.removedCredentials.push(ref);
+    else cleanup.retainedCredentials.push(retained(ref, "changed"));
+  }
+  if (previous.defaultModel && !snapshot.defaultModel) {
+    const actual = live
+      ? target.settings?.namespaces.find(row => row.ns === DEFAULT_MODEL_ROW)?.value
+      : target.defaultModel?.toJSON();
+    if (actual !== undefined && actual !== null && Object.keys(recordValue(actual) ?? {}).length) {
+      if (modelSyncEntryMatches(previous.defaultModel, actual)) cleanup.removedDefaults.push(DEFAULT_MODEL_ROW);
+      else cleanup.retainedDefaults.push(retained(DEFAULT_MODEL_ROW, "changed"));
+    }
+  }
+  return cleanup;
+}
+
 export interface PreparedMainModelSync {
   readonly summary: ModelSyncSummary;
   /** Supervisor memory only: never serialize this snapshot into plans, jobs or logs. */
   readonly snapshot: MainModelSnapshot;
+  /** Prior non-secret ownership ledger; undefined proves no earlier sync. */
+  readonly provenance?: ModelSyncProvenance;
+  /** Internal stopped-file cleanup plan; live mode constructs its Remote equivalent. */
+  readonly cleanup: ModelSyncCleanupSummary;
   /** Direct-file writer for a stopped or crashed target. */
   apply(spaceId: string): Promise<ModelSyncSummary>;
+  /** Supervisor-private atomic publication and strict readback after a successful live sync. */
+  writeProvenance(value: ModelSyncProvenance): void;
 }
 
 /** Read the main space before any target is stopped; credentials stay in this preparation. */
 export async function prepareMainModelSync(input: ModelSyncInput): Promise<PreparedMainModelSync> {
   if (input.spaceId === "web" || input.spaceId === input.mainProfile) fail("The main space cannot be a sync target.");
   const snapshot = readMainModelSnapshot(await input.dumpConfig(input.mainProfile), input.home);
-  const summary = summarizeSnapshot(input.mainProfile, snapshot);
+  const base = summarizeSnapshot(input.mainProfile, snapshot);
+  const provenance = readModelSyncProvenance(input.home, input.spaceId);
+  const patchPath = join(input.home, "profiles", input.spaceId, "cordis.patch.yml");
+  const patch = existsSync(patchPath) ? parse(readFileSync(patchPath, "utf8"), "space patch") : undefined;
+  const credentialsPath = join(spaceDataRoot(input.home, input.spaceId), CREDENTIALS_FILE);
+  const credentials = existsSync(credentialsPath) ? parseCredentials(readFileSync(credentialsPath, "utf8"), "space credentials") : undefined;
+  const cleanup = planModelSyncCleanup(snapshot, provenance, {
+    ...(patch ? {
+      providers: configOf(onlyRow(patch, PI_AI_ROW, "space patch")),
+      deepseek: configOf(onlyRow(patch, DEEPSEEK_ROW, "space patch")),
+      defaultModel: configOf(onlyRow(patch, DEFAULT_MODEL_ROW, "space patch")),
+    } : {}),
+    ...(credentials ? { credentials } : {}),
+  });
+  const summary = withModelSyncCleanup(base, cleanup);
   currentDiagnosticLogger()?.info("models.snapshot-read", "The main-space model snapshot was read.", {
     main: input.mainProfile,
     space: input.spaceId,
@@ -312,11 +540,26 @@ export async function prepareMainModelSync(input: ModelSyncInput): Promise<Prepa
     skipped: summary.skipped.length,
     missingCredentials: summary.missingCredentials.length,
     defaultModel: summary.defaultModel ?? null,
+    cleanupRoutes: cleanup.removedRoutes.length,
+    cleanupCredentials: cleanup.removedCredentials.length,
+    retained: cleanup.retainedRoutes.length + cleanup.retainedCredentials.length + cleanup.retainedDefaults.length,
   });
   return {
     summary,
     snapshot,
-    apply: async (spaceId: string) => applyMainModelSnapshot(input.home, input.mainProfile, spaceId, snapshot),
+    ...(provenance ? { provenance } : {}),
+    cleanup,
+    apply: async (spaceId: string) => {
+      if (spaceId !== input.spaceId) fail("The prepared model sync target changed.");
+      return applyMainModelSnapshot(input.home, input.mainProfile, spaceId, snapshot, cleanup, provenance);
+    },
+    writeProvenance: (value) => {
+      writeModelSyncProvenance(input.home, input.spaceId, value);
+      if (!isDeepStrictEqual(readModelSyncProvenance(input.home, input.spaceId), value) ||
+          readFileSync(modelSyncProvenancePath(input.home, input.spaceId), "utf8") !== `${JSON.stringify(value, null, 2)}\n`) {
+        fail(`The space ${input.spaceId} model sync provenance could not be verified after writing.`);
+      }
+    },
   };
 }
 
@@ -376,27 +619,67 @@ export function readSpaceModelConfig(home: string, spaceId: string): SpaceModelC
 }
 
 /** Write both files, then read both back. A failure leaves the real files as they are. */
-async function applyMainModelSnapshot(home: string, mainProfile: string, spaceId: string, snapshot: MainModelSnapshot): Promise<ModelSyncSummary> {
+async function applyMainModelSnapshot(home: string, mainProfile: string, spaceId: string, snapshot: MainModelSnapshot, cleanup: ModelSyncCleanupSummary, previous?: ModelSyncProvenance): Promise<ModelSyncSummary> {
   const log = currentDiagnosticLogger();
   if (spaceId === "web" || spaceId === mainProfile) fail("The main space cannot be a sync target.");
   const patchPath = join(home, "profiles", spaceId, "cordis.patch.yml");
   if (!existsSync(patchPath)) fail(`The space ${spaceId} has no profile patch.`);
-  const patched = applySnapshotToPatch(readFileSync(patchPath, "utf8"), snapshot);
+  const currentPatch = readFileSync(patchPath, "utf8");
   const credentialsPath = join(spaceDataRoot(home, spaceId), CREDENTIALS_FILE);
   const current = existsSync(credentialsPath) ? readFileSync(credentialsPath, "utf8") : undefined;
-  const patchedCredentials = needsCredentials(snapshot) ? applySnapshotToCredentials(current, snapshot) : undefined;
+  // Recompute ownership against the actual write-time files; a drift never
+  // authorizes deletion and is reported as a conflict before either write.
+  const currentProvenance = readModelSyncProvenance(home, spaceId);
+  const actual = planModelSyncCleanup(snapshot, currentProvenance, {
+    providers: configOf(onlyRow(parse(currentPatch, "space patch"), PI_AI_ROW, "space patch")),
+    deepseek: configOf(onlyRow(parse(currentPatch, "space patch"), DEEPSEEK_ROW, "space patch")),
+    defaultModel: configOf(onlyRow(parse(currentPatch, "space patch"), DEFAULT_MODEL_ROW, "space patch")),
+    credentials: parseCredentials(current, "space credentials"),
+  });
+  if (!isDeepStrictEqual(actual, cleanup) || !isDeepStrictEqual(currentProvenance, previous)) {
+    throw new WorkbenchPublicError("workbench/conflict", "The target model settings or sync provenance changed after preview. No model files were written.");
+  }
+  const patched = applySnapshotToPatch(currentPatch, snapshot, "space patch", cleanup);
+  const patchedCredentials = needsCredentials(snapshot) || cleanup.removedCredentials.length
+    ? applySnapshotToCredentials(current, snapshot, cleanup) : undefined;
   if (patchedCredentials !== undefined) {
-    log?.info("models.credentials-write", "Referenced credentials are being written; values are omitted.", { space: spaceId, count: Object.keys(snapshot.refs).length + Object.keys(snapshot.records).length });
+    log?.info("models.credentials-write", "Referenced credentials are being written; values are omitted.", { space: spaceId, count: Object.keys(snapshot.refs).length + Object.keys(snapshot.records).length, removed: cleanup.removedCredentials.length });
     atomicWrite(credentialsPath, patchedCredentials);
   }
-  log?.info("models.patch-write", "Model settings are being written.", { space: spaceId, routes: Object.keys(snapshot.providers).length });
+  log?.info("models.patch-write", "Model settings are being written.", { space: spaceId, routes: Object.keys(snapshot.providers).length, removedRoutes: cleanup.removedRoutes.length });
   atomicWrite(patchPath, patched);
   if (patchedCredentials !== undefined && readFileSync(credentialsPath, "utf8") !== patchedCredentials) {
     fail(`The space ${spaceId} credentials could not be verified after writing.`);
   }
   if (readFileSync(patchPath, "utf8") !== patched) fail(`The space ${spaceId} model patch could not be verified after writing.`);
-  log?.info("models.write-verified", "Model settings and credentials readback matched the prepared changes.", { space: spaceId });
-  return summarizeSnapshot(mainProfile, snapshot);
+  const next = mergeModelSyncProvenance(buildModelSyncProvenance(spaceId, mainProfile, snapshot), previous, cleanup);
+  const provenancePath = modelSyncProvenancePath(home, spaceId);
+  writeModelSyncProvenance(home, spaceId, next);
+  if (!isDeepStrictEqual(readModelSyncProvenance(home, spaceId), next) || readFileSync(provenancePath, "utf8") !== `${JSON.stringify(next, null, 2)}\n`) {
+    fail(`The space ${spaceId} model sync provenance could not be verified after writing.`);
+  }
+  log?.info("models.write-verified", "Model settings, credentials and provenance readback matched the prepared changes.", { space: spaceId });
+  return withModelSyncCleanup(summarizeSnapshot(mainProfile, snapshot), cleanup);
+}
+
+/** Keep retained prior entries as evidence; newly written entries replace only their own keys. */
+export function mergeModelSyncProvenance(next: ModelSyncProvenance, previous: ModelSyncProvenance | undefined, cleanup: ModelSyncCleanupSummary): ModelSyncProvenance {
+  if (!previous) return next;
+  const merged: ModelSyncProvenance = { ...next, routes: { ...next.routes }, deepseek: { ...next.deepseek }, refs: { ...next.refs }, records: { ...next.records } };
+  const keep = <K extends "routes" | "deepseek" | "refs" | "records">(kind: K, names: string[]): void => {
+    for (const name of names) {
+      if (Object.hasOwn(previous[kind], name) && !Object.hasOwn(merged[kind], name)) {
+        (merged[kind] as Record<string, ModelSyncProvenanceEntry>)[name] = previous[kind][name]!;
+      }
+    }
+  };
+  keep("routes", cleanup.retainedRoutes.map(row => row.name));
+  keep("refs", cleanup.retainedCredentials.map(row => row.name).filter(name => !name.includes("/")));
+  keep("records", cleanup.retainedCredentials.map(row => row.name).filter(name => name.includes("/")));
+  keep("records", cleanup.unsupportedRecords);
+  keep("deepseek", cleanup.retainedDefaults.map(row => row.name).filter(name => name.startsWith(`${DEEPSEEK_ROW}.`)).map(name => name.slice(DEEPSEEK_ROW.length + 1)));
+  if (previous.defaultModel && !next.defaultModel && cleanup.retainedDefaults.some(row => row.name === DEFAULT_MODEL_ROW)) merged.defaultModel = previous.defaultModel;
+  return merged;
 }
 
 /** Creation-time copy; explicit syncs prepare and recheck through SupervisorPlans. */

@@ -1,28 +1,23 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { lstatSync, realpathSync } from "../../../shared/node/filesystem";
-import type { SnapshotRuntime } from "../../../shared/snapshots";
-import { ensureDisabledRow, patchRowDisabled, SPACE_CONTROL_ROW_ID } from "../../../core/domain/isolation";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import type { RuntimeLayout } from "../../../shared/runtime";
 import { atomicWrite } from "../atomic";
 import { inspectHomeToolchain } from "../home/control-residue";
 import type { HomeOperationLock } from "../home/home-operation-lock";
-import { profileBase } from "../profile/space-base";
 import { setManagedCliPrefix, setManagedNodeExecutable, setSelectedDshResolver } from "../runtime/dsh-cli";
 import { managedCliPrefix } from "../runtime/dsh-cli";
 import { archiveAbsPath } from "../products/plugin-library";
 import { pluginAdd, pluginLinkDirectory } from "../products/plugin-ops";
 import { installedComponentMatches } from "../profile/profile-component-alignment";
 import { assertOwnedProfilePath } from "../profile/profile-settings";
-import { SESSION_ROW_ID, STORAGE_ROW_ID, extractRoot } from "../profile/patch-writer";
 import type { ProfileRegistry } from "../profile/profile-registry";
 import { alignmentArchiveId } from "../payload/component-cli";
-import { validateComponentPayload, type ValidatedComponentPayload } from "../payload/component-payload";
+import type { ValidatedComponentPayload } from "../payload/component-payload";
 import { devComponentDir, devComponentLinked, devComponentProblem, DEV_COMPONENT_DIRS, type SpacesComponent } from "../payload/dev-checkout";
 import { describeRuntime, readRuntimeRef } from "../runtime/runtime-descriptor";
 import type { RuntimeStore } from "../runtime/runtime-store";
 import { setToolchainRoot } from "../runtime/toolchain";
-import type { SpacesLoaderView } from "../products/spaces-service";
 import { NodeSpacesService } from "../products/spaces-service";
 import { WorkbenchPublicError, WORKBENCH_ERROR } from "./errors";
 import type { SupervisorLifecycle } from "./lifecycle";
@@ -31,7 +26,7 @@ import { profileHasViewBridge } from "./profile-probe";
 import type { BoundCli, WorkbenchSupervisorOptions } from "./types";
 import { diagnosticStep, diagnosticSyncStep } from "../diagnostics/operation-log";
 import type { DiagnosticLogger } from "../diagnostics/rotating-log";
-import { LEGACY_SPACES_PACKAGE, SPACES_COMPONENT_PACKAGES } from "../../../shared/plugin-spec";
+import { SPACES_COMPONENT_PACKAGES } from "../../../shared/plugin-spec";
 
 export const VIEW_BRIDGE_ID = "dsh-spaces-view-bridge";
 /**
@@ -53,9 +48,7 @@ interface BundledRequirement {
 }
 
 const COMPONENT_ARCHIVE_PREFIX: Record<SpacesComponent, string> = {
-  plugin: "dsh-spaces-plugin",
   "view-bridge": VIEW_BRIDGE_ID,
-  browser: "dsh-spaces-browser",
 };
 
 export interface SupervisorToolchainHost {
@@ -96,7 +89,6 @@ export class SupervisorToolchain {
       if (recorded.kind === "verified" || recorded.kind === "stale") {
         this.host.options.controlToolRoot = recorded.toolchainRoot ?? this.host.options.controlToolRoot;
         this.host.options.runtimeRoot = recorded.runtimeRoot ?? this.host.options.runtimeRoot;
-        this.host.options.snapshotRoot = recorded.snapshotRoot ?? this.host.options.snapshotRoot;
       }
       cli = bindSelectedCli(this.host.options.bin);
     } catch (error) {
@@ -124,7 +116,6 @@ export class SupervisorToolchain {
           dshVersion: cli.version,
           toolchainRoot: resolve(toolRoot),
           runtimeRoot: this.runtimeRoot(),
-          snapshotRoot: this.snapshotRoot(),
           boundAt: this.host.now().toISOString(),
         },
         null,
@@ -134,16 +125,11 @@ export class SupervisorToolchain {
     });
   }
 
-  snapshotRoot(): string {
-    if (this.host.options.snapshotRoot) return resolve(this.host.options.snapshotRoot);
-    return join(resolve(this.host.home, ".."), `${basename(this.host.home)}-snapshots`);
-  }
-
   runtimeRoot(): string {
     return resolve(this.host.options.runtimeRoot ?? this.host.options.controlToolRoot ?? join(this.host.controlDir, "runtimes"));
   }
 
-  currentRuntime(): SnapshotRuntime {
+  currentRuntime(): RuntimeLayout {
     const cli = this.host.cli();
     const ref = readRuntimeRef(cli?.bin) ?? (cli ? { bin: cli.bin, version: cli.version } : undefined);
     const managed = managedCliPrefix();
@@ -326,7 +312,7 @@ export class SupervisorToolchain {
 
   /** Whether the profile already satisfies every bundled dependency the linked components declare. */
   bundledDepsPresent(profileId: string): boolean {
-    if (this.host.options.devCheckoutRoot === undefined || profileBase(this.host.home, profileId) === "browser") return true;
+    if (this.host.options.devCheckoutRoot === undefined) return true;
     const required = this.linkedBundledRequirements(profileId);
     if (!required.length) return true;
     return required.every((row) => this.installedPackageVersion(profileId, row.name) !== undefined);
@@ -344,7 +330,12 @@ export class SupervisorToolchain {
   async ensureBundledDependencies(profileId: string): Promise<void> {
     return diagnosticStep(this.log, "component.dependencies", { space: profileId }, async () => {
     if (this.host.options.devCheckoutRoot === undefined) return;
-    if (profileBase(this.host.home, profileId) === "browser") return;
+    const manifestPath = join(this.host.home, "profiles", profileId, "package.json");
+    try {
+      JSON.parse(readFileSync(manifestPath, "utf8"));
+    } catch (error) {
+      throw new Error(`Profile ${profileId} manifest could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    }
     const requirements = this.linkedBundledRequirements(profileId);
     for (const required of requirements) {
       const declared = this.profileDependency(profileId, required.name);
@@ -398,23 +389,12 @@ export class SupervisorToolchain {
     }
     const selected = this.host.selectedPayload();
     if (!selected) return false;
-    if (component === "plugin") {
-      const lib = this.installedManagerPluginLib(profileId);
-      if (!lib) return false;
-      try {
-        return validateComponentPayload(lib).digest === selected.digest;
-      } catch {
-        return false;
-      }
-    }
     return installedComponentMatches(this.host.home, profileId, selected.payloadRootLib, component);
   }
 
   private componentArtifact(component: SpacesComponent): string | undefined {
     switch (component) {
-      case "plugin": return this.host.options.pluginArtifact;
       case "view-bridge": return this.host.options.viewBridgeArtifact;
-      case "browser": return this.host.options.browserArtifact;
     }
   }
 
@@ -443,120 +423,18 @@ export class SupervisorToolchain {
     await this.installComponent(profileId, "view-bridge");
   }
 
-  /**
-   * The manager profile is never the trusted main host: spacesMainChannel is
-   * never provided there, so its patch must keep the bundled control row
-   * disabled instead of letting an enabled, unsatisfiable inject block boot.
-   */
-  private managerControlDisabled(profileId: string): boolean {
-    const patch = join(this.host.home, "profiles", profileId, "cordis.patch.yml");
-    let text: string;
-    try {
-      text = readFileSync(patch, "utf8");
-    } catch {
-      return false;
-    }
-    return patchRowDisabled(text, SPACE_CONTROL_ROW_ID);
-  }
 
-  private ensureManagerControlDisabled(profileId: string): void {
-    const patch = join(this.host.home, "profiles", profileId, "cordis.patch.yml");
-    let text: string;
-    try {
-      text = readFileSync(patch, "utf8");
-    } catch {
-      // A managed profile without a patch gets one carrying only this row.
-      text = "[]\n";
-    }
-    const next = ensureDisabledRow(text, SPACE_CONTROL_ROW_ID, "manager profile patch");
-    if (next !== text) atomicWrite(patch, next);
-  }
-
-  async alignManagerPlugin(profileId: string): Promise<void> {
-    const manifestPath = join(this.host.home, "profiles", profileId, "package.json");
-    if (existsSync(manifestPath)) {
-      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-      if (Object.hasOwn(manifest.dependencies ?? {}, LEGACY_SPACES_PACKAGE) ||
-          manifest.dsh?.profile?.bundles?.includes(LEGACY_SPACES_PACKAGE)) {
-        throw new Error(`The manager still declares ${LEGACY_SPACES_PACKAGE}. Complete the documented package-name change to dsh-spaces before starting it; both packages must not be installed together.`);
-      }
-    }
-    this.log.info("manager.align.checked", "Manager component alignment inspected.", { space: profileId });
-    const pluginAligned = this.componentAligned(profileId, "plugin");
-    const bridgeAligned = !this.hasComponent("view-bridge") || this.componentAligned(profileId, "view-bridge");
-    const controlDisabled = this.managerControlDisabled(profileId);
-    if (pluginAligned && bridgeAligned && controlDisabled && this.bundledDepsPresent(profileId)) return;
-    await this.host.lock.run("manager.align", () => this.host.observeChildWork(() => diagnosticStep(this.log, "manager.align", { space: profileId }, async () => {
-      if (!pluginAligned) {
-        await this.installComponent(profileId, "plugin");
-      }
-      if (!bridgeAligned) {
-        await this.installComponent(profileId, "view-bridge");
-      }
-      if (!this.componentAligned(profileId, "plugin")) {
-        throw new Error("The installed manager plugin payload does not match the selected component group.");
-      }
-      if (this.hasComponent("view-bridge") && !this.componentAligned(profileId, "view-bridge")) {
-        throw new Error("The installed manager view bridge does not match the selected component group.");
-      }
-      await this.ensureBundledDependencies(profileId);
-      this.ensureManagerControlDisabled(profileId);
-    })));
-  }
-
-  installedManagerPluginLib(profileId: string): string | undefined {
-    const target = join(this.host.home, "profiles", profileId, "node_modules", "dsh-spaces", "lib", "index.js");
-    let st;
-    try {
-      st = lstatSync(target);
-    } catch {
-      return undefined;
-    }
-    if (st.isSymbolicLink() || !st.isFile()) return undefined;
-    try {
-      const real = realpathSync(target);
-      const rel = relative(resolve(this.host.home), real);
-      if (rel !== "" && (rel.startsWith("..") || isAbsolute(rel))) return undefined;
-      return dirname(real);
-    } catch {
-      return undefined;
-    }
-  }
-
-  async syncLoader(profileId: string, bootstrapDump?: string): Promise<SpacesLoaderView | undefined> {
-    this.log.debug("loader.sync.started", "Reading the profile loader configuration.", { space: profileId, reusedDump: bootstrapDump !== undefined });
-    // `bootstrapDump` may only be the dump bootstrapManager just read for this
-    // same profile in this same run; otherwise (other profile, no bootstrap
-    // dump, later re-sync) the dump is read fresh.
-    const dump = bootstrapDump ?? await this.readDump(profileId);
-    if (!dump) { this.log.error("loader.sync.missing", "Profile configuration could not be read."); return undefined; }
-    try {
-      const session = extractRoot(dump, SESSION_ROW_ID);
-      const storage = extractRoot(dump, STORAGE_ROW_ID);
-      if (!session || !storage) return undefined;
-      const entries = [
-        { id: SESSION_ROW_ID, options: { id: SESSION_ROW_ID, config: { root: session } } },
-        { id: STORAGE_ROW_ID, options: { id: STORAGE_ROW_ID, config: { root: storage } } },
-      ];
-      return { entries: () => entries };
-    } catch {
-      return undefined;
-    }
-  }
-
-  createSpacesServiceWithLoader(loader?: SpacesLoaderView): NodeSpacesService | undefined {
+  createSpacesService(): NodeSpacesService | undefined {
     const cli = this.host.cli();
     const managerId = this.host.managerId();
     if (!cli || !managerId) return undefined;
     return new NodeSpacesService({
       home: this.host.home,
       allowRealHome: this.host.options.allowRealHome,
-      argv: [this.host.nodeExe, cli.bin, "--profile", managerId],
+      argv: [this.host.nodeExe, cli.bin],
       env: { ...process.env, DSH_HOME: this.host.home },
       execPath: this.host.nodeExe,
-      baseUrl: join(this.host.home, "profiles", managerId),
-      loader,
-      snapshotRoot: this.snapshotRoot(),
+      owner: { hostSpaceId: managerId },
       lock: this.host.lock,
       runCli: this.host.options.runCli ?? ((args) => this.runBoundCli(args)),
     });
