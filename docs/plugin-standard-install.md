@@ -8,13 +8,13 @@
 
 普通 Web 的初始化是一次明确的用户操作。失败就结束该次请求并说明原因（缺哪一步、已知错误或明确未知）。下次打开页面时不会自动补装、重建或续接。用户再次点击初始化，是一份新请求。官方 Desktop 由宿主进程按当前 Home 保存该次终态；刷新界面只是重新加入。失败或正常停止不会自动重启。再次打开应用，或使用已有的确认式手动服务操作，才是一份新启动。子空间仍要等用户点击。缺少启动观察接口是明确的兼容失败，不改走自动恢复，也不能据此断定服务没有启动。健康的旧服务可以直接连接。
 
-新安装默认固定官方 **`0.2.2-rc.1`**。每个空间固定一个精确 DSH 版本：已有空间首次启动时固定为其实际运行的版本，新空间默认宿主版本；切换在空间详情中发起（禁止降级，不自动建快照，不兼容的第三方插件会阻止切换；官方插件内置于所选运行时并随之变化，Spaces 不会把它们安装进 profile）。低于 `0.2.0-rc.2` 的空间拒绝启动；不再使用的运行时可在设置中删除。若没有全局 dsh，可使用 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.1 plugin --profile web add <完整包路径>` 安装，再用 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.1 web` 启动。
+新安装默认固定官方 **`0.2.2-rc.5`**。每个空间固定一个精确 DSH 版本：已有空间首次启动时固定为其实际运行的版本，新空间默认宿主版本；切换在空间详情中发起（禁止降级，不自动建快照，不兼容的第三方插件会阻止切换；官方插件内置于所选运行时并随之变化，Spaces 不会把它们安装进 profile）。低于 `0.2.0-rc.2` 的空间拒绝启动；不再使用的运行时可在设置中删除。若没有全局 dsh，可使用 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.5 plugin --profile web add <完整包路径>` 安装，再用 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.5 web` 启动。
 
 现行验收命令是 `pnpm run validate:plugin-install`；设置 `DSH_TEST_PLUGIN_SPEC=dsh-spaces@<精确版本>` 时验证 npm 安装，使用 `github:klarkxy/dsh-spaces#<完整提交号>` 时验证 Git 根安装，否则验证预构建 tarball。0.2 迁移的历史验收见 [迁移记录](../tasks/archive/blueprint-migration-0.2.md)。此前安装、初始化、空间视图、重开及卸载结果见 [合并验收记录](../tasks/archive/merge-execution.md)，历史 rc.1 / rc.2 浏览器记录见 [tasks/archive/plugin-standard-install.md](../tasks/archive/plugin-standard-install.md)，均不替代当前版本验证。
 
 Git 根包和预构建插件 tarball 携带同一结构的完整组件组。Supervisor 等内部组件随主包分发，用户不需要第二个包；`@dsh-spaces/supervisor` 保持私有。
 
-新安装默认官方 CLI 版本：官方 **`0.2.2-rc.1`**。未经测试的版本号本身不构成只读结论。
+新安装默认官方 CLI 版本：官方 **`0.2.2-rc.5`**。未经测试的版本号本身不构成只读结论。
 
 ## npm install
 
@@ -40,7 +40,7 @@ dsh web
 
 命令行示例使用 pnpm **10.29.2**，`--allow-build=dsh-spaces` 只授权本插件的构建。宿主插件页安装时，按提示确认本插件的构建请求即可。其他 pnpm 版本可能报告包名或带提交号的 Git 来源作为准确授权键，应使用宿主报告的键，不使用通配规则。未获得构建权限时不能得到可运行的插件，应先完成宿主的授权步骤。
 
-需要固定版本时使用 `github:klarkxy/dsh-spaces#<完整提交号>`。安装器拉取该提交、安装构建依赖并执行 `prepare`，最终安装包只携带运行所需内容。源码不提交编译文件，也不要求用户另行下载 tarball。不需要全局安装 `dsh` 时，可将上述 `dsh` 替换为 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.1`（需已有 pnpm）。
+需要固定版本时使用 `github:klarkxy/dsh-spaces#<完整提交号>`。安装器拉取该提交、安装构建依赖并执行 `prepare`，最终安装包只携带运行所需内容。源码不提交编译文件，也不要求用户另行下载 tarball。不需要全局安装 `dsh` 时，可将上述 `dsh` 替换为 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.5`（需已有 pnpm）。
 
 In ordinary **web**, open the **工作台 / Workbench** sidebar entry and click **初始化 Spaces / Initialize Spaces**. That is an explicit initialization request with no path arguments. The independent supervisor starts and returns an authenticated entry to the workbench it serves. This is **not** a misinstall. If initialization fails, that request ends and the page reports the failure; the next visit does not silently finish it.
 

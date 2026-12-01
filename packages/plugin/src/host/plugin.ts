@@ -157,26 +157,19 @@ function installHandoffRoute(ctx: Context, runtime: WorkbenchHostRuntime): void 
         register?(route: {
           kind: "exact";
           path: string;
+          auth?: "anonymous" | "required" | "deny";
           handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
         }): () => void;
       }
     | undefined;
-  const connection = (
-    typeof getter === "function" ? getter.call(ctx, "connection", false) : undefined
-  ) as { requestRejection?(request: { headers: IncomingMessage["headers"] }): number | undefined } | undefined;
   if (!webServer || typeof webServer.register !== "function") return;
   const effect = (ctx as { effect?(fn: () => () => void): () => void }).effect;
   const install = () =>
     webServer.register!({
       kind: "exact",
       path: HANDOFF_PATH,
+      auth: "required",
       handler: async (req, res) => {
-        const rejection = connection?.requestRejection?.(req);
-        if (rejection) {
-          res.writeHead(rejection, { "cache-control": "no-store" });
-          res.end();
-          return;
-        }
         const target = await runtime.returnTarget();
         const href =
           target.available && target.origin && target.path

@@ -62,17 +62,22 @@ test("engine precedence starts at alpha.4 and component constraints cannot overw
   assert.throws(() => unmetProfileDshRequirements(root, DSH_DEFAULT_VERSION), /could not be read/);
 });
 
-test("distributed components admit the default prerelease with npm's normal peer semantics", () => {
-  for (const component of ["plugin", "view-bridge"]) {
+test("distributed components admit the runtime versions they serve with npm's normal peer semantics", () => {
+  // The host plugin runs inside the host and requires the host floor; the view
+  // bridge runs inside child spaces and keeps admitting the space minimum.
+  const admitted = { plugin: [DSH_DEFAULT_VERSION], "view-bridge": [DSH_DEFAULT_VERSION, SPACES_MIN_DSH_VERSION] };
+  for (const component of ["plugin", "view-bridge"] as const) {
     const manifest = JSON.parse(readFileSync(new URL(`../../packages/${component}/package.json`, import.meta.url), "utf8"));
     for (const [name, range] of Object.entries(manifest.peerDependencies) as [string, string][]) {
       if (!name.startsWith("@deepseek-ai/dsh-")) continue;
-      assert.ok(satisfies(DSH_DEFAULT_VERSION, range), `${component}: ${name}@${range} excludes the new runtime`);
-      assert.ok(satisfies(SPACES_MIN_DSH_VERSION, range), `${component}: ${name}@${range} drops the existing minimum`);
+      for (const version of admitted[component]) {
+        assert.ok(satisfies(version, range), `${component}: ${name}@${range} excludes ${version}`);
+      }
     }
     if (manifest.engines?.dsh) {
-      assert.ok(satisfies(DSH_DEFAULT_VERSION, manifest.engines.dsh));
-      assert.ok(satisfies(SPACES_MIN_DSH_VERSION, manifest.engines.dsh));
+      for (const version of admitted[component]) {
+        assert.ok(satisfies(version, manifest.engines.dsh));
+      }
     }
   }
 });

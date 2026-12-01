@@ -338,7 +338,7 @@ test("host surfaces take background and text color from DSH 0.2 theme tokens", a
 });
 
 test("every --dsw-* token used in source exists in the installed DSH client UI", () => {
-  // Taken from the installed @deepseek-ai client packages (this checkout: 0.2.2-rc.1),
+  // Taken from the installed @deepseek-ai client packages (this checkout: 0.2.2-rc.5),
   // not a frozen allowlist. A token counts when official CSS or JS uses it.
   const sdkTokens = installedClientThemeTokens();
   assert.ok(sdkTokens.has("--dsw-radius-sm"), "installed client UI did not expose --dsw-radius-sm");

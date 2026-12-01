@@ -152,7 +152,7 @@ Supervisor 用主空间绑定的 CLI 执行 `dsh --profile <main> --dump-config`
 
 Spaces 以同一构建的不可变组件组发行 Supervisor（含工作台浏览器 bundle）、宿主插件、view bridge 和运行时安装 worker。view-bridge 的 npm 形态归档在构建时写入 `lib/view-bridge.tgz` 并纳入组件摘要；冷启动直接使用该归档，不再运行 `npm pack` 或下载私有 Node。制品按版本与摘要校验，不混用不同构建。
 
-当前目标宿主和默认新空间运行时为 `@deepseek-ai/dsh` **0.2.2-rc.1**（Cordis 4.1.0、loader 1.1.0、schemastery 3.19）；普通空间最低运行时为 0.2.0-rc.2。宿主自身要求 Node ≥24.9；本项目 engines 为 Node 24.9+ 的 24.x 或 26.x，与宿主下限一致。宿主插件声明的 peer 范围接受 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.2-rc.1；官方升级指南只记录到 v0.2.2-alpha.3，rc.1 差异（Cordis `internal/config` 首参由 config 改为 fiber、`agent/request` 标记 deprecated、`GenerateOptions.purpose` 改为生产方声明合并、fs-observation-policy 默认禁用并新增 `apply_patch`）以版本锁定源码为补充依据。这些语义差异不改变本产品的授权、隔离和失败政策。
+当前目标宿主和默认新空间运行时为 `@deepseek-ai/dsh` **0.2.2-rc.5**（Cordis 4.1.0、loader 1.1.0、schemastery 3.19）；普通空间最低运行时为 0.2.0-rc.2。宿主自身要求 Node ≥24.9；本项目 engines 为 Node 24.9+ 的 24.x 或 26.x，与宿主下限一致。宿主插件声明的 peer 范围为 `>=0.2.2-rc.5`；view bridge 运行在普通空间内，其 peer 仍接纳低至 0.2.0-rc.2 的空间运行时。升级指南未覆盖的接缝语义以版本锁定源码为准，不改变本产品的授权、隔离和失败政策。
 
 `@klarkxy/dsh-dev-index` 作为 canonical 行随宿主插件和 view bridge 的组合 patch 预装：主空间与每个 Web 子空间都获得该工具插件。
 

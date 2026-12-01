@@ -19,7 +19,7 @@ Public restore APIs fail explicitly. The runtime installation worker runs offici
 - Stable entry at `origin`. Closing a tab does not stop spaces or the Supervisor. A Supervisor launched by the official Desktop follows that Desktop: when the Desktop host process ends, the Supervisor performs one normal shutdown (stops the spaces it owns, releases run rights, exits). If that shutdown fails, it records the failure and exits non-zero; the next launch retires its dead lease. A Supervisor launched by Web is unaffected, and attaching from Desktop does not change an existing Supervisor's lifetime. If the workbench reports a failure, the entry still shows it (**查看错误详情**, **复制脱敏日志**). If this process itself dies, use stderr / existing logs. There is no watchdog.
 - One writer per Home. A second client attaches to a healthy existing service. Live or unclear owners are refused. There is no take-over.
 
-New installations pin official DSH **`0.2.2-rc.1`**; existing runtimes require an explicit upgrade. Any exact installed CLI can bind. This repo builds against SDK `0.2.2-rc.1`; plugin peers retain their existing lower bound and explicitly admit this prerelease, rather than defining a CLI allowlist. Unregistered manual DSH is not discovered — [external discovery](../../tasks/workbench-external-discovery.md).
+New installations pin official DSH **`0.2.2-rc.5`**; existing runtimes require an explicit upgrade. Any exact installed CLI can bind. This repo builds against SDK `0.2.2-rc.5`; the host plugin peer requires `>=0.2.2-rc.5`, rather than defining a CLI allowlist. Unregistered manual DSH is not discovered — [external discovery](../../tasks/workbench-external-discovery.md).
 
 The workbench bundle ships inside this component group, so it always matches the Supervisor. Ordinary spaces receive the group's bridge when they do not have one yet; an already-installed space bridge is **not** automatically re-aligned to the current group, and the actual bridge state must be shown rather than assumed.
 
@@ -97,7 +97,7 @@ Build from the repository root with `pnpm run build:spaces`.
 
 开发用一次性 Home，不要加 `--allow-real-home`，不要指向 `~/.dsh`。管理你已经在用的 Home 时才同时给绝对 `--home` 和 `--allow-real-home`。启动需要 `--component-payload`、同组 view-bridge 制品和同组运行时安装 worker。这不是恢复产品。没有自动修复或重试。
 
-关闭标签不会停止空间或 Supervisor。由官方 Desktop 启动的 Supervisor 跟随该 Desktop 退出：Desktop 宿主进程结束时，Supervisor 执行一次正常关闭（停止它管理的空间、释放运行权后退出）；关闭失败时记录失败并以非零退出码退出，下一次启动按死亡租约退休。由 Web 启动的 Supervisor 不受影响；Desktop 附着到已有 Supervisor 时不改变它的生命周期。工作台出现失败时只显示真实失败，不提供救援页或“检查并恢复”。浏览器不得提交这些路径。新安装默认固定官方 `0.2.2-rc.1`；已有运行时通过正常升级操作更新。未登记的手工 DSH 不会被接管。
+关闭标签不会停止空间或 Supervisor。由官方 Desktop 启动的 Supervisor 跟随该 Desktop 退出：Desktop 宿主进程结束时，Supervisor 执行一次正常关闭（停止它管理的空间、释放运行权后退出）；关闭失败时记录失败并以非零退出码退出，下一次启动按死亡租约退休。由 Web 启动的 Supervisor 不受影响；Desktop 附着到已有 Supervisor 时不改变它的生命周期。工作台出现失败时只显示真实失败，不提供救援页或“检查并恢复”。浏览器不得提交这些路径。新安装默认固定官方 `0.2.2-rc.5`；已有运行时通过正常升级操作更新。未登记的手工 DSH 不会被接管。
 
 工作台由本进程直接托管，随组件组一同发行，不安装进任何 profile。普通空间只在缺少桥接时获得随组桥接；既有空间桥接不会自动重新对齐，界面必须据实展示桥接状态。
 
