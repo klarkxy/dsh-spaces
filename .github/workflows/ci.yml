@@ -44,10 +44,10 @@ jobs:
       - run: pnpm run test:llm
       - run: pnpm run test:workbench
       - run: pnpm run test:workbench:recovery
-      - name: Install official DSH CLI (0.2.2-rc.1)
+      - name: Install official DSH CLI (0.2.2-rc.5)
         run: |
           pnpm --version
-          npm install -g @deepseek-ai/dsh@0.2.2-rc.1
+          npm install -g @deepseek-ai/dsh@0.2.2-rc.5
           dsh --version
       - name: Official CLI integration check
         shell: pwsh
@@ -96,7 +96,7 @@ jobs:
       - name: Workbench browser
         run: pnpm run test:workbench:browser
       - name: Install official DSH 0.2 CLI and package manager for acceptance
-        run: npm install --prefix "${{ runner.temp }}/plugin-tools" @deepseek-ai/dsh@0.2.2-rc.1 pnpm@10.29.2 --no-audit --no-fund
+        run: npm install --prefix "${{ runner.temp }}/plugin-tools" @deepseek-ai/dsh@0.2.2-rc.5 pnpm@10.29.2 --no-audit --no-fund
       - name: Standard plugin installation in a fresh Home
         env:
           DSH_TEST_BIN: ${{ runner.temp }}/plugin-tools/node_modules/@deepseek-ai/dsh/lib/bin.js
