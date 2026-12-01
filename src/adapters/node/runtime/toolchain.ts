@@ -36,10 +36,24 @@ export function setToolchainRoot(root: string): void {
   rootOverride = resolve(root);
 }
 
+// Windows worker threads copy process.env as a plain case-sensitive object,
+// so a parent launched from Git Bash/MSYS can present SYSTEMROOT/Path casing
+// that the main thread's case-insensitive lookup would still find. Read Windows
+// environment names case-insensitively everywhere the install worker reaches.
+export function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const direct = env[name];
+  if (direct !== undefined) return direct;
+  if (process.platform !== "win32") return undefined;
+  const lowered = name.toLowerCase();
+  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === lowered);
+  return key === undefined ? undefined : env[key];
+}
+
 export function toolchainRoot(): string {
   if (process.env.DSH_SPACES_TOOLCHAIN) return resolve(process.env.DSH_SPACES_TOOLCHAIN);
   if (rootOverride) return rootOverride;
-  if (process.env.APPDATA) return join(process.env.APPDATA, "dsh-spaces", "toolchain");
+  const appData = envValue(process.env, "APPDATA");
+  if (appData) return join(appData, "dsh-spaces", "toolchain");
   if (process.platform === "darwin") {
     return join(homedir(), "Library", "Application Support", "dsh-spaces", "toolchain");
   }
@@ -149,7 +163,7 @@ export function shimDir(): string {
 export function toolchainEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
   const source = currentPackageSource();
   const nodeDir = findNodeDir();
-  const pathParts = [shimDir(), nodeDir, nodeDir ? join(nodeDir, "bin") : undefined, extra.PATH ?? extra.Path ?? process.env.PATH]
+  const pathParts = [shimDir(), nodeDir, nodeDir ? join(nodeDir, "bin") : undefined, extra.PATH ?? extra.Path ?? envValue(process.env, "PATH")]
     .filter((part): part is string => Boolean(part));
   const path = pathParts.join(process.platform === "win32" ? ";" : ":");
   const env: NodeJS.ProcessEnv = {
@@ -247,7 +261,7 @@ export async function extractArchiveAsync(archive: string, dest: string): Promis
   mkdirSync(dest, { recursive: true });
   // Windows node distributions are .zip; the npm tar package only reads tar archives.
   if (archive.toLowerCase().endsWith(".zip")) {
-    const systemRoot = process.env.SystemRoot;
+    const systemRoot = envValue(process.env, "SystemRoot");
     if (!systemRoot || !/^[a-z]:\\[^:]+$/i.test(systemRoot)) {
       throw new Error("Windows system directory is unavailable for ZIP extraction");
     }
