@@ -163,6 +163,7 @@ function fakeHttpRuntime(originOf: () => string): WorkbenchHttpRuntime {
     viewEntry: async () => ({ status: 404, message: "missing" }),
     mintHandoff: () => "",
     readWorkbenchAppAsset: () => null,
+    readWorkbenchStaticAsset: () => null,
   };
 }
 

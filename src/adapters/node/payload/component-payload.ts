@@ -45,11 +45,17 @@ export const COMPONENT_PAYLOAD_ENTRIES: Record<ComponentPayloadName, string> = {
   "installation-worker": "lib/supervisor/runtime-install-worker.mjs",
 };
 
+import staticAssets from "../../../shared/static-assets.json";
+
+const SUPERVISOR_ASSET_FILES = staticAssets.files.map((file) => `lib/supervisor/assets/${file}`);
+const PLUGIN_ASSET_FILES = staticAssets.files.map((file) => `lib/assets/${file}`);
+
 export const COMPONENT_PAYLOAD_REQUIRED_FILES: Record<ComponentPayloadName, readonly string[]> = {
   supervisor: [
     "lib/supervisor/package.json",
     "lib/supervisor/index.js",
     "lib/supervisor/workbench-app.js",
+    ...SUPERVISOR_ASSET_FILES,
   ],
   "manager-plugin": [
     "package.json",
@@ -60,6 +66,7 @@ export const COMPONENT_PAYLOAD_REQUIRED_FILES: Record<ComponentPayloadName, read
     "lib/client.js",
     "lib/space-control.js",
     "lib/view-bridge.tgz",
+    ...PLUGIN_ASSET_FILES,
   ],
   "view-bridge": [
     "lib/view-bridge/package.json",

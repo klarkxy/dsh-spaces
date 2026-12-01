@@ -409,7 +409,7 @@ test("DOM: stale rail and adjacent clicks enter once while preserving native DOM
     dispatch:async(method,payload)=>{calls.push("supervisor:"+method);if(method==="state")return state;
       if(method==="product") return {method:"settings",settings:{portStart:3100,portEnd:3199,packageSource:"official",catalogUrl:""},clientDefaults:{locale:"en",theme:"light"},observation:{serviceEpoch:EPOCH,expectedRevision:REVISION}};
       if(method==="view"){viewTargets.push((payload as {spaceId:string}).spaceId);return view((payload as {spaceId:string}).spaceId)}throw Error("Writes not supported");},
-    workbenchSurface:(channel:string)=>({parentOrigin:supervisorOrigin,serviceEpoch:EPOCH,spaceId:"spaces-hub",generation:1,channel}),mintHandoff:()=>"",readWorkbenchAppAsset:()=>readFileSync(resolve("packages/supervisor/lib/workbench-app.js")),
+    workbenchSurface:(channel:string)=>({parentOrigin:supervisorOrigin,serviceEpoch:EPOCH,spaceId:"spaces-hub",generation:1,channel}),mintHandoff:()=>"",readWorkbenchAppAsset:()=>readFileSync(resolve("packages/supervisor/lib/workbench-app.js")),readWorkbenchStaticAsset:()=>null,
     viewEntry:async(id,generation,epoch)=>{if(!["spaces-hub","alpha"].includes(id)||generation!=="1"||epoch!==EPOCH)return{status:403,message:"stale"};const origin=view(id).origin;return{setCookies:[`${expectedAuthCookieName(new URL(origin).host)}=fixture-child; Path=/; HttpOnly; SameSite=Strict`],location:origin+(id==="spaces-hub"?"/":VIEW_ENTRY_PATH)};},
   };
   const supervisor=await startWorkbenchHttp(runtime);supervisorOrigin=supervisor.origin;t.after(()=>supervisor.close());

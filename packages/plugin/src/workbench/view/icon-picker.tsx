@@ -2,18 +2,27 @@
  * The space icon picker.
  *
  * It offers the avatar library, the known glyphs and a local image upload.
- * The picker reports the pending and failed states of an upload so that the
- * form around it can refuse to submit while an image is still being read.
+ * Avatar thumbnails render from the immutable static asset URLs; the picker
+ * reports a discriminated selection and the form around it converts a chosen
+ * avatar into the persisted data URL format only when the selection is
+ * committed. The picker reports the pending and failed states of an upload
+ * or an asset read so that the form can refuse to submit while a read is
+ * still in flight.
  */
 
-import React, { useRef, useState, type ReactElement } from "react";
+import React, { useEffect, useRef, useState, type ReactElement } from "react";
 import { SPACE_AVATARS, defaultSpaceAvatar } from "../../../../../src/shared/space-avatars";
+import { avatarDataUrl } from "../../../../../src/shared/avatar-data-url";
+import { staticAssetUrl } from "../../../../../src/shared/static-asset-url";
 import { readLocalIcon } from "../fit-icon";
 import { isDataImageIcon, KNOWN_GLYPHS } from "../icons";
 import { t, type WorkbenchLocale } from "../i18n";
 import { SpaceGlyph } from "../space-glyph";
 
 export type IconPickState = "idle" | "pending" | "failed";
+
+/** `avatar` names an immutable library file; `custom` is the final icon field value. */
+export type IconSelection = { kind: "avatar"; file: string } | { kind: "custom"; icon: string };
 
 export function IconPicker({
   locale,
@@ -25,23 +34,40 @@ export function IconPicker({
   locale: WorkbenchLocale;
   value?: string;
   spaceId?: string;
-  onChange: (icon: string) => void;
+  onChange: (selection: IconSelection) => void;
   onState?: (state: IconPickState) => void;
 }): ReactElement {
-  const [preview, setPreview] = useState(value ?? "");
+  const [selection, setSelection] = useState<IconSelection>({ kind: "custom", icon: value ?? "" });
+  const [avatarData, setAvatarData] = useState<ReadonlyMap<string, string> | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const request = useRef(0);
   const onStateRef = useRef(onState);
   onStateRef.current = onState;
 
-  const publish = (icon: string): void => {
+  useEffect(() => {
+    let cancelled = false;
+    // The highlight compares the current icon against the avatars' persisted
+    // data URL form; until every read finishes nothing is marked.
+    void Promise.all(SPACE_AVATARS.map(async (avatar) => [avatar.file, await avatarDataUrl(avatar.file)] as const))
+      .then((entries) => {
+        if (!cancelled) setAvatarData(new Map(entries));
+      })
+      .catch(() => {
+        if (!cancelled) setError(t(locale, "app.iconInvalid"));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [locale]);
+
+  const publish = (next: IconSelection): void => {
     request.current += 1;
     setPending(false);
     setError(null);
-    setPreview(icon);
+    setSelection(next);
     onStateRef.current?.("idle");
-    onChange(icon);
+    onChange(next);
   };
 
   const acceptFile = (file: File): void => {
@@ -57,10 +83,10 @@ export function IconPicker({
         onStateRef.current?.("failed");
         return;
       }
-      setPreview(result.icon);
+      setSelection({ kind: "custom", icon: result.icon });
       setError(null);
       onStateRef.current?.("idle");
-      onChange(result.icon);
+      onChange({ kind: "custom", icon: result.icon });
     }).catch(() => {
       if (id !== request.current) return;
       setPending(false);
@@ -69,14 +95,24 @@ export function IconPicker({
     });
   };
 
+  const customIcon = selection.kind === "custom" ? selection.icon : "";
+  const effectiveDataUrl = selection.kind === "avatar"
+    ? avatarData?.get(selection.file) ?? null
+    : isDataImageIcon(customIcon) ? customIcon
+    : !customIcon || customIcon === "whale" ? avatarData?.get(defaultSpaceAvatar(spaceId).file) ?? null
+    : null;
+  const avatarPressed = (file: string): boolean => avatarData !== null && effectiveDataUrl !== null && avatarData.get(file) === effectiveDataUrl;
+
   return (
     <div className="dsh-wb-icon-picker" data-icon-picker="true">
       <p>{t(locale, "create.avatars")}</p>
       <div className="dsh-wb-glyphs dsh-wb-avatars" role="group" aria-label={t(locale, "create.avatars")}>
         {SPACE_AVATARS.map(avatar => <button key={avatar.id} type="button" className="dsh-wb-rail-btn"
           title={avatar[locale]} aria-label={avatar[locale]}
-          aria-pressed={(preview && preview !== "whale" ? preview : defaultSpaceAvatar(spaceId).image) === avatar.image}
-          onClick={() => publish(avatar.image)}><SpaceGlyph icon={avatar.image} /></button>)}
+          aria-pressed={avatarPressed(avatar.file)}
+          onClick={() => publish({ kind: "avatar", file: avatar.file })}>
+          <img className="dsh-wb-glyph-img" src={staticAssetUrl(avatar.file)} alt="" draggable={false} />
+        </button>)}
       </div>
       <p>{t(locale, "create.glyph")}</p>
       <div className="dsh-wb-glyphs" role="group" aria-label={t(locale, "create.icon")}>
@@ -85,9 +121,9 @@ export function IconPicker({
             key={glyph}
             type="button"
             className="dsh-wb-rail-btn"
-            aria-pressed={!isDataImageIcon(preview) && (preview || "whale") === glyph}
+            aria-pressed={selection.kind === "custom" && !isDataImageIcon(customIcon) && (customIcon || "whale") === glyph}
             aria-label={t(locale, `icon.${glyph}` as const)}
-            onClick={() => publish(glyph)}
+            onClick={() => publish({ kind: "custom", icon: glyph })}
           >
             <SpaceGlyph icon={glyph} />
           </button>
@@ -108,12 +144,12 @@ export function IconPicker({
       </label>
       {pending ? <p role="status">{t(locale, "create.iconShrinking")}</p> : null}
       {error ? <p className="dsh-wb-alert" role="alert">{error}</p> : null}
-      {isDataImageIcon(preview) ? (
+      {selection.kind === "custom" && isDataImageIcon(selection.icon) ? (
         <span className="dsh-wb-icon-preview">
-          <img className="dsh-wb-glyph-img" src={preview} alt="" draggable={false} />
+          <img className="dsh-wb-glyph-img" src={selection.icon} alt="" draggable={false} />
         </span>
       ) : null}
-      <button type="button" className="dsh-wb-btn" onClick={() => publish("")}>
+      <button type="button" className="dsh-wb-btn" onClick={() => publish({ kind: "custom", icon: "" })}>
         {t(locale, "icon.default")}
       </button>
     </div>

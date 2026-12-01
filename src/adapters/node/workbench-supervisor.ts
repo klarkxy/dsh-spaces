@@ -814,6 +814,17 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     }
   }
 
+  readWorkbenchStaticAsset(file: string): Buffer | null {
+    const root = this.options.supervisorAssetRoot;
+    if (!root) return null;
+    try {
+      return readFileSync(join(root, "assets", ...file.split("/")));
+    } catch (error) {
+      this.diagnosticLog.error("workbench.asset-unavailable", `The validated static asset ${file} could not be read.`, error);
+      return null;
+    }
+  }
+
   workbenchSurface(channel: string): SpaceSurfaceView | null {
     if (!this.workbenchSurfaceReady || !this.managerId) return null;
     return {

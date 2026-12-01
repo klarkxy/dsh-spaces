@@ -40,6 +40,7 @@
     "./typert": "./lib/typert.host.js",
     "./remote": "./lib/typert.remote-client.js",
     "./client": "./lib/client.js",
+    "./assets/*": "./lib/assets/*",
     "./icon": "./icon.svg",
     "./locale/*.json": "./locale/*.json",
     "./cordis.patch.yml": "./cordis.patch.yml",

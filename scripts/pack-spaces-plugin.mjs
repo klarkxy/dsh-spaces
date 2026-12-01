@@ -40,6 +40,8 @@ const PACK_MS = 60_000;
 /** v2 component payload. The plugin tarball is the distribution unit; this script does not publish. */
 const COMPONENT_PAYLOAD_MANIFEST = "lib/supervisor/manifest.json";
 
+const STATIC_ASSET_FILES = JSON.parse(readFileSync(new URL("../src/shared/static-assets.json", import.meta.url), "utf8")).files;
+
 const PLUGIN_REQUIRED = [
   "package.json",
   "README.md",
@@ -65,6 +67,8 @@ const PLUGIN_REQUIRED = [
   "lib/view-bridge/lib/typert.host.js",
   "lib/space-control.js",
   "lib/view-bridge.tgz",
+  ...STATIC_ASSET_FILES.map((file) => `lib/assets/${file}`),
+  ...STATIC_ASSET_FILES.map((file) => `lib/supervisor/assets/${file}`),
 ];
 
 const PLUGIN_PACKED_TARBALLS = ["lib/view-bridge.tgz"];

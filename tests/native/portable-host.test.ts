@@ -171,6 +171,7 @@ test("live HTTP portal mint requires Node credentials and exact origin; grants n
     consumeBootstrapToken: () => false, hostBearerEquals: value => value === "test-host-bearer",
     supervisorOrigin: () => origin, managerOrigin: () => "http://127.0.0.1:3091", isWorkspaceOrigin: value => value === parentOrigin,
     dispatch: async () => inventory, mintHandoff: () => "", readWorkbenchAppAsset: () => null,
+    readWorkbenchStaticAsset: () => null,
     workbenchSurface: () => ({ parentOrigin, serviceEpoch: epoch, spaceId: "spaces-hub", generation: 1, channel }),
     viewEntry: async () => ({ setCookies: [], location: "http://127.0.0.1:3091/" }),
   };

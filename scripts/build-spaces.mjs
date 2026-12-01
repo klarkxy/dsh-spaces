@@ -20,8 +20,8 @@ async function buildNodeCli(entryPoint, outfile, extra = {}) {
   if (check.status !== 0) throw new Error(`Invalid bundled CLI: ${outfile}`);
 }
 
-async function buildClient(packageName, entryPoint, outfile) {
-  const client = await build({ ...common, platform: 'browser', format: 'cjs', jsx: 'automatic', minify: distribution, external: ['@deepseek-ai/*', 'react', 'react/*'], entryPoints: [entryPoint], write: false, metafile: true });
+async function buildClient(packageName, entryPoint, outfile, extraExternal = []) {
+  const client = await build({ ...common, platform: 'browser', format: 'cjs', jsx: 'automatic', minify: distribution, external: ['@deepseek-ai/*', 'react', 'react/*', ...extraExternal], entryPoints: [entryPoint], write: false, metafile: true });
   const clientJs = client.outputFiles.find(file => file.path.endsWith('.js') || file.path === '<stdout>');
   if (!clientJs || client.outputFiles.length !== 1) throw new Error('The client must bundle its styles and code into one host module');
   for (const path of Object.keys(client.metafile.inputs)) {
@@ -64,7 +64,7 @@ await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nod
   'typert.host': 'packages/plugin/src/typert.host.ts',
   'typert.remote-client': 'packages/plugin/src/typert.remote-client.ts',
 }, outdir: 'packages/plugin/lib' });
-await buildClient('dsh-spaces', 'packages/plugin/src/client/index.tsx', 'packages/plugin/lib/client.js');
+await buildClient('dsh-spaces', 'packages/plugin/src/client/index.tsx', 'packages/plugin/lib/client.js', ['zod']);
 await copyFile(at('LICENSE'), at('packages/plugin/LICENSE'));
 
 await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire }, external: sdkExternal,
@@ -90,6 +90,30 @@ await buildStandaloneWorkbench('packages/supervisor/lib/workbench-app.js');
 await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire },
   entryPoints: ['src/adapters/node/runtime/runtime-install-worker.ts'], outfile: 'packages/supervisor/lib/runtime-install-worker.mjs' });
 await copyFile(at('LICENSE'), at('packages/supervisor/LICENSE'));
+
+// Immutable static image assets: names carry the first 12 hex of their SHA-1,
+// and the build refuses a resource whose bytes no longer match that hash. The
+// host serves the plugin copy at /plugins/dsh-spaces/assets/; the Supervisor
+// serves its own copy at /assets/.
+await copyStaticAssets();
+
+async function copyStaticAssets() {
+  const { createHash } = await import('node:crypto');
+  const manifest = JSON.parse(await readFile(at('src/shared/static-assets.json'), 'utf8'));
+  for (const file of manifest.files) {
+    if (!/^(?:brand\.[-a-f0-9]{12}|space-avatars\/[-a-z0-9]+\.[-a-f0-9]{12})\.webp$/.test(file)) {
+      throw new Error(`static asset manifest entry has an unexpected shape: ${file}`);
+    }
+    const source = file.startsWith('space-avatars/') ? `resources/space-avatars/${file.slice('space-avatars/'.length).replace(/\.[-a-f0-9]{12}\.webp$/, '.webp')}` : 'resources/brand.webp';
+    const bytes = await readFile(at(source));
+    const digest = createHash('sha1').update(bytes).digest('hex').slice(0, 12);
+    if (!file.includes(`.${digest}.`)) throw new Error(`static asset ${file} does not match the SHA-1 of ${source}`);
+    for (const target of [`packages/plugin/lib/assets/${file}`, `packages/supervisor/lib/assets/${file}`]) {
+      await mkdir(dirname(at(target)), { recursive: true });
+      await writeFile(at(target), bytes);
+    }
+  }
+}
 
 // These immutable program resources are copied out of profiles before launch.
 await rm(at('packages/plugin/lib/supervisor'), { recursive: true, force: true });

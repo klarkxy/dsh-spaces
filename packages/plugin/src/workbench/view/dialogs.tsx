@@ -20,12 +20,13 @@ import { isSettingsOverlay, type WorkbenchController } from "../store";
 import type { WorkbenchViewProps } from "./shared";
 import { SpaceMenu } from "./menu";
 import { SettingsDialog } from "./settings";
-import { IconPicker, type IconPickState } from "./icon-picker";
+import { avatarDataUrl } from "../../../../../src/shared/avatar-data-url";
+import { IconPicker, type IconPickState, type IconSelection } from "./icon-picker";
 import { CreateDialog, ExportShareDialog, SaveTemplateDialog } from "./create-dialog";
 import { useModalDialog } from "./use-modal-dialog";
 
 export { IconPicker } from "./icon-picker";
-export type { IconPickState } from "./icon-picker";
+export type { IconPickState, IconSelection } from "./icon-picker";
 
 /** The form variant of the spring entrance; the shared primitive only knows HTML attributes. */
 const MotionForm = motion.form;
@@ -362,9 +363,11 @@ function IconDialog({
   controller: WorkbenchController;
   error: string | null;
 }): ReactElement | null {
-  const iconRef = useRef(space?.icon ?? "");
+  const iconRef = useRef<IconSelection>({ kind: "custom", icon: space?.icon ?? "" });
   const iconState = useRef<IconPickState>("idle");
   const [iconBlocked, setIconBlocked] = useState(false);
+  const [convertError, setConvertError] = useState<string | null>(null);
+  const converting = useRef(false);
   const panel = useRef<HTMLElement>(null);
   const modal = useModalDialog(panel, { onCancel: controller.closeOverlay });
   if (!space) return null;
@@ -372,12 +375,32 @@ function IconDialog({
     iconState.current = state;
     setIconBlocked(state !== "idle");
   };
+  const save = (): void => {
+    if (iconState.current !== "idle" || converting.current) return;
+    const selection = iconRef.current;
+    if (selection.kind === "avatar") {
+      converting.current = true;
+      setIconBlocked(true);
+      setConvertError(null);
+      void avatarDataUrl(selection.file).then((icon) => {
+        converting.current = false;
+        controller.updateSpace(space.id, { icon });
+      }).catch(() => {
+        converting.current = false;
+        setIconBlocked(false);
+        setConvertError(t(locale, "app.iconInvalid"));
+      });
+      return;
+    }
+    controller.updateSpace(space.id, { icon: selection.icon });
+  };
   return (
     <div className="dsh-wb-overlay">
       <VisibleScale ref={panel} className="dsh-wb-dialog" role="dialog" aria-modal="true" aria-labelledby="dsh-wb-icon-title" onKeyDown={modal.onKeyDown}>
         <h2 id="dsh-wb-icon-title" className="dsh-wb-title">{t(locale, "icon.title")}</h2>
         {error ? <p className="dsh-wb-alert" role="alert" data-icon-error="true">{error}</p> : null}
-        <IconPicker locale={locale} value={space.icon} spaceId={space.id} onChange={(icon) => (iconRef.current = icon)} onState={onIconState} />
+        {convertError ? <p className="dsh-wb-alert" role="alert">{convertError}</p> : null}
+        <IconPicker locale={locale} value={space.icon} spaceId={space.id} onChange={(selection) => (iconRef.current = selection)} onState={onIconState} />
         <div className="dsh-wb-actions">
           <button type="button" className="dsh-wb-btn" onClick={controller.closeOverlay}>
             {t(locale, "app.cancel")}
@@ -386,10 +409,7 @@ function IconDialog({
             type="button"
             className="dsh-wb-btn primary"
             disabled={iconBlocked}
-            onClick={() => {
-              if (iconState.current !== "idle") return;
-              controller.updateSpace(space.id, { icon: iconRef.current });
-            }}
+            onClick={save}
           >
             {t(locale, "app.save")}
           </button>

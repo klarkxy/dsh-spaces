@@ -9,6 +9,7 @@ import React, { useEffect, useRef, useState, type FormEvent, type ReactElement }
 import { motion } from "motion/react";
 import { LayoutIndicator, springSoft, VisibleScale } from "../../../../../src/shared/ui/motion";
 import { SPACE_AVATARS } from "../../../../../src/shared/space-avatars";
+import { avatarDataUrl } from "../../../../../src/shared/avatar-data-url";
 import { RESERVED_PROFILE_NAMES, SPACE_NAME_RE, spaceIdFromName } from "../../../../../src/shared/types";
 import { t } from "../i18n";
 import type { CreateDialogMode, WorkbenchController, WorkbenchUiState } from "../store";
@@ -16,7 +17,7 @@ import { detectTemplateFile, formatFileSize } from "../templates/detect";
 import { TemplateDropZone } from "../templates/drop-zone";
 import { TemplatesError } from "../templates/errors";
 import { importTemplateFile } from "../templates/import-section";
-import { IconPicker, type IconPickState } from "./icon-picker";
+import { IconPicker, type IconPickState, type IconSelection } from "./icon-picker";
 import { useModalDialog } from "./use-modal-dialog";
 
 const MotionForm = motion.form;
@@ -73,7 +74,9 @@ export function CreateDialog({
   const [customName, setCustomName] = useState("");
   const [startAfterCreate, setStartAfterCreate] = useState(true);
   const [modelSource, setModelSource] = useState<"main" | "local">("main");
-  const iconRef = useRef<string>(SPACE_AVATARS[0].image);
+  const iconRef = useRef<IconSelection>({ kind: "avatar", file: SPACE_AVATARS[0].file });
+  const [iconConverting, setIconConverting] = useState(false);
+  const [iconError, setIconError] = useState<string | null>(null);
   const base = "web" as const;
   const [version, setVersion] = useState("");
   const [catalog, setCatalog] = useState<{ base: string; versions: string[]; preferred: string | null } | null>(null);
@@ -144,16 +147,32 @@ export function CreateDialog({
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     if (mode === "blank") {
-      if (iconState.current !== "idle" || !versionReady || !effectiveName || nameInvalid) return;
-      controller.createSpace({
-        name: effectiveName,
-        displayName: displayName.trim() || undefined,
-        icon: iconRef.current,
-        base: "web",
-        baseVersion: version,
-        startAfterCreate,
-        modelSource,
-      });
+      if (iconState.current !== "idle" || iconConverting || !versionReady || !effectiveName || nameInvalid) return;
+      const selection = iconRef.current;
+      const create = (icon: string): void => {
+        controller.createSpace({
+          name: effectiveName,
+          displayName: displayName.trim() || undefined,
+          icon,
+          base: "web",
+          baseVersion: version,
+          startAfterCreate,
+          modelSource,
+        });
+      };
+      if (selection.kind === "avatar") {
+        setIconConverting(true);
+        setIconError(null);
+        void avatarDataUrl(selection.file).then((icon) => {
+          setIconConverting(false);
+          create(icon);
+        }).catch(() => {
+          setIconConverting(false);
+          setIconError(t(locale, "app.iconInvalid"));
+        });
+        return;
+      }
+      create(selection.icon);
       return;
     }
     if (mode === "template") {
@@ -260,10 +279,10 @@ export function CreateDialog({
               ) : null}
               <IconPicker
                 locale={locale}
-                value={iconRef.current}
-                onChange={(icon) => (iconRef.current = icon)}
+                onChange={(selection) => (iconRef.current = selection)}
                 onState={onIconState}
               />
+              {iconError ? <p className="dsh-wb-alert" role="alert">{iconError}</p> : null}
               <label className="dsh-wb-check">
                 <input
                   type="checkbox"
@@ -436,7 +455,7 @@ export function CreateDialog({
             <button
               type="submit"
               className="dsh-wb-btn primary"
-              disabled={globalBusy || iconBlocked || !versionReady || !effectiveName || nameInvalid}
+              disabled={globalBusy || iconBlocked || iconConverting || !versionReady || !effectiveName || nameInvalid}
             >
               {t(locale, "app.create")}
             </button>

@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { WorkbenchPortalGrants, portalCsp, renderPortalPage } from "./workbench-portal";
 import { NAV_DIAG_BOOTSTRAP_BEACON, parseNavDiag, type NavDiagRecord } from "../../../shared/nav-diag";
 import type { DiagnosticLogValue } from "../../../shared/diagnostic-log";
+import staticAssets from "../../../shared/static-assets.json";
 import type { SpaceSurfaceView } from "../../../shared/space-host";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { publicWorkbenchHttpError } from "./workbench-public-error";
@@ -62,11 +63,21 @@ export interface WorkbenchHttpRuntime {
   mintHandoff(): string;
   /** Read the validated supervisor workbench browser asset; null or failure means unavailable. */
   readWorkbenchAppAsset(): Buffer | string | null;
+  readWorkbenchStaticAsset(file: string): Buffer | string | null;
   /** Private LLM delegation registration and per-owned-run transport. */
   /** Private Creator scoped channel for the trusted main-space identity. */
   handleCreatorRequest?(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
   /** Private Control scoped channel for the trusted main-space identity. */
   handleControlRequest?(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
+}
+
+const STATIC_ASSET_SET: ReadonlySet<string> = new Set(staticAssets.files);
+
+/** Asset file names end in `.<first-12-hex-of-SHA-1>.webp`; that content hash is the etag. */
+function staticAssetHash(file: string): string {
+  const match = /\.([a-f0-9]{12})\.webp$/.exec(file);
+  if (!match) throw new Error(`static asset ${file} carries no content hash`);
+  return match[1]!;
 }
 
 const portalGrants = new WeakMap<WorkbenchHttpRuntime, WorkbenchPortalGrants>();
@@ -322,6 +333,48 @@ async function handleRequest(
         "referrer-policy": "no-referrer",
       });
       res.end(asset);
+      return;
+    }
+
+    if (url.pathname.startsWith("/assets/") && url.pathname !== "/assets/workbench-app.js") {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        deny(res, 405, "workbench/invalid-input", "Static assets are GET or HEAD only.");
+        return;
+      }
+      if (!sessionOk(host, req)) {
+        deny(res, 401, "workbench/unauthorized", "Authentication is required.");
+        return;
+      }
+      const file = url.pathname.slice("/assets/".length);
+      if (!STATIC_ASSET_SET.has(file)) {
+        deny(res, 404, "workbench/not-found", "That static asset was not found.");
+        return;
+      }
+      const etag = `"${staticAssetHash(file)}"`;
+      const headers = {
+        "content-type": "image/webp",
+        "cache-control": "public, max-age=31536000, immutable",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer" as const,
+        etag,
+      };
+      if (req.headers["if-none-match"] === etag) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+      }
+      let asset: Buffer | string | null = null;
+      try {
+        asset = host.readWorkbenchStaticAsset(file);
+      } catch {
+        asset = null;
+      }
+      if (!asset || asset.length === 0) {
+        deny(res, 503, "workbench/unavailable", "The static asset is unavailable.");
+        return;
+      }
+      res.writeHead(200, headers);
+      res.end(req.method === "HEAD" ? undefined : asset);
       return;
     }
 

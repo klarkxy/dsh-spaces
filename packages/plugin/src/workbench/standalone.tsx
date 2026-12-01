@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
+import { setStaticAssetResolver } from "../../../../src/shared/static-asset-url";
 import type { SpaceSurfaceView } from "../../../../src/shared/space-host";
 import type { WorkbenchState } from "../../../../src/shared/workbench";
 import type { WorkbenchStartupStatus } from "../../../../src/shared/workbench-startup";
@@ -8,6 +9,8 @@ import { WorkbenchApp } from "./app";
 import { createHttpWorkbenchApi } from "./http-api";
 import { resolveUiLocale } from "../../../../src/shared/i18n/locale";
 import { t } from "./i18n";
+
+setStaticAssetResolver(file => `/assets/${file}`);
 
 const CONFIG_GLOBAL = "__DSH_SPACES_WORKBENCH__";
 const CONFIG_ELEMENT_ID = "dsh-spaces-workbench-config";
