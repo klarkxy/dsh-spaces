@@ -139,9 +139,12 @@ test("DOM: standalone workbench renders, posts ready, and reposts it after a mat
       const generation = Number(url.searchParams.get("generation") ?? "1");
       const channel = url.searchParams.get("channel") ?? CHANNEL;
       const serviceEpoch = url.searchParams.get("epoch") ?? EPOCH;
+      const hiddenShim = url.searchParams.get("hidden") === "1"
+        ? `<script>Object.defineProperty(document,"hidden",{configurable:true,get:()=>true});Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"hidden"});</script>`
+        : "";
       const surface = { parentOrigin: origin, serviceEpoch, spaceId: "spaces-hub", generation, channel };
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(`<!doctype html><html><head><meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}body{overflow:hidden}#root{min-height:0}</style><script type="application/json" id="dsh-spaces-workbench-config">${JSON.stringify({ surface, contained: true, native: false, system: url.searchParams.get("system") === "1" }).replaceAll("<", "\u003c")}</script><script src="/app.js" defer></script></head><body><div id="root"></div></body></html>`);
+      res.end(`<!doctype html><html><head><meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}body{overflow:hidden}#root{min-height:0}</style>${hiddenShim}<script type="application/json" id="dsh-spaces-workbench-config">${JSON.stringify({ surface, contained: true, native: false, system: url.searchParams.get("system") === "1" }).replaceAll("<", "\u003c")}</script><script src="/app.js" defer></script></head><body><div id="root"></div></body></html>`);
       return;
     }
     if (url.pathname === "/direct") {
@@ -263,6 +266,29 @@ test("DOM: standalone workbench renders, posts ready, and reposts it after a mat
     (window as unknown as { __SURFACE_MESSAGES: Array<{ channel?: string; type?: string }> }).__SURFACE_MESSAGES
       .some(message => message.channel === channel && message.type === "service-stop-preview"),
   systemChannel), false, "the web system surface never relays the Desktop-only service-stop preview");
+
+  const hiddenChannel = "9a".repeat(16);
+  await page.evaluate(([channel]) => {
+    const iframe = document.createElement("iframe");
+    iframe.id = "hidden-surface";
+    iframe.src = `/workbench?hidden=1&system=1&channel=${channel}`;
+    iframe.style.cssText = "width:1280px;height:800px;border:0";
+    document.body.appendChild(iframe);
+  }, [hiddenChannel]);
+  await page.waitForFunction((channel) =>
+    (window as unknown as { __READY_MESSAGES: Array<{ channel?: string; state?: string }> }).__READY_MESSAGES
+      .some(message => message.channel === channel && message.state === "ready"),
+  hiddenChannel, { timeout: 20_000 });
+  await page.evaluate(([channel]) => {
+    document.querySelector<HTMLIFrameElement>("#hidden-surface")?.contentWindow?.postMessage({
+      source: "dsh-spaces-surface-parent", type: "select", requestId: 1, target: "@settings",
+      serviceEpoch: "ab".repeat(32), spaceId: "spaces-hub", generation: 1, channel,
+    }, location.origin);
+  }, [hiddenChannel]);
+  await page.waitForFunction((channel) =>
+    (window as unknown as { __SURFACE_MESSAGES: Array<{ channel?: string; type?: string; target?: string }> }).__SURFACE_MESSAGES
+      .some(message => message.channel === channel && message.type === "selected" && message.target === "@settings"),
+  hiddenChannel, { timeout: 20_000 });
 
   fixtureStateMode = "unavailable";
   const unavailableChannel = "34".repeat(16);

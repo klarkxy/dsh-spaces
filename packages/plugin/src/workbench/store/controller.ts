@@ -245,8 +245,11 @@ export class WorkbenchController {
     if (this.ctx.running) return;
     this.ctx.running = true;
     this.unsubVisibility = this.ctx.env.onVisibilityChange(() => {
-      if (this.ctx.env.hidden()) this.parts.requests.abortStateObservation();
-      else this.parts.requests.observeState();
+      if (this.ctx.env.hidden()) {
+        if (this.ctx.ui.state !== null) this.parts.requests.abortStateObservation();
+      } else {
+        this.parts.requests.observeState();
+      }
     });
     this.unsubMessages = this.ctx.env.addMessageListener((event) => this.parts.navigation.handleMessage(event));
     this.parts.requests.observeState();

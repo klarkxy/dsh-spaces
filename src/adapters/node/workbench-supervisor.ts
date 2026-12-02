@@ -218,6 +218,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
   private readonly cleanStopUntriedSpaceIds = new Set<string>();
   private resumeMode: ResumeSpacesMode = "policy-only";
   private autoResumeProjection: WorkbenchAutoResume | undefined;
+  private autoResumeTask: Promise<void> | null = null;
   private readonly maintenanceGate: SupervisorMaintenanceGate;
   private readonly toolchain: SupervisorToolchain;
   constructor(options: WorkbenchSupervisorOptions, selectedPayload?: ValidatedComponentPayload) {
@@ -707,6 +708,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     try {
       await this.creator.close();
       await this.control.close();
+      if (this.autoResumeTask) await this.autoResumeTask;
       if (this.jobs) await this.jobs.whenIdle();
       cleanStopIds = this.captureCleanStopSpaces();
       terminated = (await this.spaceLifecycle.stopOwnedAll()).terminated;
@@ -1155,11 +1157,16 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       if (this.runs.unmanaged.has(identity.profileId)) {
         this.lifecycle.addReason("A leftover manager process from an earlier version was not adopted; the manager profile is no longer used.");
       }
-      if (!this.lifecycle.blocked) await this.resumeSpaces();
       const maintenanceEvidence = this.maintenanceGate.hasMaintenanceEvidence();
       if (!this.lifecycle.blocked && !this.lifecycle.maintenanceBlocked && !maintenanceEvidence) {
         this.workbenchSurfaceReady = true;
         this.startup.ready();
+        const resumeTask = this.resumeSpaces().catch((error) => {
+          this.diagnosticLog.error("auto-resume.failed", "Automatic space resume failed unexpectedly.", error);
+        }).finally(() => {
+          if (this.autoResumeTask === resumeTask) this.autoResumeTask = null;
+        });
+        this.autoResumeTask = resumeTask;
       } else {
         const reason = this.lifecycle.reasons[0] ?? (maintenanceEvidence ? "Unfinished Home maintenance journal is present." : "The start failed.");
         const stage = this.lifecycle.maintenanceBlocked || maintenanceEvidence ? "maintenance" : "prepare";

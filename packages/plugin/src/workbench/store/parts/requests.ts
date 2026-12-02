@@ -257,7 +257,15 @@ export class Requests {
 
   /** Open the single state stream whenever this client is allowed to observe. */
   observeState(): void {
-    if (!this.ctx.running || this.ctx.shutdownRequested || this.ctx.stateReadFailed || this.ctx.env.hidden() || this.stateEventsController) return;
+    if (
+      !this.ctx.running ||
+      this.ctx.shutdownRequested ||
+      this.ctx.stateReadFailed ||
+      (this.ctx.ui.state !== null && this.ctx.env.hidden()) ||
+      this.stateEventsController
+    ) {
+      return;
+    }
     const controller = new AbortController();
     this.stateEventsController = controller;
     this.armStateEventsWatchdog(controller);
@@ -300,6 +308,10 @@ export class Requests {
         if (item.type !== "state") continue;
         ++this.ctx.stateGeneration;
         this.parts.state.applyState(item.state);
+        if (this.ctx.env.hidden()) {
+          this.abortStateObservation();
+          return;
+        }
       }
       if (this.stateEventsCurrent(controller) && this.ctx.stillOpen(cycle)) {
         this.ctx.failStateRead(new WorkbenchRemoteError(null, "The Spaces service state stream ended.", {

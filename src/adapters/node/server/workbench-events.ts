@@ -130,7 +130,11 @@ export class WorkbenchStateEvents {
       const jobs = state && typeof state === "object" && Array.isArray((state as { jobs?: unknown }).jobs)
         ? (state as { jobs: Array<{ status?: unknown }> }).jobs
         : [];
-      this.scheduleTick(jobs.some((job) => typeof job.status === "string" && ACTIVE_JOB.has(job.status)));
+      const autoResumeActive = Boolean(
+        state && typeof state === "object" &&
+        (state as { autoResume?: { active?: unknown } }).autoResume?.active === true,
+      );
+      this.scheduleTick(autoResumeActive || jobs.some((job) => typeof job.status === "string" && ACTIVE_JOB.has(job.status)));
     } catch (error) {
       this.diagnosticLog?.error("http.events-failed", "The workbench state event stream could not read state.", error);
       const mapped = publicWorkbenchHttpError(error);

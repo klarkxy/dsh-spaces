@@ -49,6 +49,8 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 
 ### Fixed
 
+- Embedded workbench surfaces (`/workbench/<channel>`) now complete their initial `/api/workbench/events` state handshake even when mounted inside a hidden host container (such as Desktop's unrevealed `<webview>`), closing the stream once the first snapshot arrives and reopening it when visible, fixing the 35-second `view-ready-timeout` deadlock on space/settings entry.
+- Supervisor startup now marks the workbench surface and `startupStatus` ready before running serial `auto-resume-*` child space starts in the background, so opening Desktop or attaching to a new Supervisor no longer blocks on child space cold starts and `WorkbenchState.autoResume` reports live progress.
 - Runtime installation on Windows no longer fails with "Windows system directory is unavailable for ZIP extraction" when the host was launched with upper-case environment names (for example from Git Bash): the install worker thread now reads `SystemRoot`, `APPDATA` and `PATH` case-insensitively.
 - Reloading Desktop with a collapsed Windows spaces rail now keeps the rail hidden on first paint from `localStorage["dsh-spaces.native.rail"]`.
 - Main-space model sync now applies the same running-target capability bound at preview and execution: provider credential records and plans over 64 report steps are refused before a plan or any write. Creation-time sync keeps using the stopped-file path.

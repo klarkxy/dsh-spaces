@@ -3616,6 +3616,34 @@ test("state observation opens one stream on start", async () => {
   assert.equal(ctrl.getSnapshot().boot, "ready");
 });
 
+test("initial state handshake completes while hidden, closes after the first snapshot, and reopens when visible", async () => {
+  const events = controlledStateEvents();
+  let hidden = true;
+  let visibility: (() => void) | undefined;
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    hidden: () => hidden,
+    onVisibilityChange: listener => { visibility = listener; return () => undefined; },
+  });
+  ctrl.start();
+  await flush();
+  assert.equal(events.streams.length, 1, "initial hidden state must still open the first state stream");
+  visibility!();
+  await flush();
+  assert.equal(events.streams[0].signal.aborted, false, "hidden visibilitychange before the first snapshot must not abort it");
+  assert.equal(events.streams.length, 1);
+  events.streams[0].push({ type: "state", state: state() });
+  await events.streams[0].aborted;
+  await flush();
+  assert.equal(ctrl.getSnapshot().boot, "ready");
+  assert.equal(ctrl.getSnapshot().state?.serviceEpoch, EPOCH);
+  assert.equal(ctrl.getSnapshot().error, null);
+  assert.equal(events.streams.length, 1);
+  hidden = false;
+  visibility!();
+  await flush();
+  assert.equal(events.streams.length, 2, "becoming visible opens a fresh stream after the hidden initial handshake closed");
+});
+
 test("state observation closes while hidden and opens a fresh stream when visible", async () => {
   const events = controlledStateEvents();
   let hidden = false;
