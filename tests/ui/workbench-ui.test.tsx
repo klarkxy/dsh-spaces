@@ -21,6 +21,8 @@ import type {
 } from "../../src/shared/workbench.ts";
 import type { WorkbenchProductRequest, WorkbenchProductResult } from "../../src/shared/workbench-product.ts";
 import type { PackageSource } from "../../src/shared/types.ts";
+import { NativeHostController } from "../../packages/plugin/src/client/ui/native-controller.ts";
+import { NativeHostShell } from "../../packages/plugin/src/client/ui/native-shell.tsx";
 import { WorkbenchApp } from "../../packages/plugin/src/workbench/app.tsx";
 import { JobsList, WorkbenchView } from "../../packages/plugin/src/workbench/components.tsx";
 import { attachSurfaceBridge } from "../../packages/plugin/src/workbench/surface-bridge.ts";
@@ -1042,6 +1044,53 @@ for (const [scenario, descriptor] of [
     }
   });
 }
+
+for (const method of ["getItem", "setItem", "removeItem"] as const) {
+  test(`a SecurityError from localStorage.${method} does not break workbench construction or native shell SSR`, () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const blocked = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      [method]() { throw new DOMException("Storage is unavailable", "SecurityError"); },
+    };
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: blocked });
+    try {
+      const storage = defaultStorage();
+      assert.notEqual(storage, blocked);
+      storage.setItem("key", "value");
+      assert.equal(storage.getItem("key"), "value");
+      const workbench = new WorkbenchController(fakeApi());
+      assert.equal(workbench.getSnapshot().boot, "loading");
+      const host = new NativeHostController({} as never, {} as never);
+      assert.match(renderToStaticMarkup(<NativeHostShell controller={host} />), /data-spaces-native="true"/);
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+}
+
+test("defaultStorage removes its probe key or restores its previous value", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const map = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => { map.set(key, value); },
+    removeItem: (key: string) => { map.delete(key); },
+  };
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  try {
+    assert.equal(defaultStorage(), storage);
+    assert.equal(map.size, 0);
+    map.set("dsh-spaces.storage-probe", "previous");
+    assert.equal(defaultStorage(), storage);
+    assert.deepEqual([...map], [["dsh-spaces.storage-probe", "previous"]]);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
 
 test("localStorage only keeps selectedId, locale and theme", async () => {
   const storage = memoryStorage();

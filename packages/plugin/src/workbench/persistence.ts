@@ -2,6 +2,7 @@ import type { ThemePreference } from "../../../../src/shared/types";
 import { defaultWorkbenchLocale, type WorkbenchLocale } from "./i18n";
 
 export const WORKBENCH_STORAGE_KEY = "dsh-spaces.workbench.ui";
+const STORAGE_PROBE_KEY = "dsh-spaces.storage-probe";
 
 export interface WorkbenchPersist {
   selectedId: string | null;
@@ -37,7 +38,15 @@ function memoryStorage(): StorageLike {
 export function defaultStorage(): StorageLike {
   try {
     const storage = globalThis.localStorage;
-    if (typeof storage?.getItem === "function" && typeof storage.setItem === "function") return storage;
+    if (typeof storage?.getItem === "function" && typeof storage.setItem === "function") {
+      const previous = storage.getItem(STORAGE_PROBE_KEY);
+      if (typeof storage.removeItem === "function") {
+        storage.setItem(STORAGE_PROBE_KEY, "");
+        if (previous === null) storage.removeItem(STORAGE_PROBE_KEY);
+        else storage.setItem(STORAGE_PROBE_KEY, previous);
+      }
+      return storage;
+    }
   } catch {
     /* ignore */
   }
