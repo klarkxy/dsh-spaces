@@ -1,15 +1,16 @@
 import { join } from "node:path";
 import { runBatch } from "../../../../shared/batch";
 import { ControlPublicError, type ControlErrorCode } from "../../../../shared/control";
+import { publicPendingBuildKeys } from "../../../../shared/plugin-source";
 import { formatWorkbenchFailure, type WorkbenchJobResult, type WorkbenchJobStep } from "../../../../shared/workbench";
 import { applyXpEmbedCompatibility, XP_PACKAGE_NAME, XP_SUPPORTED_VERSION } from "../../diagnostics/xp-compatibility";
 import { installSpecFor, pendingBuildKeys, writeBuildPolicy } from "../../products/plugin-exact-source";
-import { WorkbenchJobAbortError, WorkbenchJobError, type WorkbenchJobContext, type WorkbenchJobErrorCode } from "../workbench-jobs";
+import { sanitizeJobText, WorkbenchJobAbortError, WorkbenchJobError, type WorkbenchJobContext, type WorkbenchJobErrorCode } from "../workbench-jobs";
 import type { MaintenanceLivePluginInput } from "../workbench-maintenance-ports";
 import type { MaintenanceContext } from "./context";
 import type { PluginMutationJournalStore } from "./plugin-mutation-journal";
 import type { MaintenancePluginSource } from "./plugin-source";
-import { PluginBatchItemError, WorkbenchMaintenanceError } from "./errors";
+import { PendingPluginBuildsError, PluginBatchItemError, WorkbenchMaintenanceError } from "./errors";
 import { verifyPluginReadback } from "./plugin-readback";
 import type { PluginMutationExpected, ResolvedCommand } from "./types";
 
@@ -147,11 +148,12 @@ export class MaintenancePluginBatch {
           try {
             await this.ctx.pluginAddImpl(this.ctx.ports.home, command.spaceId, installSpecFor(plugin));
           } catch (error) {
-            const pending = pendingBuildKeys(error instanceof Error ? error.message : String(error));
+            const reason = error instanceof Error ? error.message : String(error);
+            const pending = pendingBuildKeys(reason);
             if (pending.length) {
-              throw new Error(
-                `${error instanceof Error ? error.message : String(error)} Pending builds awaiting approval: ${pending.join(", ")}`,
-              );
+              const keys = publicPendingBuildKeys(pending);
+              const summary = keys.length ? "Build scripts are awaiting approval." : "No approvable keys were reported.";
+              throw new PendingPluginBuildsError(summary, keys, reason);
             }
             throw error;
           }
@@ -440,10 +442,8 @@ export class MaintenancePluginBatch {
           verb: "插件操作失败",
         });
         ctx.message(message);
-        // Only refusals before the write RPC reaches the child are deterministic;
-        // once a write RPC has been dispatched, any settlement or readback failure
-        // (including control/not-running if the child exits) stays workbench/failed
-        // so uncertainMaintenance latches Home maintenance protection.
+        // Unconfirmed settlement or readback after dispatch still latches Home maintenance.
+        const pendingBuilds = error instanceof PendingPluginBuildsError ? error.pendingBuilds : undefined;
         const errorCode = !writeDispatched && error instanceof ControlPublicError
           ? LIVE_REFUSAL_JOB_CODES[error.code] ?? "workbench/failed"
           : "workbench/failed";
@@ -455,7 +455,9 @@ export class MaintenancePluginBatch {
             stage,
             packageName,
             pluginAttribution: "known",
+            ...(pendingBuilds ? { pendingBuilds } : {}),
           },
+          { spaceScoped: pendingBuilds !== undefined },
         );
       }
     }
@@ -496,12 +498,12 @@ export class MaintenancePluginBatch {
           }
         : expected[0];
       const reason = error instanceof Error ? error.message : String(error);
-      const spaceScoped = this.journal.archive(reason);
+      const pending = error instanceof PendingPluginBuildsError ? error : undefined;
       const stage = failedItem?.stage
         ?? (row?.action === "remove" ? "remove" : row?.action === "install" ? "install" : "plugin");
       const packageName = failedItem?.packageName ?? row?.packageName;
       const spaceId = failedItem?.spaceId ?? row?.spaceId;
-      const message = formatWorkbenchFailure({
+      const formatFailure = (reason: string) => formatWorkbenchFailure({
         spaceId,
         stage,
         packageName,
@@ -509,12 +511,25 @@ export class MaintenancePluginBatch {
         reason,
         verb: "插件操作失败",
       });
+      let failureReason = reason;
+      let message = formatFailure(reason);
+      if (pending?.detail) {
+        const detail = sanitizeJobText(pending.detail, Infinity);
+        const remaining = 500 - message.length - 1;
+        if (detail && remaining > 0) {
+          const tail = detail.length <= remaining ? detail : `…${detail.slice(detail.length - remaining + 1)}`;
+          failureReason = `${reason}\n${tail}`;
+          message = formatFailure(failureReason);
+        }
+      }
+      const spaceScoped = this.journal.archive(failureReason);
       ctx.message(message);
       throw new WorkbenchJobError("workbench/failed", message, {
         spaceId,
         stage,
         packageName,
         pluginAttribution: "known",
+        ...(pending ? { pendingBuilds: pending.pendingBuilds } : {}),
       }, { spaceScoped });
     }
   }

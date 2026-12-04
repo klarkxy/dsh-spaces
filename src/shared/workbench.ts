@@ -32,12 +32,12 @@ export interface WorkbenchFailureContext {
   pluginAttribution?: 'known' | 'unknown';
   exitCode?: number | null;
   signal?: string | null;
+  pendingBuilds?: string[];
 }
 
 export interface WorkbenchJobErrorInfo extends WorkbenchFailureContext {
   code: string;
   message: string;
-  pendingBuilds?: string[];
 }
 
 export function formatWorkbenchFailure(input: {

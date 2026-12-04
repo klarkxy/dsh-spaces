@@ -5,7 +5,7 @@
  * ownership and entry-specific error classes stay at the caller boundary.
  */
 import { randomUUID } from "node:crypto";
-import type { ExactPluginSource } from "../../../shared/plugin-source";
+import { publicPendingBuildKeys, type ExactPluginSource } from "../../../shared/plugin-source";
 import { parseGitDependencySource } from "../products/plugin-exact-source";
 
 export type ChildPluginRemoteMethod =
@@ -141,8 +141,10 @@ export async function installChildPluginBundle(options: SettleChildPluginInstall
     detail: `application=${change.application ?? "?"}`,
   });
   if (Array.isArray(change.pendingBuilds) && change.pendingBuilds.length) {
-    const pending = change.pendingBuilds.filter((key): key is string => typeof key === "string").slice(0, 32);
-    throw options.pendingBuildsError?.(pending) ?? options.fail(`Pending builds awaiting approval: ${pending.join(", ")}`);
+    const pending = publicPendingBuildKeys(change.pendingBuilds);
+    throw options.pendingBuildsError?.(pending) ?? options.fail(pending.length
+      ? `Pending builds awaiting approval: ${pending.join(", ")}`
+      : "The install failed because build scripts were blocked. No approvable keys were reported.");
   }
   if (change.error || change.application === "failed" || change.application === "cancelled" || change.changed !== true) {
     throw options.fail(`The install did not apply: ${childPluginManagementReason(change)}`);

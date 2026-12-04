@@ -107,10 +107,14 @@ export function parseApprovedBuilds(value: unknown): string[] {
 
 export function publicPendingBuildKeys(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return value.slice(0, 32).filter((key): key is string =>
-    typeof key === 'string' && key.length <= 256 &&
-    APPROVED_BUILD_KEY_RE.test(key) && redactPublicReason(key) === key,
-  );
+  const keys = new Set<string>();
+  for (const key of value) {
+    if (typeof key !== 'string' || key.length > 256 ||
+        keys.has(key) || !APPROVED_BUILD_KEY_RE.test(key) || redactPublicReason(key) !== key) continue;
+    keys.add(key);
+    if (keys.size === 32) break;
+  }
+  return [...keys];
 }
 
 /**

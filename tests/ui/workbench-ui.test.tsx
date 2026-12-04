@@ -2170,6 +2170,29 @@ test("failed interrupted jobs render the persisted unconfirmed not-replayed mess
   assert.match(html, /install/);
 });
 
+test("failed jobs show every structured pending build key", () => {
+  const pendingBuilds = Array.from({ length: 32 }, (_, index) => `@scope/build-dependency-${index}@1.0.0`);
+  const html = renderToStaticMarkup(
+    React.createElement(JobsList, {
+      locale: "en",
+      jobs: [
+        job({
+          kind: "plan.execute",
+          status: "failed",
+          canCancel: false,
+          message: "The install failed because build scripts were blocked.",
+          error: { code: "workbench/failed", message: "Build scripts were blocked.", pendingBuilds },
+        }),
+      ],
+      onCancel() {},
+    }),
+  );
+  assert.ok(html.includes(t("en", "jobs.pendingBuilds")));
+  for (const key of pendingBuilds) {
+    assert.ok(html.includes(`<li><code>${key}</code></li>`));
+  }
+});
+
 test("templates tab lists templates and export without storing archives", async () => {
   const downloads: Array<{ fileName: string; archiveBase64: string }> = [];
   const api = fakeApi();

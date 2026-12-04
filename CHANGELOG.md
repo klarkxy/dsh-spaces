@@ -51,7 +51,7 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 ### Fixed
 
 - Desktop shows the Spaces brand and pinned rail avatar without requesting them from the DSH Desktop package server, which serves these images with `no-store` (issue #26). The avatar picker continues to use the Supervisor's immutable asset cache.
-- Exact-source plugin installs accept build approvals only after the space has stopped. Live installs that report pending keys now direct callers to create a fresh stopped-space plan (issue #28).
+- Exact-source plugin installs accept build approvals only after the space has stopped. Live installs that report pending keys now direct callers to create a fresh stopped-space plan. Invalid, unsafe, or duplicate keys do not count toward the 32-key reporting limit (issue #28).
 - Saving Home settings during background space resume no longer fails with a stale global revision: `settings.update` compares the Home settings digest the draft actually read, so a space status change does not block save while a concurrent settings write still conflicts.
 - Architecture docs now match the workbench 45-second state-stream watchdog: the portal counts only visible time, while the workbench counts wall-clock time from the moment the stream opens, including a hidden first handshake.
 - After a hidden workbench takes its first state snapshot and pauses the stream, visibility restore, a user interaction, or an explicit visibility recheck reopens it. If the host has shown the surface and the page still reports hidden, the workbench fails the state read terminally instead of staying on the first snapshot.
