@@ -549,6 +549,12 @@ function normalizePluginApplication(application: string | undefined): "applied" 
   return application === "applied" ? "applied" : "restart-required";
 }
 
+/**
+ * Execute and verify a change through the running child's plugin manager.
+ * Control only changes the child; Workbench maintenance also applies host-side
+ * XP compatibility. Its onWriteDispatched hook lets maintenance latch Home
+ * protection if settlement or read-back fails after a write.
+ */
 export async function runLivePlugin(
   client: ChildRemoteClient,
   home: string,
@@ -700,7 +706,7 @@ export async function runLivePlugin(
         requestIdPrefix,
         ...(control ? {
           pendingBuildsMessage: (pending: readonly string[]) =>
-            `The install reported build scripts awaiting approval: ${pending.join(", ")}. Plan plugin.live.install again with those exact keys in approvedBuilds.`,
+            `The install reported build scripts awaiting approval: ${pending.join(", ")}. Stop the space, then plan plugin.install with those exact keys in approvedBuilds on the package source.`,
         } : {}),
       });
       application = change.application ?? "?";

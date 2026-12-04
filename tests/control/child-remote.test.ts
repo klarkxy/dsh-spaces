@@ -22,7 +22,7 @@ import {
   runLivePlugin,
   type ChildRemotePorts,
 } from "../../src/adapters/node/supervisor/child-remote.ts";
-import { ControlPublicError } from "../../src/shared/control.ts";
+import { ControlPublicError, parseControlPlanInput } from "../../src/shared/control.ts";
 import type { WorkbenchJobContext } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
 import type { LivePlanRequest } from "../../src/adapters/node/supervisor/child-remote.ts";
 import {
@@ -432,14 +432,14 @@ test("plugin.live.install calls installBundle, waits the settlement and verifies
   const result = await runLivePlugin(client, process.cwd(), {
     kind: "plugin.live.install",
     spaceId: "space-alpha",
-    source: { npm: { packageName: "dsh-plugin-a", version: "1.2.3", approvedBuilds: ["dep@1.0.0"] } },
+    source: { npm: { packageName: "dsh-plugin-a", version: "1.2.3" } },
   } as LivePlanRequest, ctx);
 
   const install = fake.calls.find((row) => row.url.endsWith("/pluginManager/installBundle"))!;
   const options = install.body?.payload?.args?.options as Record<string, unknown>;
   assert.equal(install.body?.payload?.args?.spec, "dsh-plugin-a@1.2.3");
   assert.equal(options.saveExact, true);
-  assert.deepEqual(options.approvedBuilds, ["dep@1.0.0"]);
+  assert.equal(options.approvedBuilds, undefined);
   assert.ok(typeof options.requestId === "string" && options.requestId.startsWith("control-"));
   const wait = fake.calls.find((row) => row.url.endsWith("/pluginManager/waitForInstall"))!;
   assert.equal(wait.body?.payload?.args?.requestId, options.requestId);
@@ -491,7 +491,7 @@ test("plugin.live.install reports pending build keys instead of installing twice
   );
   assert.equal(error.code, "control/failed");
   assert.match(error.message, /dep@1\.0\.0/);
-  assert.match(error.message, /approvedBuilds/);
+  assert.match(error.message, /Stop the space, then plan plugin\.install with those exact keys in approvedBuilds on the package source/);
   assert.equal(fake.calls.length, 2, "installBundle + waitForInstall only: no retry and no second install");
   assert.ok(fake.calls.every((row) => !row.url.endsWith("/installBundle") || row === fake.calls[0]), "installBundle ran exactly once");
 });
@@ -687,10 +687,16 @@ test("runLivePlugin handles install, updatable upgrade, exact github spec, toggl
     );
     assert.equal(gitInstalled.application, "applied");
     assert.equal(writes, 1);
-    const controlInstalled = await runLivePlugin(client, home, {
-      kind: "plugin.live.install",
+    const plan = parseControlPlanInput({
+      op: "plugin.live.install",
       spaceId: "space-alpha",
-      source: { github: { owner: "org", repo: "repo", commit, path: "plugins/dsh-git-b", packageName: "dsh-git-b", approvedBuilds: ["dsh-git-b"] } },
+      params: { source: { github: { owner: "org", repo: "repo", commit, path: "plugins/dsh-git-b", packageName: "dsh-git-b" } } },
+    });
+    assert.ok(plan.op === "plugin.live.install");
+    const controlInstalled = await runLivePlugin(client, home, {
+      kind: plan.op,
+      spaceId: plan.spaceId,
+      source: plan.params.source,
     }, jobContext());
     assert.deepEqual(controlInstalled, gitInstalled);
     const installs = fake.calls.filter(row => row.url.endsWith("/pluginManager/installBundle")).slice(-2);
@@ -699,8 +705,8 @@ test("runLivePlugin handles install, updatable upgrade, exact github spec, toggl
       `github:org/repo#${commit}&path:/plugins/dsh-git-b`,
       `github:org/repo#${commit}&path:/plugins/dsh-git-b`,
     ]);
-    const wireOptions = args.map(arg => arg?.options as { requestId: string; approvedBuilds: string[] });
-    assert.deepEqual(wireOptions.map(option => option.approvedBuilds), [["dsh-git-b"], ["dsh-git-b"]]);
+    const wireOptions = args.map(arg => arg?.options as { requestId: string; approvedBuilds?: string[] });
+    assert.deepEqual(wireOptions.map(option => option.approvedBuilds), [["dsh-git-b"], undefined]);
     assert.match(wireOptions[0]!.requestId, /^workbench-/);
     assert.match(wireOptions[1]!.requestId, /^control-/);
 
