@@ -113,8 +113,8 @@ test("DOM: native settings creation entry is clickable and reveals its space", {
   const require = createRequire(join(playwrightRoot, "index.js"));
   const { chromium } = require("playwright") as { chromium: Parameters<typeof launchChromium>[0] };
   const browser = await launchChromium(chromium); t.after(() => browser.close());
-  const page = await browser.newPage({ locale: "zh-CN" });
   for (const source of ["main", "local"]) {
+    const page = await browser.newPage({ locale: "zh-CN" });
     await page.goto(supervisor.url);
     await page.getByRole("button", { name: "新建空间", exact: true }).click();
     const form = page.getByRole("dialog", { name: "创建空间", exact: true });
@@ -131,6 +131,7 @@ test("DOM: native settings creation entry is clickable and reveals its space", {
     await version.selectOption(source === 'local' ? '0.2.0-rc.2' : '0.2.1-rc.2');
     await form.getByRole("textbox", { name: "名称", exact: true }).fill("native-created");
     await form.getByRole("button", { name: "创建", exact: true }).click();
+    await page.waitForFunction(() => window.__WB_CALLS?.some(row => row.method === "submit"));
     // The created space is entered directly; the settings page releases it.
     await page.locator('iframe[data-space-id="alpha"][data-visible="true"]').waitFor({ state: "visible" });
     const commands = await page.evaluate(() => window.__WB_CALLS?.filter(row => row.method === "submit").map(row => row.arg));
@@ -155,6 +156,7 @@ test("DOM: native settings creation entry is clickable and reveals its space", {
     });
     assert.deepEqual(switched, { immediate: true, accepted: true, sameNode: true, extraViews: 0 });
     assert.equal(await draft.inputValue(), "warm-switch-draft");
+    await page.close();
   }
 });
 
