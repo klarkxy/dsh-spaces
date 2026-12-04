@@ -707,10 +707,13 @@ export async function runLivePlugin(
         ...(control ? {
           pendingBuildsError: (pending: readonly string[]) => {
             const pendingBuilds = publicPendingBuildKeys(pending);
+            const reason = "The install failed because build scripts were blocked.";
+            if (!pendingBuilds.length) return controlFailure(`${reason} No approvable keys were reported.`);
             const guidance = "Stop the space, wait for the stop to finish, then plan a new plugin.install with the reported approvedBuilds keys on the package source. A plugin.install plan created before the stop completes goes stale.";
-            return Object.assign(controlFailure(pendingBuilds.length
-              ? `${guidance} Build scripts awaiting approval: ${pendingBuilds.join(", ")}.`
-              : guidance), { pendingBuilds });
+            return Object.assign(
+              controlFailure(`${reason} ${guidance} Build scripts awaiting approval: ${pendingBuilds.join(", ")}.`),
+              { pendingBuilds },
+            );
           },
         } : {}),
       });

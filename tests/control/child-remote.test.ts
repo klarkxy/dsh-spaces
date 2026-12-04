@@ -505,12 +505,39 @@ test("plugin.live.install reports pending build keys instead of installing twice
   await jobs.whenIdle();
   const jobError = new WorkbenchJobStore({ home }).job(job.id).error;
   assert.ok(jobError);
-  assert.match(jobError.message, /^Stop the space, wait for the stop to finish, then plan a new plugin\.install with the reported approvedBuilds keys/);
+  assert.match(jobError.message, /^The install failed because build scripts were blocked\. Stop the space, wait for the stop to finish, then plan a new plugin\.install with the reported approvedBuilds keys/);
   assert.match(jobError.message, /A plugin\.install plan created before the stop completes goes stale/);
   assert.ok(!jobError.message.includes(pendingBuilds.at(-1)!));
   assert.deepEqual(jobError.pendingBuilds, pendingBuilds);
   assert.equal(fake.calls.length, 2, "installBundle + waitForInstall only: no retry and no second install");
   assert.ok(fake.calls.every((row) => !row.url.endsWith("/installBundle") || row === fake.calls[0]), "installBundle ran exactly once");
+});
+
+test("plugin.live.install reports blocked builds without approval guidance when no key is approvable", async () => {
+  const fake = await startFakeChild();
+  fake.answers.set("pluginManager/installBundle", {
+    ok: true,
+    value: {
+      changed: true, application: "failed", stage: "install", target: "dsh-plugin-a@1.2.3",
+      pendingBuilds: ["https://example.invalid/not-an-approval-key", "dep@*"],
+    },
+  });
+  fake.answers.set("pluginManager/waitForInstall", { ok: true, value: null });
+  const { client } = await clientFor(fake);
+  await assert.rejects(
+    () => runLivePlugin(client, process.cwd(), {
+      kind: "plugin.live.install",
+      spaceId: "space-alpha",
+      source: { npm: { packageName: "dsh-plugin-a", version: "1.2.3" } },
+    }, jobContext()),
+    (error) => {
+      assert.ok(error instanceof ControlPublicError);
+      assert.equal(error.code, "control/failed");
+      assert.equal(error.message, "The install failed because build scripts were blocked. No approvable keys were reported.");
+      assert.ok(!("pendingBuilds" in error));
+      return true;
+    },
+  );
 });
 
 test("plugin.live.update, entry and remove call their official methods and verify read-back", async () => {
