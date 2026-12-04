@@ -109,7 +109,7 @@ export function attachSurfaceBridge(controller: WorkbenchController, view: ViewH
     if (intent) {
       if (stopped || intent.requestId <= lastIntent) return;
       lastIntent = intent.requestId;
-      controller.recheckHiddenObservation(true);
+      controller.recheckHiddenObservation?.(true);
       // Only the native surface knows this intent, and only its settings page
       // may open the create dialog or space detail on top of it.
       if (!systemPage || page !== "settings") return;
@@ -124,7 +124,7 @@ export function attachSurfaceBridge(controller: WorkbenchController, view: ViewH
     if (!request || stopped || request.requestId <= lastRequest) return;
     lastRequest = request.requestId;
     pending = request; initiated = false; selecting = false;
-    controller.recheckHiddenObservation(true);
+    controller.recheckHiddenObservation?.(true);
     check();
   });
   const unsubscribe = controller.subscribe(check);
