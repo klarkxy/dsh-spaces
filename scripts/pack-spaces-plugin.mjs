@@ -30,6 +30,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { build } from "esbuild";
+import { load } from "js-yaml";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGIN_DIR = join(REPO, "packages", "plugin");
@@ -101,12 +102,13 @@ function pass(m) {
   console.log(`PASS  ${m}`);
 }
 
-function assertDistributionLogLevel() {
+async function assertDistributionLogLevel() {
   for (const file of [
     join(PLUGIN_DIR, "lib", "index.js"),
     join(PLUGIN_DIR, "lib", "supervisor", "index.js"),
   ]) {
-    if (!/DEFAULT_DIAGNOSTIC_LOG_LEVEL\s*=\s*(?:true\s*\?\s*)?"info"/.test(readFileSync(file, "utf8"))) {
+    const { DEFAULT_DIAGNOSTIC_LOG_LEVEL } = await import(pathToFileURL(file).href);
+    if (DEFAULT_DIAGNOSTIC_LOG_LEVEL !== "info") {
       throw new Error(`Package logging must default to info; rebuild with pnpm run pack:plugin: ${file}`);
     }
   }
@@ -356,7 +358,6 @@ function printAddCommand(pluginTgz) {
 }
 
 function preflightOnDisk() {
-  assertDistributionLogLevel();
   const pluginPkg = readPkg(PLUGIN_DIR);
   const viewPkg = readPkg(VIEW_DIR);
   const supervisorPkg = readPkg(SUPERVISOR_DIR);
@@ -382,10 +383,11 @@ function preflightOnDisk() {
   if (pluginPkg.exports?.["./space-control"] !== "./lib/space-control.js") {
     throw new Error(`packages/plugin must export ./space-control as ./lib/space-control.js, got ${String(pluginPkg.exports?.["./space-control"])}`);
   }
-  const patchText = readFileSync(join(PLUGIN_DIR, "cordis.patch.yml"), "utf8");
-  const controlRow = /id:\s*dsh-space-control\b[\s\S]*?name:\s*['"]([^'"]+)['"]/.exec(patchText);
-  if (controlRow?.[1] !== "dsh-spaces/space-control") {
-    throw new Error(`packages/plugin cordis.patch.yml must name dsh-space-control dsh-spaces/space-control, got ${controlRow?.[1] ?? "(row missing)"}`);
+  const patch = load(readFileSync(join(PLUGIN_DIR, "cordis.patch.yml"), "utf8"));
+  const inserts = Array.isArray(patch) ? patch.flatMap(operation => operation?.insert ?? []) : [];
+  const controlRow = inserts.findLast(row => row?.id === "dsh-space-control");
+  if (controlRow?.name !== "dsh-spaces/space-control") {
+    throw new Error(`packages/plugin cordis.patch.yml must name dsh-space-control dsh-spaces/space-control, got ${controlRow?.name ?? "(row missing)"}`);
   }
   if (supervisorPkg.private !== true) {
     throw new Error("@dsh-spaces/supervisor must stay private; the plugin tarball is the distribution unit");
@@ -441,6 +443,7 @@ async function main() {
   const preflightOnly = process.argv.includes("--preflight");
   const { pluginPkg, dest } = preflightOnDisk();
   const payload = await validateBuiltPayload();
+  await assertDistributionLogLevel();
   const nodeExe = process.execPath;
   const npmCli = resolveNpmCli(nodeExe);
   mkdirSync(dest, { recursive: true });

@@ -39,6 +39,7 @@
   - [x] D2c：view-bridge 归档改由构建期确定性生成并随组件组校验/分发，冷启动不再运行 `npm pack` 或下载私有 Node。
   - [x] D2d：诊断日志仍同步写入，但目录校验与归档修剪降为首次/轮换/失败后，减少逐行 syscall。
   - [x] D2e：CI pnpm store 改为稳定路径并缓存；保留根私有 wrapper、packages/plugin 与 hoisted 拓扑，因为 Git 根安装依赖根包 prepare/files 白名单且测试/官方 profile 布局依赖扁平 node_modules。
+  - [x] #30 验收收尾：Node 下限统一为 24.9.0，CI 加入 25.x；门户和 XP 测试运行完整脚本，包预检读取实际构建默认日志级别和解析后的 YAML；主分支 CI 日志确认 pnpm store 缓存已恢复。
 
 ## 2026-11-27 正常停机恢复与 Creator 死宿主回收
 

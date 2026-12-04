@@ -30,6 +30,7 @@ export {
   validateSupervisorComponentPayload,
 };
 export type { SupervisorCliOptions };
+export { DEFAULT_DIAGNOSTIC_LOG_LEVEL } from "../../../src/shared/diagnostic-log";
 
 /**
  * Node-only launch/attach entry. Paths stay on this process; they are never

@@ -36,7 +36,8 @@ function memoryStorage(): StorageLike {
 
 export function defaultStorage(): StorageLike {
   try {
-    if (typeof localStorage !== "undefined") return localStorage;
+    const storage = globalThis.localStorage;
+    if (typeof storage?.getItem === "function" && typeof storage.setItem === "function") return storage;
   } catch {
     /* ignore */
   }

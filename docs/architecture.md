@@ -152,7 +152,7 @@ Supervisor 用主空间绑定的 CLI 执行 `dsh --profile <main> --dump-config`
 
 Spaces 以同一构建的不可变组件组发行 Supervisor（含工作台浏览器 bundle）、宿主插件、view bridge 和运行时安装 worker。view-bridge 的 npm 形态归档在构建时写入 `lib/view-bridge.tgz` 并纳入组件摘要；冷启动直接使用该归档，不再运行 `npm pack` 或下载私有 Node。制品按版本与摘要校验，不混用不同构建。空间头像和品牌图是文件名带内容哈希的 WebP 静态文件（清单 `src/shared/static-assets.json`）：宿主 client 经宿主包资源路由 `/plugins/dsh-spaces/assets/…` 读取，工作台经 Supervisor 的 `/assets/…`（需会话 Cookie）读取，后者以 `public, max-age=31536000, immutable` 缓存。官方 Desktop rc.5 的包资源响应使用 `no-store`，所以 Desktop 品牌与固定栏头像内嵌于按需加载的宿主外壳。空间的 `icon` 字段仍保存 data URL，选中内置头像时才把对应文件转成 data URL 写入。宿主 client 不打包 zod，使用宿主共享模块表里的同一份。
 
-当前目标宿主和默认新空间运行时为 `@deepseek-ai/dsh` **0.2.2-rc.5**（Cordis 4.1.0、loader 1.1.0、schemastery 3.19）；普通空间最低运行时为 0.2.0-rc.2。宿主自身要求 Node ≥24.9；本项目 engines 为 Node 24.9+ 的 24.x 或 26.x，与宿主下限一致。宿主插件声明的 peer 范围为 `>=0.2.2-rc.5`；view bridge 运行在普通空间内，其 peer 仍接纳低至 0.2.0-rc.2 的空间运行时。升级指南未覆盖的接缝语义以版本锁定源码为准，不改变本产品的授权、隔离和失败政策。
+当前目标宿主和默认新空间运行时为 `@deepseek-ai/dsh` **0.2.2-rc.5**（Cordis 4.1.0、loader 1.1.0、schemastery 3.19）；普通空间最低运行时为 0.2.0-rc.2。宿主自身要求 Node ≥24.9；本项目 engines 为 Node ≥24.9.0，与宿主下限一致。宿主插件声明的 peer 范围为 `>=0.2.2-rc.5`；view bridge 运行在普通空间内，其 peer 仍接纳低至 0.2.0-rc.2 的空间运行时。升级指南未覆盖的接缝语义以版本锁定源码为准，不改变本产品的授权、隔离和失败政策。
 
 `@klarkxy/dsh-dev-index` 作为 canonical 行随宿主插件和 view bridge 的组合 patch 预装：主空间与每个 Web 子空间都获得该工具插件。
 

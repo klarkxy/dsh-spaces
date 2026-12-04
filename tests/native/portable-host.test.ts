@@ -23,29 +23,25 @@ const inventory = { serviceEpoch: epoch, managerId: "spaces-hub", spaces: [
   { id: "beta", displayName: "Beta", generation: 2, status: "stopped" },
 ] };
 
-test("repeated manager readiness does not resend a pending selection or extend its deadline", () => {
-  const html = renderPortalPage(audience);
-  const source = html.match(/<script>([\s\S]*)<\/script>/)![1]!;
-  const startup = source.lastIndexOf("\nvoid openStateStream();");
-  assert(startup > 0);
-  const sent: unknown[] = [];
-  const timerDelays: number[] = [];
-  let timers = 0;
-  new Script(source.slice(0, startup) + `
-    managerReady = true;
-    frame = { contentWindow: { postMessage: value => received.push(value) } };
-    managerView = { serviceEpoch: "${epoch}", spaceId: "spaces-hub", generation: 1, channel: "manager-view" };
-    pending = { requestId: 1, spaceId: "alpha" };
-    forwardSelection(); forwardSelection(); forwardSelection();
-    pending = { requestId: 2, spaceId: "beta" };
-    forwardSelection(); forwardSelection();
-  `).runInNewContext({ received: sent, AbortController,
-    location: { origin: parentOrigin },
-    window: { addEventListener() {} },
-    setTimeout: (fn: unknown, ms: number) => { timerDelays.push(ms); return ++timers; }, clearTimeout() {},
-  });
-  assert.deepEqual(sent.map(value => (value as { requestId: number }).requestId), [1, 2]);
-  assert.equal(timerDelays.filter(ms => ms === 35000).length, 2);
+test("repeated manager readiness does not resend a pending selection or extend its deadline", async () => {
+  const p = portalFixture();
+  await p.flush();
+  const viewReady = { state: "ready" };
+  const surfaceReady = { source: "dsh-spaces-surface", type: "ready" };
+  p.select("alpha", 1);
+  p.message(viewReady);
+  p.message(surfaceReady);
+  p.advance(1000);
+  p.message(viewReady);
+  p.message(surfaceReady);
+  assert.deepEqual(p.forwarded.map(message => message.requestId), [1]);
+  p.advance(34000);
+  assert.deepEqual(p.sent.filter(message => message.type === "selection-failed").map(message => message.requestId), [1]);
+
+  p.select("beta", 2);
+  p.message(viewReady);
+  p.message(surfaceReady);
+  assert.deepEqual(p.forwarded.map(message => message.requestId), [1, 2]);
 });
 
 test("host transport requires exact same-site origin, bounded channel, and closed fields", () => {

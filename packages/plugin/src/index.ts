@@ -1,4 +1,5 @@
 export { default, SpacesPlugin } from "./host/plugin";
+export { DEFAULT_DIAGNOSTIC_LOG_LEVEL } from "../../../src/shared/diagnostic-log";
 export {
   computeHostActivity,
   computeHostAttention,
