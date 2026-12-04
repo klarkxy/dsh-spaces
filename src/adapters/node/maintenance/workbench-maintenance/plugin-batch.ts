@@ -440,10 +440,8 @@ export class MaintenancePluginBatch {
           verb: "插件操作失败",
         });
         ctx.message(message);
-        // Only refusals before the write RPC reaches the child are deterministic;
-        // once a write RPC has been dispatched, any settlement or readback failure
-        // (including control/not-running if the child exits) stays workbench/failed
-        // so uncertainMaintenance latches Home maintenance protection.
+        // Unconfirmed settlement or readback after dispatch still latches Home maintenance.
+        const pendingBuilds = error instanceof PendingPluginBuildsError ? error.pendingBuilds : undefined;
         const errorCode = !writeDispatched && error instanceof ControlPublicError
           ? LIVE_REFUSAL_JOB_CODES[error.code] ?? "workbench/failed"
           : "workbench/failed";
@@ -455,8 +453,9 @@ export class MaintenancePluginBatch {
             stage,
             packageName,
             pluginAttribution: "known",
-            ...(error instanceof PendingPluginBuildsError ? { pendingBuilds: error.pendingBuilds } : {}),
+            ...(pendingBuilds ? { pendingBuilds } : {}),
           },
+          { spaceScoped: pendingBuilds !== undefined },
         );
       }
     }

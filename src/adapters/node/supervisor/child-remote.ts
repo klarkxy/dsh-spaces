@@ -707,8 +707,13 @@ export async function runLivePlugin(
         requestIdPrefix,
         pendingBuildsError: (pendingBuilds) => {
           const reason = "The install failed because build scripts were blocked.";
+          if (!control) {
+            return new PendingPluginBuildsError(
+              pendingBuilds.length ? reason : `${reason} No approvable keys were reported.`,
+              [...pendingBuilds],
+            );
+          }
           if (!pendingBuilds.length) return fail(`${reason} No approvable keys were reported.`);
-          if (!control) return new PendingPluginBuildsError(reason, [...pendingBuilds]);
           const guidance = "Stop the space, wait for the stop to finish, then plan a new plugin.install with the reported approvedBuilds keys on the package source. A plugin.install plan created before the stop completes goes stale.";
           return Object.assign(
             controlFailure(`${reason} ${guidance} Build scripts awaiting approval: ${pendingBuilds.join(", ")}.`),

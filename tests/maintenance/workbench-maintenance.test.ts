@@ -1447,44 +1447,73 @@ test("running plugin plans apply live without stopping, surface restart-required
   assert.deepEqual(removeResult?.restartRequiredSpaceIds, ["space-coding"]);
 });
 
-test("a running Workbench install records long pending build lists without overflowing the job message", async (t) => {
+test("a running Workbench install scopes reported pending builds without hiding an uncertain settlement", async (t) => {
   const pendingBuilds = Array.from({ length: 32 }, (_, index) => `@scope/${"build-dependency-".repeat(5)}${index}@1.0.0`);
   assert.ok(pendingBuilds.join(", ").length > 2000);
-  const { home, maintenance, state } = harness({
-    pluginLive: (input, ctx, options) => {
-      const client = new ChildRemoteClient({
-        statusOf: () => "running",
-        generationOf: () => 1,
-        spawned: () => true,
-        urlOf: () => undefined,
-        portOf: () => undefined,
-        currentServiceEpoch: () => "epoch-1",
-        fetch: globalThis.fetch,
-      }, input.spaceId, 1, "epoch-1");
-      t.mock.method(client, "call", async (method: string): Promise<unknown> => {
-        if (method === "pluginManager/installBundle") return { changed: true, application: "failed", pendingBuilds };
-        if (method === "pluginManager/waitForInstall") return null;
-        assert.fail(`Unexpected child method: ${method}`);
-      });
-      return runLivePlugin(client, home, input, ctx, options);
+  const cases = [
+    {
+      name: "32 approvable keys survive without overflowing the job message",
+      keys: pendingBuilds,
+      expectedKeys: pendingBuilds,
+      reason: /The install failed because build scripts were blocked\./,
+      malformed: false,
     },
-  });
-  const plan = await maintenance.preview({
-    kind: "plugin.install.spec",
-    spaceId: "space-coding",
-    source: { npm: { packageName: "dsh-outline", version: "1.2.3" } },
-  });
-  const jobs = new WorkbenchJobStore({ home });
-  const { id } = await jobs.submit({ kind: "plan.execute", planId: plan.id }, "req-pending-builds", (ctx) => maintenance.execute(plan.id, ctx));
-  await jobs.whenIdle();
+    {
+      name: "no approvable keys is still a settled failure",
+      keys: ["dep@*", "https://example.invalid/not-an-approval-key"],
+      expectedKeys: undefined,
+      reason: /The install failed because build scripts were blocked\. No approvable keys were reported\./,
+      malformed: false,
+    },
+    {
+      name: "malformed waitForInstall after dispatch still latches the Home",
+      keys: pendingBuilds,
+      expectedKeys: undefined,
+      reason: /waitForInstall returned a malformed result\./,
+      malformed: true,
+    },
+  ];
+  for (const scenario of cases) {
+    await t.test(scenario.name, async (t) => {
+      const { home, maintenance, state } = harness({
+        pluginLive: (input, ctx, options) => {
+          const client = new ChildRemoteClient({
+            statusOf: () => "running",
+            generationOf: () => 1,
+            spawned: () => true,
+            urlOf: () => undefined,
+            portOf: () => undefined,
+            currentServiceEpoch: () => "epoch-1",
+            fetch: globalThis.fetch,
+          }, input.spaceId, 1, "epoch-1");
+          const settled = { changed: true, application: "failed", pendingBuilds: scenario.keys };
+          t.mock.method(client, "call", async (method: string): Promise<unknown> => {
+            if (method === "pluginManager/installBundle") return settled;
+            if (method === "pluginManager/waitForInstall") return scenario.malformed ? {} : settled;
+            assert.fail(`Unexpected child method: ${method}`);
+          });
+          return runLivePlugin(client, home, input, ctx, options);
+        },
+      });
+      const plan = await maintenance.preview({
+        kind: "plugin.install.spec",
+        spaceId: "space-coding",
+        source: { npm: { packageName: "dsh-outline", version: "1.2.3" } },
+      });
+      const jobs = new WorkbenchJobStore({ home });
+      const { id } = await jobs.submit({ kind: "plan.execute", planId: plan.id }, "req-pending-builds", (ctx) => maintenance.execute(plan.id, ctx));
+      await jobs.whenIdle();
 
-  const job = new WorkbenchJobStore({ home }).job(id);
-  assert.equal(job.status, "failed");
-  assert.equal(job.error?.code, "workbench/failed");
-  assert.match(job.message, /The install failed because build scripts were blocked\./);
-  assert.match(job.error?.message ?? "", /The install failed because build scripts were blocked\./);
-  assert.deepEqual(job.error?.pendingBuilds, pendingBuilds);
-  assert.deepEqual(state.stopped, []);
+      const job = new WorkbenchJobStore({ home }).job(id);
+      assert.equal(job.status, "failed");
+      assert.equal(job.error?.code, "workbench/failed");
+      assert.match(job.message, scenario.reason);
+      assert.match(job.error?.message ?? "", scenario.reason);
+      assert.deepEqual(job.error?.pendingBuilds, scenario.expectedKeys);
+      assert.deepEqual(state.stopped, []);
+      assert.deepEqual(state.maintenance, scenario.malformed ? [true] : []);
+    });
+  }
 });
 
 test("a live plugin batch preserves completed, failed and unattempted space outcomes", async () => {
