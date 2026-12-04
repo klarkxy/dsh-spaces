@@ -1071,6 +1071,25 @@ for (const method of ["getItem", "setItem", "removeItem"] as const) {
   });
 }
 
+test("defaultStorage keeps saved preferences readable when the write probe exceeds quota", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  for (const quotaError of [new DOMException("Storage is full", "QuotaExceededError"), { code: 22 }, { code: 1014 }]) {
+    const storage = {
+      getItem: (key: string) => key === WORKBENCH_STORAGE_KEY ? '{"theme":"dark"}' : null,
+      setItem() { throw quotaError; },
+      removeItem() { assert.fail("the failed write did not create a probe key"); },
+    };
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+    try {
+      assert.equal(defaultStorage(), storage);
+      assert.equal(new WorkbenchController(fakeApi()).getSnapshot().theme, "dark");
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  }
+});
+
 test("defaultStorage removes its probe key or restores its previous value", () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   const map = new Map<string, string>();

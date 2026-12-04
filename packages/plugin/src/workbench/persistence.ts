@@ -41,7 +41,15 @@ export function defaultStorage(): StorageLike {
     if (typeof storage?.getItem === "function" && typeof storage.setItem === "function") {
       const previous = storage.getItem(STORAGE_PROBE_KEY);
       if (typeof storage.removeItem === "function") {
-        storage.setItem(STORAGE_PROBE_KEY, "");
+        try {
+          storage.setItem(STORAGE_PROBE_KEY, "");
+        } catch (error) {
+          if (error && typeof error === "object" && (
+            ("name" in error && error.name === "QuotaExceededError") ||
+            ("code" in error && (error.code === 22 || error.code === 1014))
+          )) return storage;
+          throw error;
+        }
         if (previous === null) storage.removeItem(STORAGE_PROBE_KEY);
         else storage.setItem(STORAGE_PROBE_KEY, previous);
       }
