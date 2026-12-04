@@ -1450,6 +1450,7 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
 
   const cleanups: Array<() => void> = [];
   let renderSlot: (() => unknown) | undefined;
+  let renderBrand: ((props: { size: number }) => unknown) | undefined;
   let beginCalls = 0;
   let directoryCalls = 0;
   let directoryFail = false;
@@ -1502,6 +1503,7 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
     inject: (_name: string, cb: () => void) => cb(),
     register: (options: { name: string; id?: string }, render: () => unknown) => {
       if (options.name === "shell.overlay" && options.id === "dsh-spaces-native-shell") renderSlot = render;
+      if (options.name === "sidebar.brand.mark") renderBrand = render as typeof renderBrand;
       return () => undefined;
     },
   };
@@ -1543,6 +1545,9 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
   const disposeApply = await applyClient(ctx as never);
   assert.equal(disposeApply, undefined);
   assert.ok(renderSlot);
+  assert.ok(renderBrand);
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  assert.match(renderToStaticMarkup(renderBrand({ size: 24 }) as import("react").ReactElement), /<img src="data:image\/webp;base64,[^"]+" width="24" height="24"/);
   assert.deepEqual(injected, [["remote"], ["remote.workbenchGuide"]]);
 
   const shellEl1 = renderSlot!() as { props: { children: { props: { controller: NativeHostController; onControllerChange: (n: NativeHostController) => void } } } };

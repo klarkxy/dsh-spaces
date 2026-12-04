@@ -24,7 +24,7 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 - The Desktop native space sidebar now receives the directory over a host-forwarded typert stream of the Supervisor SSE state instead of polling; a dropped or 45-second silent stream is a terminal failure (issue #29).
 - Host activity light polling now pauses while the page is hidden, clears any stale light, and reads once immediately when the page becomes visible again (issue #29).
 - Portal and bootstrap navigation stage records no longer pass through the guest console; the portal posts bounded batches to the Supervisor diagnostic log as `portal.nav-diag`, correlated by the native channel. Desktop selection-timeout details and client failure reports now carry only controller-side stages plus that channel (issue #29).
-- Space avatars and the brand mark no longer inline as base64 data URLs in the client bundles (issue #26): they ship as content-hashed immutable WebP assets served by the host package-asset route and the Supervisor `/assets/` route, the host client externalizes `zod` to the host platform module table, and a space's persisted `icon` keeps its existing `data:image/webp;base64` format (chosen avatars convert only when committed).
+- Space picker avatars and the Web brand mark ship as content-hashed WebP assets (issue #26), served by the host package-asset route or the Supervisor `/assets/` route. The host client externalizes `zod` to the host platform module table, and a space's persisted `icon` keeps its existing `data:image/webp;base64` format (chosen avatars convert only when committed).
 - The Spaces host shell is loaded on demand; embedded chat and workspace views that skip the shell no longer download or evaluate it (issue #26).
 - User interface text now lives in one typed catalog system shared by the Supervisor, workbench, host shells and plugin metadata; plugin locale JSON is generated from that catalog and checked in tests (issue #29).
 - The workbench now follows the system or browser language unless a language was explicitly chosen; explicit Home and per-browser language choices still win (issue #29).
@@ -49,6 +49,8 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 - Each space button in the Desktop, portable host, and Workbench sidebar rails now shows its own activity glow (static green when a task is running, breathing yellow when a tool approval or `ask_user_question` card waits for the user, with yellow overriding green and unknown/idle showing no light). Main-host state comes from the read-only `workbenchGuide/hostActivity` remote on trusted main hosts, and child spaces project `working` alongside `attention` from view-bridge IPC without drawing any full-screen or rail-bar glow.
 
 ### Fixed
+
+- Desktop shows the Spaces brand and pinned rail avatar without requesting them from the DSH Desktop package server, which serves these images with `no-store` (issue #26). The avatar picker continues to use the Supervisor's immutable asset cache.
 
 - Saving Home settings during background space resume no longer fails with a stale global revision: `settings.update` compares the Home settings digest the draft actually read, so a space status change does not block save while a concurrent settings write still conflicts.
 - Architecture docs now match the workbench 45-second state-stream watchdog: the portal counts only visible time, while the workbench counts wall-clock time from the moment the stream opens, including a hidden first handshake.

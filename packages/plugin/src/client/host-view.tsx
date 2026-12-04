@@ -16,10 +16,12 @@ import { WebHostController } from "./ui/web-host-controller";
 import { hostTexts } from "./ui/host-texts";
 import type { UiLocale } from "../../../../src/shared/i18n/locale";
 import { publicGuideDetail } from "./guide-detail";
+import { SpacesBrandMark } from "./branding";
 import { SpacesPanelIcon } from "./icon";
 import type { WorkbenchGuideApi } from "../types";
 import type { PortalSnapshot } from "../../../../src/shared/space-host";
 import { publicWorkbenchErrorMessage } from "../../../../src/shared/workbench-errors";
+import { DESKTOP_BRAND_IMAGE_URL } from "../../../../src/shared/brand-artwork";
 import { setStaticAssetResolver } from "../../../../src/shared/static-asset-url";
 import { TYPERT_REMOTE } from "../typert.remote-client";
 import { createWorkbenchGuideRemote, WorkbenchRemoteError } from "./workbench-remote";
@@ -29,8 +31,7 @@ export const SPACES_PANEL_ID = "dsh-spaces";
 export const SPACES_PANEL_LABEL = "Workbench";
 
 /* The host module wrapper passes the module loader's require as the factory
-   argument; esbuild keeps a bare require reference verbatim in CJS output, and
-   the host package-asset route serves plugins/dsh-spaces/assets immutably. */
+   argument; esbuild keeps a bare require reference verbatim in CJS output. */
 declare const require: { asset(path: string): string };
 if (typeof require !== "undefined" && typeof require.asset === "function") {
   setStaticAssetResolver(file => require.asset(`plugins/dsh-spaces/assets/${file}`));
@@ -72,6 +73,10 @@ export async function mountHostView(ctx: Context, connection: ConnectionHandle):
     ctx.effect(() => async () => {
       await native.dispose();
     });
+    ctx.slots.inject("sidebar.brand.mark", () => ctx.slots.register(
+      { name: "sidebar.brand.mark", priority: -1 }, ({ size }) =>
+        createElement(SpacesBrandMark, { size, src: DESKTOP_BRAND_IMAGE_URL }),
+    ));
     return;
   }
   const host = new WebHostController(guide);

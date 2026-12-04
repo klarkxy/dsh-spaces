@@ -4,8 +4,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { SPACE_AVATARS, DESKTOP_AVATAR_FILE, defaultSpaceAvatar } from "../../src/shared/space-avatars.ts";
-import { BRAND_IMAGE_FILE } from "../../src/shared/brand-artwork.ts";
+import { SPACE_AVATARS, DESKTOP_AVATAR_FILE, DESKTOP_AVATAR_URL, defaultSpaceAvatar } from "../../src/shared/space-avatars.ts";
+import { BRAND_IMAGE_FILE, DESKTOP_BRAND_IMAGE_URL } from "../../src/shared/brand-artwork.ts";
 import { setStaticAssetResolver, staticAssetUrl } from "../../src/shared/static-asset-url.ts";
 import { avatarDataUrl } from "../../src/shared/avatar-data-url.ts";
 import { sanitizeSpaceIcon } from "../../src/shared/space-icon.ts";
@@ -69,6 +69,11 @@ test("20 unique avatar assets carry their SHA-1 content hash in the file name", 
     assert.ok(manifest.has(file), `static-assets.json lists ${file}`);
   }
   assert.equal(manifest.size, 22);
+});
+
+test("inline Desktop artwork matches the packaged WebPs", () => {
+  assert.equal(DESKTOP_AVATAR_URL, dataUrlFor(DESKTOP_AVATAR_FILE));
+  assert.equal(DESKTOP_BRAND_IMAGE_URL, dataUrlFor(BRAND_IMAGE_FILE));
 });
 import "../support/static-assets";
 
