@@ -399,6 +399,16 @@ test("pack preflight validates the final space-control entry in Cordis patch ord
   await assert.doesNotReject(() => assertSpaceControlPatch([insertion, { id, name: "unrelated" }]));
 });
 
+test("pack preflight rejects malformed operations even when space-control would otherwise mount", async () => {
+  const row = { id: "dsh-space-control", name: "dsh-spaces/space-control" };
+  for (const invalid of ["invalid", 42, false, null, []]) {
+    await assert.rejects(() => assertSpaceControlPatch([{ insert: [row] }, invalid]), /patch operation 2 must be a mapping/);
+  }
+  await assert.rejects(() => assertSpaceControlPatch([
+    { insert: [row, { id: "group", name: "cordis:group", group: true, config: [null] }] },
+  ]), /inserted entries must be mappings/);
+});
+
 test("pack preflight counts nested space-control only in surviving Cordis groups", async () => {
   const row = { id: "dsh-space-control", name: "dsh-spaces/space-control" };
   const parent = { id: "parent", name: "cordis:group", group: true, config: [row] };

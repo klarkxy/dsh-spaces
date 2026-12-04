@@ -366,10 +366,24 @@ async function assertSpaceControlPatch(patch) {
   const id = "dsh-space-control";
   const name = "dsh-spaces/space-control";
   if (!Array.isArray(patch)) throw new Error(`${file} must contain an array of patch operations`);
-  for (const operation of patch) {
-    if (Object.hasOwn(operation ?? {}, "insert") && !Array.isArray(operation.insert)) {
+  const isMapping = value => {
+    if (!value || typeof value !== "object") return false;
+    const prototype = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+  };
+  const assertInsertedRows = (rows) => {
+    for (const row of rows) {
+      if (!isMapping(row)) throw new Error(`${file} inserted entries must be mappings`);
+      if (row.group && Array.isArray(row.config)) assertInsertedRows(row.config);
+    }
+  };
+  for (const [index, operation] of patch.entries()) {
+    if (!isMapping(operation)) throw new Error(`${file} patch operation ${index + 1} must be a mapping`);
+    if (!Object.hasOwn(operation, "insert")) continue;
+    if (!Array.isArray(operation.insert)) {
       throw new Error(`${file} insert must be an array`);
     }
+    assertInsertedRows(operation.insert);
   }
   const ctx = new Context();
   try {
