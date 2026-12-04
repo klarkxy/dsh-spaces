@@ -1251,9 +1251,12 @@ function publicJobSummary(job: WorkbenchJob): ControlJobSummary {
     updatedAt: job.updatedAt,
     affectedSpaceIds: [...job.affectedSpaceIds],
     ...(job.error
-      ? { error: { code: job.error.code, message: redactPublicReason(sanitizeLogText(job.error.message)) } }
+      ? { error: {
+          code: job.error.code,
+          message: redactPublicReason(sanitizeLogText(job.error.message)),
+          ...(job.error.pendingBuilds ? { pendingBuilds: job.error.pendingBuilds } : {}),
+        } }
       : {}),
   };
 }
-
 

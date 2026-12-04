@@ -37,6 +37,7 @@ export interface WorkbenchFailureContext {
 export interface WorkbenchJobErrorInfo extends WorkbenchFailureContext {
   code: string;
   message: string;
+  pendingBuilds?: string[];
 }
 
 export function formatWorkbenchFailure(input: {

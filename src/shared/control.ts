@@ -11,7 +11,7 @@
  * accepts only the issued control scope as its Bearer token.
  */
 import type { DiagnosticLogEntry, ConfigBackupMeta } from './diagnostics';
-import type { WorkbenchJob, WorkbenchRuntime } from './workbench';
+import type { WorkbenchJob, WorkbenchJobErrorInfo, WorkbenchRuntime } from './workbench';
 import type { PluginSourceSpec, ExactPluginSource } from './plugin-source';
 import { PluginSourceError, parsePluginPackageName, parsePluginSource } from './plugin-source';
 import { isExactRuntimeVersion } from './runtime';
@@ -207,7 +207,7 @@ export interface ControlJobSummary {
   message: string;
   updatedAt: string;
   affectedSpaceIds: string[];
-  error?: { code: string; message: string };
+  error?: Pick<WorkbenchJobErrorInfo, 'code' | 'message' | 'pendingBuilds'>;
 }
 
 export interface ControlOverviewResult {

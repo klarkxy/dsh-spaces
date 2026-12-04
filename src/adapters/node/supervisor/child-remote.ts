@@ -41,7 +41,7 @@ import {
   type ControlInspectLive,
 } from "../../../shared/control";
 import type { WorkbenchJobStep, WorkbenchPlanRequest } from "../../../shared/workbench";
-import { parsePluginSource, PluginSourceError, type ExactPluginSource } from "../../../shared/plugin-source";
+import { parsePluginSource, PluginSourceError, publicPendingBuildKeys, type ExactPluginSource } from "../../../shared/plugin-source";
 import { PROTECTED_PLUGIN_PACKAGES } from "../../../shared/types";
 import { FULL_SPACES_PACKAGE, isFullSpacesManagerSpec } from "../../../shared/plugin-spec";
 import { installSpecFor } from "../products/plugin-exact-source";
@@ -705,8 +705,13 @@ export async function runLivePlugin(
         approvedBuilds: operation.approvedBuilds,
         requestIdPrefix,
         ...(control ? {
-          pendingBuildsMessage: (pending: readonly string[]) =>
-            `Build scripts awaiting approval: ${pending.join(", ")}. Wait until the space has stopped, then create a new plugin.install plan with those exact keys in approvedBuilds on the package source. A plugin.install plan created before the stop completes goes stale.`,
+          pendingBuildsError: (pending: readonly string[]) => {
+            const pendingBuilds = publicPendingBuildKeys(pending);
+            const guidance = "Stop the space, wait for the stop to finish, then plan a new plugin.install with the reported approvedBuilds keys on the package source. A plugin.install plan created before the stop completes goes stale.";
+            return Object.assign(controlFailure(pendingBuilds.length
+              ? `${guidance} Build scripts awaiting approval: ${pendingBuilds.join(", ")}.`
+              : guidance), { pendingBuilds });
+          },
         } : {}),
       });
       application = change.application ?? "?";
