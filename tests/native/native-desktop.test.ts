@@ -5,6 +5,7 @@ import { setImmediate as tick } from "node:timers/promises";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Context } from "@deepseek-ai/cordis";
 import { parseNativeSpaceHash, nativePortalFailureHash, parseNativePortalFailureHash, portalFailureDetail,
   PORTAL_FAILURE_REASONS, PORTAL_FAILURE_CODES, NATIVE_PORTAL_FAILURE_HASH_LIMIT, parseNativeCreateIntent,
   parseNativeDetailIntent,
@@ -1499,6 +1500,8 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
   let mounts = 0;
   let unmounts = 0;
   const injected: string[][] = [];
+  const fiber = new Context().fiber;
+  let disposeOnRemoteMount = false;
   const slots = {
     inject: (_name: string, cb: () => void) => cb(),
     register: (options: { name: string; id?: string }, render: () => unknown) => {
@@ -1512,18 +1515,21 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
     if (cleanup) cleanups.push(cleanup);
   };
   const ctx = {
+    fiber,
     get: () => ({ rpc: { call: async (_ch: string, endpoint: string) => rpcAnswer(endpoint) } }),
     effect,
     slots,
     inject: (keys: string[], cb: (inner: unknown) => unknown) => {
       injected.push([...keys]);
       const inner = {
+        fiber,
         effect,
         slots,
         remote: {
           $mount: async (contribution: unknown) => {
             mounts += 1;
             assert.equal((contribution as { package?: string }).package, "dsh-spaces");
+            if (disposeOnRemoteMount) fiber.uid = null;
             return async () => { unmounts += 1; };
           },
           workbenchGuide: { observePresentation },
@@ -1531,6 +1537,7 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
         inject: (innerKeys: string[], innerCb: (ctx: unknown) => unknown) => {
           injected.push([...innerKeys]);
           const result = innerCb({
+            fiber,
             effect,
             slots,
             remote: { workbenchGuide: { observePresentation } },
@@ -1595,6 +1602,13 @@ test("apply mounts native Desktop shell with slot remount, onControllerChange, a
   assert.equal(c4.disposedBeforeTerminal, true, "ctx.effect disposal stops the latest active controller");
   assert.equal(mounts, 1);
   assert.equal(unmounts, 1);
+  disposeOnRemoteMount = true;
+  renderSlot = undefined;
+  renderBrand = undefined;
+  await applyClient(ctx as never);
+  assert.equal(renderSlot, undefined, "disposing while mounting the Remote prevents the native overlay from registering");
+  assert.equal(renderBrand, undefined);
+  assert.equal(unmounts, 2, "the already-mounted Remote is released");
 });
 
 test("apply does not mount the typert stream Remote outside the native Desktop branch", async () => {
@@ -1603,6 +1617,7 @@ test("apply does not mount the typert stream Remote outside the native Desktop b
     register: () => () => undefined,
   };
   const ctx = {
+    fiber: new Context().fiber,
     get: () => ({ rpc: { call: async () => { throw new Error("not used"); } } }),
     effect: () => undefined,
     slots,

@@ -2,10 +2,12 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import { readViewHint } from "../../../view-bridge/src/env";
 import { isHomeView } from "./home-view";
+import { hostScopeActive } from "./host-scope";
 import { readHostHint } from "./workbench-remote";
 
 declare const __DSH_SPACES_CLIENT_CHUNK__: string | undefined;
-declare const require: { async(path: string): Promise<typeof import("./host-view")> };
+declare const __DSH_SPACES_CLIENT_CHUNK_REVISION__: string;
+declare const require: { async(path: string): Promise<typeof import("./host-view") & { revision: string }> };
 
 export const inject = ["slots", "connection"];
 
@@ -22,8 +24,20 @@ export async function apply(ctx: Context): Promise<void> {
   if (hint?.role === "manager") return;
   if (embedded && readViewHint()) return;
   const connection: ConnectionHandle = ctx.get("connection");
-  const { mountHostView } = typeof __DSH_SPACES_CLIENT_CHUNK__ === "undefined"
-    ? await import("./host-view")
-    : await require.async(__DSH_SPACES_CLIENT_CHUNK__);
-  await mountHostView(ctx, connection);
+  let hostView: typeof import("./host-view");
+  try {
+    if (typeof __DSH_SPACES_CLIENT_CHUNK__ === "undefined") {
+      hostView = await import("./host-view");
+    } else {
+      const chunk = await require.async(__DSH_SPACES_CLIENT_CHUNK__);
+      if (!hostScopeActive(ctx)) return;
+      if (chunk.revision !== __DSH_SPACES_CLIENT_CHUNK_REVISION__) throw new Error("Spaces host chunk does not match the client entry");
+      hostView = chunk;
+    }
+  } catch (error) {
+    ctx.logger.error("Could not load the Spaces host shell", error);
+    throw error;
+  }
+  if (!hostScopeActive(ctx)) return;
+  await hostView.mountHostView(ctx, connection);
 }

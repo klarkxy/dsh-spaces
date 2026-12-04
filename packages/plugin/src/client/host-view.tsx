@@ -16,6 +16,7 @@ import { WebHostController } from "./ui/web-host-controller";
 import { hostTexts } from "./ui/host-texts";
 import type { UiLocale } from "../../../../src/shared/i18n/locale";
 import { publicGuideDetail } from "./guide-detail";
+import { hostScopeActive } from "./host-scope";
 import { SpacesBrandMark } from "./branding";
 import { SpacesPanelIcon } from "./icon";
 import type { WorkbenchGuideApi } from "../types";
@@ -33,11 +34,11 @@ export const SPACES_PANEL_LABEL = "Workbench";
 /* The host module wrapper passes the module loader's require as the factory
    argument; esbuild keeps a bare require reference verbatim in CJS output. */
 declare const require: { asset(path: string): string };
-if (typeof require !== "undefined" && typeof require.asset === "function") {
-  setStaticAssetResolver(file => require.asset(`plugins/dsh-spaces/assets/${file}`));
-}
-
 export async function mountHostView(ctx: Context, connection: ConnectionHandle): Promise<void> {
+  if (!hostScopeActive(ctx)) return;
+  if (typeof require !== "undefined" && typeof require.asset === "function") {
+    setStaticAssetResolver(file => require.asset(`plugins/dsh-spaces/assets/${file}`));
+  }
   const guide = createWorkbenchGuideRemote(connection);
   const nativeBridge = desktopBrowserBridge();
   if (nativeBridge) {
@@ -45,7 +46,12 @@ export async function mountHostView(ctx: Context, connection: ConnectionHandle):
     let mountedGuide: { dispose(): Promise<void> } | undefined;
     const native = ctx.inject(["remote"], async (remoteCtx) => {
       unmountRemote = await remoteCtx.remote.$mount(TYPERT_REMOTE);
+      if (!hostScopeActive(ctx) || !hostScopeActive(remoteCtx)) {
+        await unmountRemote();
+        return;
+      }
       mountedGuide = remoteCtx.inject(["remote.workbenchGuide"], inner => {
+        if (!hostScopeActive(ctx) || !hostScopeActive(inner)) return;
         const streamed: WorkbenchGuideApi = {
           ...guide,
           observePresentation: signal => observePresentationStream(inner.remote.workbenchGuide, signal),
@@ -69,6 +75,10 @@ export async function mountHostView(ctx: Context, connection: ConnectionHandle):
     } catch (error) {
       await native.dispose();
       throw error;
+    }
+    if (!hostScopeActive(ctx)) {
+      await native.dispose();
+      return;
     }
     ctx.effect(() => async () => {
       await native.dispose();

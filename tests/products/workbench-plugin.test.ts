@@ -1182,6 +1182,7 @@ test("client apply keeps root ownership for non-manager hosts and no-ops for a l
   assert.equal(manifest.dsh?.client?.inject?.includes("@deepseek-ai/dsh-api-remotes"), false);
   const registrations: Array<{ name: string; id?: string; key?: string }> = [];
   const ctx = {
+    fiber: new Context().fiber,
     get: () => ({ rpc: { call: async () => ({ ok: true, value: {} }) } }),
     slots: {
       inject(name: string, callback: () => void) {
@@ -1218,14 +1219,22 @@ test("built client requests the host chunk only for views that mount it", async 
   if (!existsSync(entry)) return t.skip("run the plugin build first");
   const entryJs = readFileSync(entry, "utf8");
   const chunkJs = readFileSync(chunk, "utf8");
-  for (const view of ["home", "manager", "embedded", "host"]) {
+  const revision = chunkJs.match(/return Object\.assign\(module\.exports,\{revision:"([a-f0-9]{64})"\}\)/)?.[1];
+  assert.ok(revision);
+  assert.ok(entryJs.includes(revision));
+  for (const view of ["home", "manager", "embedded", "host", "disposed", "stale", "load-failure"]) {
     const requested: string[] = [];
     const registered: string[] = [];
     let mounts = 0;
+    const fiber = { uid: 1 as number | null, state: 1 };
+    const errors: unknown[][] = [];
+    const loadError = new Error("client-modules: bundle script failed to load");
     const require = Object.assign(() => assert.fail("entry must not require host modules"), {
       async: async (name: string) => {
         requested.push(name);
-        return { mountHostView: () => { mounts++; } };
+        if (view === "load-failure") throw loadError;
+        if (view === "disposed") fiber.uid = null;
+        return { revision: view === "stale" ? "old" : revision, mountHostView: () => { mounts++; } };
       },
     });
     let client: { apply(ctx: object): Promise<void> } | undefined;
@@ -1240,7 +1249,7 @@ test("built client requests the host chunk only for views that mount it", async 
         },
       },
     };
-    if (view === "host" || view === "manager") window.parent = window;
+    if (view !== "embedded") window.parent = window;
     runInNewContext(entryJs, {
       window, URL,
       __DSH_SPACES_HOST__: { role: view === "manager" ? "manager" : "workspace", unavailable: false },
@@ -1251,12 +1260,23 @@ test("built client requests the host chunk only for views that mount it", async 
     });
     assert.ok(client);
     assert.deepEqual(requested, [], view);
-    await client.apply({ get: () => ({}) });
+    const apply = client.apply({ fiber, get: () => ({}), logger: { error: (...args: unknown[]) => errors.push(args) } });
+    if (view === "stale" || view === "load-failure") {
+      await assert.rejects(apply, view === "stale" ? /does not match the client entry/ : loadError);
+      assert.equal(errors.length, 1);
+      assert.equal(mounts, 0);
+      assert.deepEqual(requested, ["./client.host.js"]);
+      continue;
+    }
+    await apply;
     if (view === "host") {
       runInNewContext(chunkJs, { window });
       assert.deepEqual(requested, registered.map(name => `./${name}`));
       assert.deepEqual(registered, ["client.host.js"]);
       assert.equal(mounts, 1);
+    } else if (view === "disposed") {
+      assert.deepEqual(requested, ["./client.host.js"]);
+      assert.equal(mounts, 0);
     } else {
       assert.deepEqual(requested, [], view);
       assert.equal(mounts, 0, view);
