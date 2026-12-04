@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
 import { Context } from "@deepseek-ai/cordis";
 import { remoteMethods, RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import {
@@ -63,7 +64,8 @@ import {
   WORKBENCH_REMOTE_CODES,
 } from "../../src/shared/workbench-errors.ts";
 import { createHttpWorkbenchApi } from "../../packages/plugin/src/workbench/http-api.ts";
-import { apply as applyClient, inject as clientInject, GuidePanelView, ReturnToWorkbenchPanel } from "../../packages/plugin/src/client/index.tsx";
+import { apply as applyClient, inject as clientInject } from "../../packages/plugin/src/client/index.tsx";
+import { GuidePanelView, ReturnToWorkbenchPanel } from "../../packages/plugin/src/client/host-view.tsx";
 import { isHomeView } from "../../packages/plugin/src/client/home-view.ts";
 import { en as HOST_EN } from "../../src/shared/i18n/catalog/host.ts";
 import { createElement } from "react";
@@ -1171,7 +1173,7 @@ test("known public workbench codes round-trip a redacted reason; unknown errors 
   });
 });
 
-test("client apply keeps root ownership for non-manager hosts and no-ops for a legacy manager", () => {
+test("client apply keeps root ownership for non-manager hosts and no-ops for a legacy manager", async () => {
   assert.deepEqual(clientInject, ["slots", "connection"]);
   const manifest = JSON.parse(readFileSync(new URL("../../packages/plugin/package.json", import.meta.url), "utf8")) as {
     dsh?: { client?: { inject?: string[] } };
@@ -1191,7 +1193,7 @@ test("client apply keeps root ownership for non-manager hosts and no-ops for a l
     },
     inject() { throw new Error("web apply must not wait for remote"); },
   };
-  applyClient(ctx as never);
+  await applyClient(ctx as never);
   assert.equal(registrations.some((row) => row.name === "root"), false);
   assert.ok(registrations.some((row) => row.name === "shell.overlay" && row.id === "dsh-spaces-host-shell"));
   assert.ok(registrations.some((row) => row.name === "sidebar.panellist" && row.id === "dsh-spaces"));
@@ -1202,10 +1204,62 @@ test("client apply keeps root ownership for non-manager hosts and no-ops for a l
   registrations.length = 0;
   (globalThis as { __DSH_SPACES_HOST__?: unknown }).__DSH_SPACES_HOST__ = { role: "manager", unavailable: false };
   try {
-    applyClient(ctx as never);
+    await applyClient(ctx as never);
     assert.deepEqual(registrations, []);
   } finally {
     delete (globalThis as { __DSH_SPACES_HOST__?: unknown }).__DSH_SPACES_HOST__;
+  }
+});
+
+test("built client requests the host chunk only for views that mount it", async t => {
+  const entry = new URL("../../packages/plugin/lib/client.js", import.meta.url);
+  const chunk = new URL("./client.host.js", entry);
+  if (!existsSync(entry)) return t.skip("run the plugin build first");
+  const entryJs = readFileSync(entry, "utf8");
+  const chunkJs = readFileSync(chunk, "utf8");
+  for (const view of ["home", "manager", "embedded", "host"]) {
+    const requested: string[] = [];
+    const registered: string[] = [];
+    let mounts = 0;
+    const require = Object.assign(() => assert.fail("entry must not require host modules"), {
+      async: async (name: string) => {
+        requested.push(name);
+        return { mountHostView: () => { mounts++; } };
+      },
+    });
+    let client: { apply(ctx: object): Promise<void> } | undefined;
+    const window = {
+      location: { href: `http://127.0.0.1/${view === "home" ? "?dsh-spaces-home=1" : ""}` },
+      parent: {} as object,
+      __ModuleLoader__: {
+        load(module: { id: string; chunk?: string; factory(load: typeof require): typeof client }) {
+          assert.equal(module.id, "dsh-spaces");
+          if (module.chunk) registered.push(module.chunk);
+          else client = module.factory(require);
+        },
+      },
+    };
+    if (view === "host" || view === "manager") window.parent = window;
+    runInNewContext(entryJs, {
+      window, URL,
+      __DSH_SPACES_HOST__: { role: view === "manager" ? "manager" : "workspace", unavailable: false },
+      __DSH_SPACES_VIEW__: view === "embedded" ? {
+        parentOrigin: "http://127.0.0.1:3010", spaceId: "coding", generation: 1,
+        channel: "test", serviceEpoch: "a".repeat(64),
+      } : undefined,
+    });
+    assert.ok(client);
+    assert.deepEqual(requested, [], view);
+    await client.apply({ get: () => ({}) });
+    if (view === "host") {
+      runInNewContext(chunkJs, { window });
+      assert.deepEqual(requested, registered.map(name => `./${name}`));
+      assert.deepEqual(registered, ["client.host.js"]);
+      assert.equal(mounts, 1);
+    } else {
+      assert.deepEqual(requested, [], view);
+      assert.equal(mounts, 0, view);
+    }
   }
 });
 
@@ -1974,7 +2028,7 @@ test("removing a loaded ordinary profile never turns a query into a cold start",
 });
 
 
-test("native home keeps the manager origin and a legacy manager registers no slots", () => {
+test("native home keeps the manager origin and a legacy manager registers no slots", async () => {
   const href = "http://127.0.0.1:3100/?existing=1&dsh-spaces-home=1#chat";
   assert.equal(isHomeView(href), true);
   assert.equal(isHomeView("http://127.0.0.1:3100/"), false);
@@ -1984,7 +2038,7 @@ test("native home keeps the manager origin and a legacy manager registers no slo
   Object.defineProperty(globalThis, "__DSH_SPACES_HOST__", { configurable: true, value: { role: "manager", unavailable: false } });
   const slots: string[] = [];
   try {
-    applyClient({
+    await applyClient({
       get: () => ({}),
       slots: {
         inject: (name: string, callback: () => void) => { slots.push(name); callback(); },

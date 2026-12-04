@@ -744,7 +744,7 @@ test("DOM: mountNativeHostOverlay handles slot unmount/remount, same-commit key 
       contents: `
         import React, { useEffect, useState } from "react";
         import { createRoot } from "react-dom/client";
-        import { mountNativeHostOverlay } from "./packages/plugin/src/client/index.tsx";
+        import { mountNativeHostOverlay } from "./packages/plugin/src/client/host-view.tsx";
         import { setStaticAssetResolver } from "./src/shared/static-asset-url";
         setStaticAssetResolver((file: string) => "/assets/" + file);
         import { presentationStreamFromRead } from "./tests/helpers/presentation-stream.ts";

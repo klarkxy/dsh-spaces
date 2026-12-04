@@ -52,6 +52,7 @@ const PLUGIN_REQUIRED = [
   "locale/zh.json",
   "lib/index.js",
   "lib/client.js",
+  "lib/client.host.js",
   "lib/typert.host.js",
   "lib/typert.remote-client.js",
   "lib/supervisor/index.js",

@@ -31,6 +31,7 @@
   - [x] D2b-2：维护服务六层继承改为组合，`WorkbenchMaintenance` 公有 API 与执行语义不变；维护用例与 recovery 通过，满载目标命令中三例网络夹具/端口分配计时敏感失败单独运行通过。
   - [x] D2f：#30 客户端 `WorkbenchController`（工作台 store）九层单线链改为组合（`WorkbenchContext` + 八个协作者 + facade），公有 API 不变。
   - [x] D4：#26 余项与宿主升级（用户决定）：主插件要求宿主 DSH ≥0.2.2-rc.5，默认新空间运行时同为 rc.5（子空间最低仍 0.2.0-rc.2）；host client 改用宿主共享的 zod，头像与品牌图改为内容哈希命名的静态文件，由宿主包资源路由与 Supervisor `/assets/` 以 immutable 缓存提供，空间 icon 仍存 data URL。顺带修复安装 worker 线程内 Windows 环境变量大小写敏感导致 ZIP 解压找不到 `SystemRoot`。真实 Desktop 待验。
+  - [x] #26：宿主外壳按需加载，提前退出的嵌入视图不再下载外壳代码。
   - [x] #27 Supervisor 冷启动实测（分发构建、隔离 Home、Windows/Node 26.10）：启动到管理端点就绪 380–460 ms，其中 Node 自身启动约 85 ms。
   - [x] D2c：view-bridge 归档改由构建期确定性生成并随组件组校验/分发，冷启动不再运行 `npm pack` 或下载私有 Node。
   - [x] D2d：诊断日志仍同步写入，但目录校验与归档修剪降为首次/轮换/失败后，减少逐行 syscall。
