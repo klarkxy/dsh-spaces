@@ -51,6 +51,7 @@ import { redactCredentials, redactPublicReason } from "../../../shared/public-re
 import { sanitizeLogText } from "../diagnostics/diagnostics";
 import { currentDiagnosticLogger, currentOperationDetails, diagnosticNested } from "../diagnostics/operation-log";
 import type { WorkbenchJobContext } from "../maintenance/workbench-jobs";
+import { PendingPluginBuildsError } from "../maintenance/workbench-maintenance/errors";
 import {
   installChildPluginBundle,
   listInstalledChildBundles,
@@ -704,17 +705,16 @@ export async function runLivePlugin(
         spec: operation.spec,
         approvedBuilds: operation.approvedBuilds,
         requestIdPrefix,
-        ...(control ? {
-          pendingBuildsError: (pendingBuilds: readonly string[]) => {
-            const reason = "The install failed because build scripts were blocked.";
-            if (!pendingBuilds.length) return controlFailure(`${reason} No approvable keys were reported.`);
-            const guidance = "Stop the space, wait for the stop to finish, then plan a new plugin.install with the reported approvedBuilds keys on the package source. A plugin.install plan created before the stop completes goes stale.";
-            return Object.assign(
-              controlFailure(`${reason} ${guidance} Build scripts awaiting approval: ${pendingBuilds.join(", ")}.`),
-              { pendingBuilds },
-            );
-          },
-        } : {}),
+        pendingBuildsError: (pendingBuilds) => {
+          const reason = "The install failed because build scripts were blocked.";
+          if (!pendingBuilds.length) return fail(`${reason} No approvable keys were reported.`);
+          if (!control) return new PendingPluginBuildsError(reason, [...pendingBuilds]);
+          const guidance = "Stop the space, wait for the stop to finish, then plan a new plugin.install with the reported approvedBuilds keys on the package source. A plugin.install plan created before the stop completes goes stale.";
+          return Object.assign(
+            controlFailure(`${reason} ${guidance} Build scripts awaiting approval: ${pendingBuilds.join(", ")}.`),
+            { pendingBuilds },
+          );
+        },
       });
       application = change.application ?? "?";
     } else if (operation.kind === "update") {

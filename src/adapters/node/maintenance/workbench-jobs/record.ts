@@ -255,6 +255,8 @@ export function publicErrorFromUnknown(error: unknown): WorkbenchJobErrorInfo {
       if (error.context.pluginAttribution) info.pluginAttribution = error.context.pluginAttribution;
       if (error.context.exitCode !== undefined) info.exitCode = error.context.exitCode;
       if (error.context.signal !== undefined) info.signal = error.context.signal;
+      const pendingBuilds = publicPendingBuildKeys(error.context.pendingBuilds);
+      if (pendingBuilds.length) info.pendingBuilds = pendingBuilds;
     }
     return info;
   }

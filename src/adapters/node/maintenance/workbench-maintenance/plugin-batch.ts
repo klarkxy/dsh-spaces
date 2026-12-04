@@ -9,7 +9,7 @@ import type { MaintenanceLivePluginInput } from "../workbench-maintenance-ports"
 import type { MaintenanceContext } from "./context";
 import type { PluginMutationJournalStore } from "./plugin-mutation-journal";
 import type { MaintenancePluginSource } from "./plugin-source";
-import { PluginBatchItemError, WorkbenchMaintenanceError } from "./errors";
+import { PendingPluginBuildsError, PluginBatchItemError, WorkbenchMaintenanceError } from "./errors";
 import { verifyPluginReadback } from "./plugin-readback";
 import type { PluginMutationExpected, ResolvedCommand } from "./types";
 
@@ -455,6 +455,7 @@ export class MaintenancePluginBatch {
             stage,
             packageName,
             pluginAttribution: "known",
+            ...(error instanceof PendingPluginBuildsError ? { pendingBuilds: error.pendingBuilds } : {}),
           },
         );
       }
