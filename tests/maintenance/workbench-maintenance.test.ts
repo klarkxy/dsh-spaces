@@ -31,7 +31,7 @@ import {
   type WorkbenchJobContext,
 } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
 import { ProcessTerminationError } from "../../src/adapters/node/runtime/terminate-process.ts";
-import { ChildRemoteClient, runMaintenanceLivePlugin } from "../../src/adapters/node/supervisor/child-remote.ts";
+import { ChildRemoteClient, runLivePlugin } from "../../src/adapters/node/supervisor/child-remote.ts";
 import { ControlPublicError } from "../../src/shared/control.ts";
 import { DiagnosticsService } from "../../src/adapters/node/diagnostics/diagnostics.ts";
 import { CATALOG_CACHE_FILE } from "../../src/adapters/node/products/plugin-catalog.ts";
@@ -1299,6 +1299,23 @@ test("plugin.install.spec preview rejects anything that is not a closed exact so
   );
 });
 
+test("plugin.install.spec running preview rejects build approvals and does not promise a policy write", async () => {
+  const { maintenance, state } = harness();
+  state.status["space-coding"] = "running";
+  const request = { kind: "plugin.install.spec", spaceId: "space-coding" } as const;
+  const npm = { packageName: "dsh-plugin-a", version: "1.2.3" };
+
+  await assert.rejects(
+    () => maintenance.preview({ ...request, source: { npm: { ...npm, approvedBuilds: ["dep@1.0.0"] } } }),
+    { code: "workbench/conflict", message: /Wait until space-coding has stopped, then create a new plugin\.install plan/ },
+  );
+
+  const live = await maintenance.preview({ ...request, source: { npm } });
+  assert.deepEqual(live.runningSpaceIds, ["space-coding"]);
+  assert.ok(live.changes.some((line) => /does not write a build policy/.test(line)));
+  assert.ok(!live.changes.some((line) => /policy is written/.test(line)));
+});
+
 test("plugin.install.spec npm: writes allowBuilds verbatim, installs the pinned spec", async () => {
   const specs: string[] = [];
   const { home, maintenance, state } = harness({
@@ -1620,7 +1637,7 @@ test("live plugin control/not-running only avoids latching before a write RPC is
           }
           return origCall(method, args, signal);
         };
-        return runMaintenanceLivePlugin(client, home, input, ctx, options);
+        return runLivePlugin(client, home, input, ctx, options);
       },
     });
     if (scenario.operation === "remove") {

@@ -8,6 +8,7 @@ import type {
   ModelSyncSummary,
 } from "../../../../shared/workbench";
 import { isExactRuntimeVersion } from "../../../../shared/runtime";
+import { publicPendingBuildKeys } from "../../../../shared/plugin-source";
 import { LLM_ERROR, LlmConfigError, type LlmErrorCode } from "../../../../shared/llm-connections";
 import { parseWorkbenchProductOutcome } from "../../../../shared/workbench-product-schemas";
 import { WORKBENCH_JOB_ERROR, WorkbenchJobError, isJobErrorCode, visibleJobMessage, type WorkbenchJobResult } from "./contract";
@@ -258,12 +259,14 @@ export function publicErrorFromUnknown(error: unknown): WorkbenchJobErrorInfo {
     return info;
   }
   if (error && typeof error === "object") {
-    const reported = error as { code?: unknown; message?: unknown };
+    const reported = error as { code?: unknown; message?: unknown; pendingBuilds?: unknown };
     const code = typeof reported.code === "string" && isJobErrorCode(reported.code) ? reported.code : "workbench/failed";
     if (typeof reported.message === "string" || (typeof reported.code === "string" && isJobErrorCode(reported.code))) {
+      const pendingBuilds = publicPendingBuildKeys(reported.pendingBuilds);
       return {
         code,
         message: visibleJobMessage(code, typeof reported.message === "string" ? reported.message : ""),
+        ...(pendingBuilds.length ? { pendingBuilds } : {}),
         ...(code === "workbench/failed" ? { pluginAttribution: "unknown" as const } : {}),
       };
     }
@@ -340,6 +343,8 @@ function publicErrorFromStored(value: Record<string, unknown>): WorkbenchJobErro
     code,
     message: typeof value.message === "string" ? visibleJobMessage(code, value.message) : "The job failed.",
   };
+  const pendingBuilds = publicPendingBuildKeys(value.pendingBuilds);
+  if (pendingBuilds.length) info.pendingBuilds = pendingBuilds;
   if (typeof value.spaceId === "string" && ENTITY_ID_RE.test(value.spaceId)) info.spaceId = value.spaceId;
   if (typeof value.stage === "string" && value.stage.trim()) info.stage = value.stage.slice(0, 120);
   if (typeof value.packageName === "string" && value.packageName.trim()) info.packageName = value.packageName.slice(0, 200);

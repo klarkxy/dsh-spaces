@@ -11,6 +11,7 @@
 import { isExactRuntimeVersion } from './runtime';
 import { isFullSpacesManagerSpec, FULL_SPACES_PACKAGE } from './plugin-spec';
 import { PROTECTED_PLUGIN_PACKAGES } from './types';
+import { redactPublicReason } from './public-reason';
 
 /** npm install spec: an exact published version, never a tag or range. */
 export interface PluginSourceNpm {
@@ -102,6 +103,14 @@ export function parseApprovedBuilds(value: unknown): string[] {
     if (!out.includes(key)) out.push(key);
   }
   return out;
+}
+
+export function publicPendingBuildKeys(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 32).filter((key): key is string =>
+    typeof key === 'string' && key.length <= 256 &&
+    APPROVED_BUILD_KEY_RE.test(key) && redactPublicReason(key) === key,
+  );
 }
 
 /**

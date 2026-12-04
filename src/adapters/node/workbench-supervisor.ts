@@ -95,7 +95,7 @@ import { SupervisorAttention } from "./supervisor/attention";
 import { SupervisorLlm } from "./supervisor/llm";
 import { SupervisorControl } from "./supervisor/control";
 import { SupervisorCreator } from "./supervisor/creator";
-import { ChildRemoteClient, runLivePlan, runMaintenanceLivePlugin } from "./supervisor/child-remote";
+import { ChildRemoteClient, runLivePlugin } from "./supervisor/child-remote";
 import { SupervisorMaintenanceGate } from "./supervisor/maintenance";
 import {
   preflightSupervisorComponentPayload,
@@ -359,7 +359,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       pluginLive: (input, ctx, options) => {
         const client = this.childRemoteClient(input.spaceId);
         if (!client) throw new WorkbenchPublicError("workbench/unavailable", "The child remote surface is unavailable.");
-        return runMaintenanceLivePlugin(client, this.home, input, ctx, options);
+        return runLivePlugin(client, this.home, input, ctx, options);
       },
       currentRuntime: () => this.toolchain.currentRuntime(),
       productObservation: () => this.stateModel.productObservation(),
@@ -419,10 +419,11 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         if (!client) throw new WorkbenchPublicError("workbench/unavailable", "The child settings surface is unavailable.");
         return runLiveModelSync(client, prepared, spaceId, ctx, expected);
       },
-      pluginLive: (request, ctx) => {
+      pluginLive: async (request, ctx) => {
         const client = this.childRemoteClient(request.spaceId);
         if (!client) throw new WorkbenchPublicError("workbench/unavailable", "The child remote surface is unavailable.");
-        return runLivePlan(client, request, ctx);
+        const { steps } = await runLivePlugin(client, this.home, request, ctx);
+        return { spaceId: request.spaceId, steps };
       },
       currentServiceEpoch: () => this.stateModel.currentServiceEpoch(),
       stateRevision: () => this.stateModel.stateRevision(),

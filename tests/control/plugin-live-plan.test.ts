@@ -495,6 +495,8 @@ test("plugin.live.install refuses approvedBuilds instead of silently dropping th
   });
   assert.equal(result.body.error?.code, "control/unsupported");
   assert.match(result.body.error?.message ?? "", /plugin\.install/i);
+  assert.match(result.body.error?.message ?? "", /Wait until the space has stopped, then create a new plugin\.install plan/);
+  assert.match(result.body.error?.message ?? "", /source\.npm\.approvedBuilds or source\.github\.approvedBuilds/);
   assert.equal(fx.localPreviewCalls.length, 0, "no plan was frozen for an unmappable option");
 });
 

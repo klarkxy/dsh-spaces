@@ -20,6 +20,8 @@
 - [x] C：#27 spaces_ui_* / Playwright 已移除（`efe13cb`）；spaces-hub 进程裁撤、工作台由 Supervisor 同源托管、遗留 bootstrap 标记归档与旧 profile 保留已完成。最终 `check:all` 15/15 通过（含 28 项浏览器用例、包预检和发布检查）；真实 Desktop/Web 仍待实机验收。
 - [x] D：#28 控制面合并、#29 侧边栏/SSE/i18n、#30 Node 版本区间与源码门禁。#28 的“控制面代码量减少 50%”经用户决定不再追求（实测相关文件 243.6 KB → 213.9 KB，单一执行链已达成）。
   - [x] D1d：#28 维持 Home 单主宿主独占，不做多主宿主共存；`creator/conflict` 指明占用宿主 profile 与处理方式，补跨宿主（web 占用、desktop 拒绝）与宿主侧接入失败测试。
+  - [x] #28：Control 计划与工作台维护共用运行中插件执行器，保留各自的认证入口。DSH rc.5 的 `credentials/unset` 不支持按旧值条件删除，运行中无法验证的旧 Key 继续保留。
+  - [x] #28：插件构建审批只接受停机后新建的 `plugin.install` 计划；运行中安装报待审批 Key 时说明原计划会过期。
   - [x] D3a：#29 Supervisor `/api/workbench/events` SSE 替代工作台与门户的 state 轮询；流断或 45 秒无帧即终态失败，隐藏时关流、可见后新建。
   - [x] D3b：#29 Desktop 原生侧栏改为宿主 bearer 订阅 Supervisor SSE、经 typert 流转给渲染层，替代 presentationSnapshot 轮询；流断或 45 秒无帧即终态失败，隐藏时关流、可见后新建。真实 Desktop 待验。
   - [x] D3c：#29 宿主活动灯轮询在页面隐藏时暂停，可见时立即读取一次后恢复。

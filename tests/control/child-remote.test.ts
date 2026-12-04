@@ -1,5 +1,5 @@
 /**
- * ChildRemoteClient + runLivePlan against an in-process DSH /api fixture.
+ * ChildRemoteClient + runLivePlugin against an in-process DSH /api fixture.
  *
  * The fixture reproduces the verified 0.2.2-rc.1 wire contract:
  *   GET /?token=…          → 303 + Set-Cookie dsh-auth-* (launch exchange)
@@ -19,12 +19,11 @@ import { afterEach, test } from "node:test";
 import {
   ChildRemoteClient,
   readLivePluginView,
-  runLivePlan,
-  runMaintenanceLivePlugin,
+  runLivePlugin,
   type ChildRemotePorts,
 } from "../../src/adapters/node/supervisor/child-remote.ts";
-import { ControlPublicError } from "../../src/shared/control.ts";
-import type { WorkbenchJobContext } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
+import { ControlPublicError, parseControlPlanInput } from "../../src/shared/control.ts";
+import { WorkbenchJobStore, type WorkbenchJobContext } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
 import type { LivePlanRequest } from "../../src/adapters/node/supervisor/child-remote.ts";
 import {
   installChildPluginBundle,
@@ -430,17 +429,17 @@ test("plugin.live.install calls installBundle, waits the settlement and verifies
   });
   const { client } = await clientFor(fake);
   const ctx = jobContext();
-  const result = await runLivePlan(client, {
+  const result = await runLivePlugin(client, process.cwd(), {
     kind: "plugin.live.install",
     spaceId: "space-alpha",
-    source: { npm: { packageName: "dsh-plugin-a", version: "1.2.3", approvedBuilds: ["dep@1.0.0"] } },
+    source: { npm: { packageName: "dsh-plugin-a", version: "1.2.3" } },
   } as LivePlanRequest, ctx);
 
   const install = fake.calls.find((row) => row.url.endsWith("/pluginManager/installBundle"))!;
   const options = install.body?.payload?.args?.options as Record<string, unknown>;
   assert.equal(install.body?.payload?.args?.spec, "dsh-plugin-a@1.2.3");
   assert.equal(options.saveExact, true);
-  assert.deepEqual(options.approvedBuilds, ["dep@1.0.0"]);
+  assert.equal(options.approvedBuilds, undefined);
   assert.ok(typeof options.requestId === "string" && options.requestId.startsWith("control-"));
   const wait = fake.calls.find((row) => row.url.endsWith("/pluginManager/waitForInstall"))!;
   assert.equal(wait.body?.payload?.args?.requestId, options.requestId);
@@ -461,7 +460,7 @@ test("plugin.live.install fails honestly when the read-back does not match", asy
   });
   const { client } = await clientFor(fake);
   await assert.rejects(
-    () => runLivePlan(client, {
+    () => runLivePlugin(client, process.cwd(), {
       kind: "plugin.live.install",
       spaceId: "space-alpha",
       source: { npm: { packageName: "dsh-plugin-a", version: "1.2.3" } },
@@ -470,19 +469,23 @@ test("plugin.live.install fails honestly when the read-back does not match", asy
   );
 });
 
-test("plugin.live.install reports pending build keys instead of installing twice", async () => {
+test("plugin.live.install reports pending build keys instead of installing twice", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "dsh-spaces-pending-builds-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const pendingBuilds = ["dep@1.0.0", ...Array.from({ length: 30 }, (_, index) => `@scope/build-script-dependency-${index}@1.0.0`)];
+  const invalidKey = "https://example.invalid/not-an-approval-key";
   const fake = await startFakeChild();
   fake.answers.set("pluginManager/installBundle", {
     ok: true,
     value: {
       changed: true, application: "failed", stage: "install", target: "dsh-plugin-a@1.2.3",
       error: { code: "operation-error", diagnostic: "ignored build scripts" },
-      pendingBuilds: ["dep@1.0.0"],
+      pendingBuilds: [...pendingBuilds, invalidKey],
     },
   });
   fake.answers.set("pluginManager/waitForInstall", { ok: true, value: null });
   const { client } = await clientFor(fake);
-  const error = await runLivePlan(client, {
+  const error = await runLivePlugin(client, process.cwd(), {
     kind: "plugin.live.install",
     spaceId: "space-alpha",
     source: { npm: { packageName: "dsh-plugin-a", version: "1.2.3" } },
@@ -492,9 +495,49 @@ test("plugin.live.install reports pending build keys instead of installing twice
   );
   assert.equal(error.code, "control/failed");
   assert.match(error.message, /dep@1\.0\.0/);
-  assert.match(error.message, /approvedBuilds/);
+  assert.match(error.message, /Stop the space, wait for the stop to finish, then plan a new plugin\.install with the reported approvedBuilds keys/);
+  assert.match(error.message, /A plugin\.install plan created before the stop completes goes stale/);
+  assert.ok(!error.message.includes(invalidKey));
+  const jobs = new WorkbenchJobStore({ home });
+  const job = await jobs.submit({ kind: "control.execute", controlPlanId: "plan-alpha", spaceId: "space-alpha" }, "req-pending-builds", async () => {
+    throw error;
+  });
+  await jobs.whenIdle();
+  const jobError = new WorkbenchJobStore({ home }).job(job.id).error;
+  assert.ok(jobError);
+  assert.match(jobError.message, /^The install failed because build scripts were blocked\. Stop the space, wait for the stop to finish, then plan a new plugin\.install with the reported approvedBuilds keys/);
+  assert.match(jobError.message, /A plugin\.install plan created before the stop completes goes stale/);
+  assert.ok(!jobError.message.includes(pendingBuilds.at(-1)!));
+  assert.deepEqual(jobError.pendingBuilds, pendingBuilds);
   assert.equal(fake.calls.length, 2, "installBundle + waitForInstall only: no retry and no second install");
   assert.ok(fake.calls.every((row) => !row.url.endsWith("/installBundle") || row === fake.calls[0]), "installBundle ran exactly once");
+});
+
+test("plugin.live.install reports blocked builds without approval guidance when no key is approvable", async () => {
+  const fake = await startFakeChild();
+  fake.answers.set("pluginManager/installBundle", {
+    ok: true,
+    value: {
+      changed: true, application: "failed", stage: "install", target: "dsh-plugin-a@1.2.3",
+      pendingBuilds: ["https://example.invalid/not-an-approval-key", "dep@*"],
+    },
+  });
+  fake.answers.set("pluginManager/waitForInstall", { ok: true, value: null });
+  const { client } = await clientFor(fake);
+  await assert.rejects(
+    () => runLivePlugin(client, process.cwd(), {
+      kind: "plugin.live.install",
+      spaceId: "space-alpha",
+      source: { npm: { packageName: "dsh-plugin-a", version: "1.2.3" } },
+    }, jobContext()),
+    (error) => {
+      assert.ok(error instanceof ControlPublicError);
+      assert.equal(error.code, "control/failed");
+      assert.equal(error.message, "The install failed because build scripts were blocked. No approvable keys were reported.");
+      assert.ok(!("pendingBuilds" in error));
+      return true;
+    },
+  );
 });
 
 test("plugin.live.update, entry and remove call their official methods and verify read-back", async () => {
@@ -524,7 +567,7 @@ test("plugin.live.update, entry and remove call their official methods and verif
     value: [{ name: "dsh-plugin-a", version: "1.1.0", enabled: true, installed: true, source: "1.1.0" }],
   });
   const { client } = await clientFor(fake);
-  await runLivePlan(client, {
+  await runLivePlugin(client, process.cwd(), {
     kind: "plugin.live.update", spaceId: "space-alpha", packageName: "dsh-plugin-a", version: "1.1.0",
   } as LivePlanRequest, jobContext());
   const update = fake.calls.find((row) => row.url.endsWith("/pluginManager/updateBundle"))!;
@@ -536,7 +579,7 @@ test("plugin.live.update, entry and remove call their official methods and verif
 
   // Entry enable (P7): protected entries are refused without a remote write.
   await assert.rejects(
-    () => runLivePlan(client, {
+    () => runLivePlugin(client, process.cwd(), {
       kind: "plugin.live.entry", spaceId: "space-alpha", entryId: "include:e2", enabled: false,
     } as LivePlanRequest, jobContext()),
     (error) => code(error) === "control/protected",
@@ -550,7 +593,7 @@ test("plugin.live.update, entry and remove call their official methods and verif
     ok: true,
     value: [{ entryId: "include:e1", moduleName: "dsh-plugin-a", enabled: true, fiberPhase: "active" }],
   });
-  await runLivePlan(client, {
+  await runLivePlugin(client, process.cwd(), {
     kind: "plugin.live.entry", spaceId: "space-alpha", entryId: "include:e1", enabled: true,
   } as LivePlanRequest, jobContext());
   const toggle = fake.calls.find((row) => row.url.endsWith("/setPluginEnabled"))!;
@@ -562,7 +605,7 @@ test("plugin.live.update, entry and remove call their official methods and verif
     value: [{ name: "dsh-plugin-a", version: "1.1.0", enabled: true, installed: true }],
   });
   await assert.rejects(
-    () => runLivePlan(client, {
+    () => runLivePlugin(client, process.cwd(), {
       kind: "plugin.live.remove", spaceId: "space-alpha", packageName: "dsh-plugin-a",
     } as LivePlanRequest, jobContext()),
     (error) => code(error) === "control/failed" && /still installed/.test((error as Error).message),
@@ -580,7 +623,7 @@ test("protected packages are refused locally for install, update and remove", as
     { kind: "plugin.live.remove", spaceId: "space-alpha", packageName: "@klarkxy/dsh-dev-index" },
   ] as LivePlanRequest[]) {
     await assert.rejects(
-      () => runLivePlan(client, request, jobContext()),
+      () => runLivePlugin(client, process.cwd(), request, jobContext()),
       (error) => code(error) === "control/protected" || code(error) === "control/invalid-input",
     );
   }
@@ -604,7 +647,7 @@ test("a generation change between exchange and call refuses control/not-running"
   assert.equal(fake.calls.length, 0);
 });
 
-test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github spec, toggle, and restart-required remove", async () => {
+test("runLivePlugin handles install, updatable upgrade, exact github spec, toggle, and restart-required remove", async () => {
   const home = mkdtempSync(join(tmpdir(), "dsh-spaces-live-maint-"));
   try {
     const fake = await startFakeChild();
@@ -621,7 +664,7 @@ test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github 
       },
     });
     fake.answers.set("pluginManager/waitForInstall", { ok: true, value: null });
-    const installed = await runMaintenanceLivePlugin(
+    const installed = await runLivePlugin(
       client,
       home,
       { kind: "install", spaceId: "space-alpha", packageName: "dsh-plugin-a", version: "1.0.0" },
@@ -642,7 +685,7 @@ test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github 
         };
       },
     });
-    const upgraded = await runMaintenanceLivePlugin(
+    const upgraded = await runLivePlugin(
       client,
       home,
       { kind: "install", spaceId: "space-alpha", packageName: "dsh-plugin-a", version: "1.2.0" },
@@ -666,7 +709,8 @@ test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github 
         return { changed: true, application: "applied", stage: "enable", target: "dsh-git-b" };
       },
     });
-    const gitInstalled = await runMaintenanceLivePlugin(
+    let writes = 0;
+    const gitInstalled = await runLivePlugin(
       client,
       home,
       {
@@ -683,8 +727,32 @@ test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github 
         },
       },
       jobContext(),
+      { onWriteDispatched: () => { writes++; } },
     );
     assert.equal(gitInstalled.application, "applied");
+    assert.equal(writes, 1);
+    const plan = parseControlPlanInput({
+      op: "plugin.live.install",
+      spaceId: "space-alpha",
+      params: { source: { github: { owner: "org", repo: "repo", commit, path: "plugins/dsh-git-b", packageName: "dsh-git-b" } } },
+    });
+    assert.ok(plan.op === "plugin.live.install");
+    const controlInstalled = await runLivePlugin(client, home, {
+      kind: plan.op,
+      spaceId: plan.spaceId,
+      source: plan.params.source,
+    }, jobContext());
+    assert.deepEqual(controlInstalled, gitInstalled);
+    const installs = fake.calls.filter(row => row.url.endsWith("/pluginManager/installBundle")).slice(-2);
+    const args = installs.map(row => row.body?.payload?.args);
+    assert.deepEqual(args.map(arg => arg?.spec), [
+      `github:org/repo#${commit}&path:/plugins/dsh-git-b`,
+      `github:org/repo#${commit}&path:/plugins/dsh-git-b`,
+    ]);
+    const wireOptions = args.map(arg => arg?.options as { requestId: string; approvedBuilds?: string[] });
+    assert.deepEqual(wireOptions.map(option => option.approvedBuilds), [["dsh-git-b"], undefined]);
+    assert.match(wireOptions[0]!.requestId, /^workbench-/);
+    assert.match(wireOptions[1]!.requestId, /^control-/);
 
     // 4) Remove -> restart-required when child reports restart-required
     fake.answers.set("pluginManager/removeBundle", {
@@ -694,7 +762,7 @@ test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github 
         return { changed: true, application: "restart-required", stage: "remove", target: "dsh-git-b" };
       },
     });
-    const removed = await runMaintenanceLivePlugin(
+    const removed = await runLivePlugin(
       client,
       home,
       { kind: "remove", spaceId: "space-alpha", packageName: "dsh-git-b" },

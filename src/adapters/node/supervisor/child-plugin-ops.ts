@@ -111,7 +111,7 @@ export interface SettleChildPluginInstallOptions {
   steps: ChildPluginStep[];
   requestIdPrefix: string;
   fail: ChildPluginErrorFactory;
-  pendingBuildsMessage?: (pending: readonly string[]) => string;
+  pendingBuildsError?: (pending: readonly string[]) => Error;
   onWriteDispatched?: () => void;
 }
 
@@ -142,7 +142,7 @@ export async function installChildPluginBundle(options: SettleChildPluginInstall
   });
   if (Array.isArray(change.pendingBuilds) && change.pendingBuilds.length) {
     const pending = change.pendingBuilds.filter((key): key is string => typeof key === "string").slice(0, 32);
-    throw options.fail(options.pendingBuildsMessage?.(pending) ?? `Pending builds awaiting approval: ${pending.join(", ")}`);
+    throw options.pendingBuildsError?.(pending) ?? options.fail(`Pending builds awaiting approval: ${pending.join(", ")}`);
   }
   if (change.error || change.application === "failed" || change.application === "cancelled" || change.changed !== true) {
     throw options.fail(`The install did not apply: ${childPluginManagementReason(change)}`);

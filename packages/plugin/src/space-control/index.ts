@@ -413,7 +413,7 @@ export function apply(ctx: Context, options: { approve?: EscalationApprove } = {
             "Operation to plan. Lifecycle ops (start/stop/restart/delete) take no params. " +
             "plugin.install and plugin.live.install params: {source} where source is exactly {npm:{packageName,version,approvedBuilds?}} " +
             "or {github:{owner,repo,commit,path?,packageName,approvedBuilds?}} — exact version or full 40-char commit only; " +
-            "approvedBuilds applies to plugin.install only and plugin.live.install refuses it. " +
+            "To submit approvedBuilds, wait until the space has stopped, then create a new plugin.install plan. " +
             "plugin.remove and plugin.live.remove params: {packageName}. plugin.toggle params: {packageName,enabled} (install/remove semantics, not a config flag). " +
             "plugin.live.update params: {packageName,version} — exact newer version, running space only. " +
             "plugin.live.entry params: {entryId,enabled} — a loader entry id from spaces_inspect plugins.live, running space only. " +
