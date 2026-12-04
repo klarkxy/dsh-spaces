@@ -153,7 +153,7 @@ export class MaintenancePluginBatch {
             if (pending.length) {
               const keys = publicPendingBuildKeys(pending);
               const summary = keys.length ? "Build scripts are awaiting approval." : "No approvable keys were reported.";
-              throw new PendingPluginBuildsError(`${summary} ${sanitizeJobText(reason).slice(0, 500)}`, keys);
+              throw new PendingPluginBuildsError(summary, keys, reason);
             }
             throw error;
           }
@@ -498,12 +498,12 @@ export class MaintenancePluginBatch {
           }
         : expected[0];
       const reason = error instanceof Error ? error.message : String(error);
-      const spaceScoped = this.journal.archive(reason);
+      const pending = error instanceof PendingPluginBuildsError ? error : undefined;
       const stage = failedItem?.stage
         ?? (row?.action === "remove" ? "remove" : row?.action === "install" ? "install" : "plugin");
       const packageName = failedItem?.packageName ?? row?.packageName;
       const spaceId = failedItem?.spaceId ?? row?.spaceId;
-      const message = formatWorkbenchFailure({
+      const formatFailure = (reason: string) => formatWorkbenchFailure({
         spaceId,
         stage,
         packageName,
@@ -511,13 +511,25 @@ export class MaintenancePluginBatch {
         reason,
         verb: "插件操作失败",
       });
+      let failureReason = reason;
+      let message = formatFailure(reason);
+      if (pending?.detail) {
+        const detail = sanitizeJobText(pending.detail, Infinity);
+        const remaining = 500 - message.length - 1;
+        if (detail && remaining > 0) {
+          const tail = detail.length <= remaining ? detail : `…${detail.slice(detail.length - remaining + 1)}`;
+          failureReason = `${reason}\n${tail}`;
+          message = formatFailure(failureReason);
+        }
+      }
+      const spaceScoped = this.journal.archive(failureReason);
       ctx.message(message);
       throw new WorkbenchJobError("workbench/failed", message, {
         spaceId,
         stage,
         packageName,
         pluginAttribution: "known",
-        ...(error instanceof PendingPluginBuildsError ? { pendingBuilds: error.pendingBuilds } : {}),
+        ...(pending ? { pendingBuilds: pending.pendingBuilds } : {}),
       }, { spaceScoped });
     }
   }

@@ -470,10 +470,10 @@ test("plugin.live.install fails honestly when the read-back does not match", asy
   );
 });
 
-test("pending build key normalization scans at most the first 512 entries", () => {
+test("pending build key normalization keeps valid keys beyond the first 512 entries", () => {
   const keys = Array<string>(511).fill("dep@1.0.0");
-  keys.push("last-scanned@1.0.0", "outside-scan@1.0.0");
-  assert.deepEqual(publicPendingBuildKeys(keys), ["dep@1.0.0", "last-scanned@1.0.0"]);
+  keys.push("invalid@*", "later-dep@1.0.0");
+  assert.deepEqual(publicPendingBuildKeys(keys), ["dep@1.0.0", "later-dep@1.0.0"]);
 });
 
 test("plugin.live.install reports pending build keys instead of installing twice", async (t) => {

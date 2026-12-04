@@ -27,7 +27,7 @@ export class PluginBatchItemError extends Error {
 }
 
 export class PendingPluginBuildsError extends Error {
-  constructor(message: string, readonly pendingBuilds: string[]) {
+  constructor(message: string, readonly pendingBuilds: string[], readonly detail?: string) {
     super(message);
   }
 }

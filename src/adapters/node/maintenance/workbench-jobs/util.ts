@@ -33,14 +33,14 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 }
 
 
-export function sanitizeJobText(text: string): string {
+export function sanitizeJobText(text: string, limit = 2000): string {
   if (!text) return "";
   // DSH appends an install suggestion to this diagnostic. Keep the failure,
   // without presenting the upstream suggestion as a Spaces recovery workflow.
   if (/^dsh: cannot resolve profile bundle\b/.test(text)) {
     text = text.replace(/\s*;?\s+run ['"]dsh plugin --profile [^'"\r\n]+ install['"] if its dependency is not installed\.?\s*$/i, "");
   }
-  return redactPublicReason(text, 2000)
+  return redactPublicReason(text, limit)
     .replace(/\b(authorization|cookie|set-cookie|token)\s*[:=]\s*[^\s;]+/gi, "$1=[redacted]")
     .replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
     .replace(/file:\/+[^\s"'\\]+/gi, "[path]")

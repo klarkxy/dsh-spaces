@@ -1401,6 +1401,36 @@ test("plugin.install.spec reports pending build keys without approving them", as
   assert.match(policy, /dangerouslyAllowAllBuilds: false/);
 });
 
+test("a stopped exact-source install preserves the tail diagnostic when the git build key is not approvable", async () => {
+  const stdout = `${"pnpm progress output\n".repeat(92)}ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED\n` +
+    "allowBuilds:\n  github.com/org/dep: true\n";
+  const { home, maintenance, state } = harness({
+    pluginAdd: async () => {
+      throw new Error(`dsh plugin add failed (exit 1):\n${stdout}\n退出码：1\n\n该次操作已失败。`);
+    },
+  });
+  state.status["space-coding"] = "stopped";
+  const plan = await maintenance.preview({
+    kind: "plugin.install.spec",
+    spaceId: "space-coding",
+    source: { github: { owner: "org", repo: "dep", commit: "a".repeat(40), packageName: "dep" } },
+  });
+  const jobs = new WorkbenchJobStore({ home });
+  const { id } = await jobs.submit({ kind: "plan.execute", planId: plan.id }, "req-offline-git-pending-build", (ctx) => maintenance.execute(plan.id, ctx));
+  await jobs.whenIdle();
+
+  const job = new WorkbenchJobStore({ home }).job(id);
+  assert.equal(job.status, "failed");
+  assert.equal(job.error?.code, "workbench/failed");
+  assert.equal(job.error?.pendingBuilds, undefined);
+  for (const message of [job.message, job.error.message]) {
+    assert.match(message, /No approvable keys were reported\./);
+    assert.match(message, /ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED\nallowBuilds:\n  github\.com\/org\/dep: true/);
+    assert.ok(message.length <= 500);
+  }
+  assert.deepEqual(state.maintenance, []);
+});
+
 test("a stopped exact-source install persists normalized pending build keys and archives the failure", async () => {
   const { home, maintenance, state } = harness({
     pluginAdd: async () => {

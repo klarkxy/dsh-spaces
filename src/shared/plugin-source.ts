@@ -108,9 +108,7 @@ export function parseApprovedBuilds(value: unknown): string[] {
 export function publicPendingBuildKeys(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const keys = new Set<string>();
-  const scanLimit = Math.min(value.length, 512);
-  for (let index = 0; index < scanLimit; index++) {
-    const key: unknown = value[index];
+  for (const key of value) {
     if (typeof key !== 'string' || key.length > 256 ||
         keys.has(key) || !APPROVED_BUILD_KEY_RE.test(key) || redactPublicReason(key) !== key) continue;
     keys.add(key);
