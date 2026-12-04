@@ -371,49 +371,49 @@ test("pack-spaces-plugin required list includes the v2 manifest and bridge asset
   }
 });
 
-test("pack preflight requires array inserts and an enabled canonical space-control entry", () => {
+test("pack preflight requires array inserts and an enabled canonical space-control entry", async () => {
   const row = { id: "dsh-space-control", name: "dsh-spaces/space-control" };
   const insertion = { insert: [row] };
-  assert.doesNotThrow(() => assertSpaceControlPatch([
+  await assert.doesNotReject(() => assertSpaceControlPatch([
     { insert: [{ id: "dsh-spaces", name: "dsh-spaces", config: {} }] },
     insertion,
   ]));
-  assert.throws(() => assertSpaceControlPatch([{ insert: row }]), /insert must be an array/);
-  assert.throws(() => assertSpaceControlPatch([insertion, { insert: null }]), /insert must be an array/);
-  assert.throws(() => assertSpaceControlPatch([{ insert: [{ ...row, name: "unrelated" }] }]), /must name dsh-space-control/);
-  assert.throws(() => assertSpaceControlPatch([insertion, { id: row.id, disabled: true }]), /overrides and targeted inserts are not allowed/);
-  assert.throws(() => assertSpaceControlPatch([{ insert: [{ ...row, disabled: true }] }]), /must not disable dsh-space-control/);
+  await assert.rejects(() => assertSpaceControlPatch([{ insert: row }]), /insert must be an array/);
+  await assert.rejects(() => assertSpaceControlPatch([insertion, { insert: null }]), /insert must be an array/);
+  await assert.rejects(() => assertSpaceControlPatch([{ insert: [{ ...row, name: "unrelated" }] }]), /must name dsh-space-control/);
+  await assert.rejects(() => assertSpaceControlPatch([insertion, { id: row.id, disabled: true }]), /must not disable dsh-space-control/);
+  await assert.rejects(() => assertSpaceControlPatch([{ insert: [{ ...row, disabled: true }] }]), /must not disable dsh-space-control/);
 });
 
-test("pack preflight rejects overrides even if a later operation re-enables space-control", () => {
+test("pack preflight validates the final space-control entry in Cordis patch order", async () => {
   const id = "dsh-space-control";
   const name = "dsh-spaces/space-control";
   const insertion = { insert: [{ id, name }] };
   const disabled = { id, disabled: true };
   const enabled = { id, disabled: false };
-  assert.throws(() => assertSpaceControlPatch([insertion, disabled, enabled]), /overrides and targeted inserts are not allowed/);
-  assert.throws(() => assertSpaceControlPatch([insertion, { id, name: "unrelated" }]), /overrides and targeted inserts are not allowed/);
+  const renamed = { insert: [{ id, name: "unrelated" }] };
+  await assert.doesNotReject(() => assertSpaceControlPatch([insertion, disabled, enabled]));
+  await assert.doesNotReject(() => assertSpaceControlPatch([disabled, insertion]));
+  await assert.doesNotReject(() => assertSpaceControlPatch([renamed, insertion]));
+  await assert.rejects(() => assertSpaceControlPatch([insertion, renamed]), /must name dsh-space-control/);
+  await assert.doesNotReject(() => assertSpaceControlPatch([insertion, { id, name: "unrelated" }]));
 });
 
-test("pack preflight rejects targeted inserts, duplicate ids, and nested group entries", () => {
+test("pack preflight counts nested space-control only in surviving Cordis groups", async () => {
   const row = { id: "dsh-space-control", name: "dsh-spaces/space-control" };
-  const parent = { id: "parent", name: "parent-plugin" };
-  const nested = { id: parent.id, insert: [row] };
-  assert.throws(() => assertSpaceControlPatch([
-    { insert: [row, parent] },
-    nested,
-  ]), /overrides and targeted inserts are not allowed/);
-  assert.throws(() => assertSpaceControlPatch([
-    { insert: [row, parent] },
+  const parent = { id: "parent", name: "cordis:group", group: true, config: [row] };
+  await assert.doesNotReject(() => assertSpaceControlPatch([{ insert: [parent] }]));
+  await assert.rejects(() => assertSpaceControlPatch([
     { insert: [parent] },
-  ]), /duplicate id parent/);
-  assert.throws(() => assertSpaceControlPatch([
-    { insert: [{ ...parent, group: true, config: [row] }] },
-    { insert: [{ ...parent, group: true, config: [] }] },
-  ]), /not groups/);
-  assert.throws(() => assertSpaceControlPatch([
-    { insert: [{ ...parent, group: true, config: [row] }] },
-  ]), /not groups/);
+    { insert: [{ ...parent, config: [] }] },
+  ]), /row missing/);
+  await assert.rejects(() => assertSpaceControlPatch([
+    { insert: [{ ...parent, name: "parent-plugin" }] },
+  ]), /row missing/);
+  await assert.rejects(() => assertSpaceControlPatch([
+    { insert: [{ ...row, disabled: true }, { id: parent.id, name: "parent-plugin" }] },
+    { id: parent.id, insert: [row] },
+  ]), /must not disable dsh-space-control/);
 });
 
 test("optional LICENSE files are included when present as regular files", () => {

@@ -29,6 +29,9 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { Context } from "@deepseek-ai/cordis";
+import { applyEntryPatches } from "@deepseek-ai/cordis-plugin-include";
+import { Group, Loader } from "@deepseek-ai/cordis-plugin-loader";
 import { build } from "esbuild";
 import { load } from "js-yaml";
 
@@ -358,34 +361,36 @@ function printAddCommand(pluginTgz) {
   return command;
 }
 
-function assertSpaceControlPatch(patch) {
+async function assertSpaceControlPatch(patch) {
   const file = "packages/plugin/cordis.patch.yml";
   const id = "dsh-space-control";
   const name = "dsh-spaces/space-control";
   if (!Array.isArray(patch)) throw new Error(`${file} must contain an array of patch operations`);
-  const ids = new Set();
-  let controlRow;
   for (const operation of patch) {
-    if (!operation || Object.keys(operation).some(key => key !== "insert")) {
-      throw new Error(`${file} only supports root inserts; overrides and targeted inserts are not allowed`);
-    }
-    if (!Array.isArray(operation.insert)) throw new Error(`${file} insert must be an array`);
-    for (const row of operation.insert) {
-      if (typeof row?.id !== "string" || !row.id || typeof row.name !== "string" || !row.name || row.group) {
-        throw new Error(`${file} only supports root plugin entries with an id and name, not groups`);
-      }
-      if (ids.has(row.id)) throw new Error(`${file} contains duplicate id ${row.id}`);
-      ids.add(row.id);
-      if (row.id === id) controlRow = row;
+    if (Object.hasOwn(operation ?? {}, "insert") && !Array.isArray(operation.insert)) {
+      throw new Error(`${file} insert must be an array`);
     }
   }
-  if (controlRow?.name !== name) {
-    throw new Error(`${file} must name ${id} ${name}, got ${controlRow?.name ?? "(row missing)"}`);
+  const ctx = new Context();
+  try {
+    await ctx.plugin(Loader);
+    const loader = ctx.loader;
+    const noopPlugin = () => {};
+    // Mount Cordis groups, but never import host plugins while checking entry resolution.
+    loader.import = specifier => specifier === "cordis:group" || specifier === "@deepseek-ai/cordis-plugin-group" ? Group : noopPlugin;
+    await loader.root.update(applyEntryPatches([], patch, () => {}));
+    await loader.await();
+    const control = [...loader.entries()].find(entry => entry.id === id);
+    if (control?.options.name !== name) {
+      throw new Error(`${file} must name ${id} ${name}, got ${control?.options.name ?? "(row missing)"}`);
+    }
+    if (control.disabled || control.options.disabled) throw new Error(`${file} must not disable ${id}`);
+  } finally {
+    await ctx.fiber.dispose();
   }
-  if (controlRow.disabled) throw new Error(`${file} must not disable ${id}`);
 }
 
-function preflightOnDisk() {
+async function preflightOnDisk() {
   const pluginPkg = readPkg(PLUGIN_DIR);
   const viewPkg = readPkg(VIEW_DIR);
   const supervisorPkg = readPkg(SUPERVISOR_DIR);
@@ -411,7 +416,7 @@ function preflightOnDisk() {
   if (pluginPkg.exports?.["./space-control"] !== "./lib/space-control.js") {
     throw new Error(`packages/plugin must export ./space-control as ./lib/space-control.js, got ${String(pluginPkg.exports?.["./space-control"])}`);
   }
-  assertSpaceControlPatch(load(readFileSync(join(PLUGIN_DIR, "cordis.patch.yml"), "utf8")));
+  await assertSpaceControlPatch(load(readFileSync(join(PLUGIN_DIR, "cordis.patch.yml"), "utf8")));
   if (supervisorPkg.private !== true) {
     throw new Error("@dsh-spaces/supervisor must stay private; the plugin tarball is the distribution unit");
   }
@@ -464,7 +469,7 @@ function packOne(nodeExe, npmCli, packageDir, dest, required, label, allowedTarb
 
 async function main() {
   const preflightOnly = process.argv.includes("--preflight");
-  const { pluginPkg, dest } = preflightOnDisk();
+  const { pluginPkg, dest } = await preflightOnDisk();
   const payload = await validateBuiltPayload();
   await assertDistributionLogLevel();
   const nodeExe = process.execPath;
