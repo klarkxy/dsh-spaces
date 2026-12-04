@@ -67,6 +67,6 @@ checkout: workspace readers can hold staging children open and cause `EPERM`.
 Do not redirect Windows checks to `.sandbox/tmp`; use `--temp-root` with an
 existing external directory and an authorized ordinary process when the sandbox
 cannot write there. The runner rejects repository-local temp roots before
-starting checks and never retries a failed command. Node 24.9+ (24.x) and Node 26 are supported.
+starting checks and never retries a failed command. Node 24.9.0 or later is supported.
 `pnpm run dev:watch` builds once, then rebuilds on source changes for linked
 dev-checkout profiles (no retry after a failed build).

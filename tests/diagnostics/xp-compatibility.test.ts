@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { Script } from "node:vm";
 import {
   applyXpEmbedCompatibility,
   XP_COMPAT_RECORD_NAME,
@@ -43,7 +44,6 @@ test("portable fixture is the pinned MIT original and is not rewritten", () => {
   const bytes = readFileSync(ORIGINAL_CLIENT);
   assert.equal(bytes.length, 87129);
   assert.equal(sha256(bytes), XP_ORIGINAL_CLIENT_SHA256);
-  assert.match(bytes.toString("utf8"), /function isTopWindow\(\) \{\r?\n\t\t\ttry \{\r?\n\t\t\t\treturn window\.self === window\.top;/);
   const manifest = JSON.parse(readFileSync(ORIGINAL_MANIFEST, "utf8")) as { name: string; version: string };
   assert.equal(manifest.name, XP_PACKAGE_NAME);
   assert.equal(manifest.version, XP_SUPPORTED_VERSION);
@@ -71,10 +71,6 @@ test("apply patches a copied original profile, is idempotent, and leaves the fix
   assert.equal(first.patchedSha256, sha256(patched));
   assert.equal(first.patchedSha256, XP_PATCHED_CLIENT_SHA256);
   assert.notEqual(first.patchedSha256, XP_ORIGINAL_CLIENT_SHA256);
-  assert.equal(readFileSync(client, "utf8").includes("return window.self === window.top;"), false);
-  assert.match(readFileSync(client, "utf8"), /window\.frameElement/);
-  assert.match(readFileSync(client, "utf8"), new RegExp(XP_VIEW_HINT_GLOBAL));
-  assert.match(readFileSync(client, "utf8"), /function waitFor\(fn, timeout, step\)/);
 
   const saved = JSON.parse(readFileSync(record, "utf8")) as {
     packageName: string;
@@ -211,10 +207,10 @@ test("hardlinked client.js is replaced without rewriting the store inode", () =>
   assert.equal(sha256(readFileSync(store)), XP_ORIGINAL_CLIENT_SHA256);
 });
 
-test("patched isTopWindow treats only a real top or a supervised cross-origin workspace as the XP desktop", () => {
+test("patched XP client uses desktop mode only at the top or in a supervised cross-origin workspace", () => {
   const { home, client } = installOriginalXp("xp");
   applyXpEmbedCompatibility(home, "xp");
-  const isTopWindow = loadIsTopWindow(readFileSync(client, "utf8"));
+  const usesDesktopMode = loadXpDesktopMode(readFileSync(client, "utf8"));
   const hint = {
     parentOrigin: "http://127.0.0.1:60676",
     spaceId: "xp",
@@ -222,21 +218,21 @@ test("patched isTopWindow treats only a real top or a supervised cross-origin wo
     channel: "view-1",
   };
 
-  assert.equal(isTopWindow(mockWindow({ origin: "http://127.0.0.1:3201", top: "self", frameElement: null })), true);
-  assert.equal(isTopWindow(mockWindow({ origin: "http://127.0.0.1:3201", top: {}, frameElement: null, hint })), true);
-  assert.equal(isTopWindow(mockWindow({
+  assert.equal(usesDesktopMode(mockWindow({ origin: "http://127.0.0.1:3201", top: "self", frameElement: null })), true);
+  assert.equal(usesDesktopMode(mockWindow({ origin: "http://127.0.0.1:3201", top: {}, frameElement: null, hint })), true);
+  assert.equal(usesDesktopMode(mockWindow({
     origin: "http://127.0.0.1:3201",
     top: {},
     frameElement: { tagName: "IFRAME" },
     hint,
   })), false);
-  assert.equal(isTopWindow(mockWindow({ origin: "http://127.0.0.1:3201", top: {}, frameElement: null })), false);
+  assert.equal(usesDesktopMode(mockWindow({ origin: "http://127.0.0.1:3201", top: {}, frameElement: null })), false);
 });
 
 test("incomplete or invalid bridge hints and a throwing frameElement getter are not the XP desktop", () => {
   const { home, client } = installOriginalXp("xp");
   applyXpEmbedCompatibility(home, "xp");
-  const isTopWindow = loadIsTopWindow(readFileSync(client, "utf8"));
+  const usesDesktopMode = loadXpDesktopMode(readFileSync(client, "utf8"));
   const origin = "http://127.0.0.1:3201";
   const hint = {
     parentOrigin: "http://127.0.0.1:60676",
@@ -245,67 +241,67 @@ test("incomplete or invalid bridge hints and a throwing frameElement getter are 
     channel: "view-1",
   };
 
-  assert.equal(isTopWindow(mockWindow({
+  assert.equal(usesDesktopMode(mockWindow({
     origin,
     top: {},
     frameElement: null,
     hint: { parentOrigin: "http://127.0.0.1:1234" },
   })), false);
-  assert.equal(isTopWindow(mockWindow({
+  assert.equal(usesDesktopMode(mockWindow({
     origin,
     top: {},
     frameElement: null,
     hint: { parentOrigin: hint.parentOrigin, generation: 1, channel: "view-1" },
   })), false);
-  assert.equal(isTopWindow(mockWindow({
+  assert.equal(usesDesktopMode(mockWindow({
     origin,
     top: {},
     frameElement: null,
     hint: { parentOrigin: hint.parentOrigin, spaceId: "xp", channel: "view-1" },
   })), false);
-  assert.equal(isTopWindow(mockWindow({
+  assert.equal(usesDesktopMode(mockWindow({
     origin,
     top: {},
     frameElement: null,
     hint: { parentOrigin: hint.parentOrigin, spaceId: "xp", generation: 1 },
   })), false);
-  assert.equal(isTopWindow(mockWindow({
+  assert.equal(usesDesktopMode(mockWindow({
     origin,
     top: {},
     frameElement: null,
     hint: { ...hint, generation: -1 },
   })), false);
-  assert.equal(isTopWindow(mockWindow({
+  assert.equal(usesDesktopMode(mockWindow({
     origin,
     top: {},
     frameElement: null,
     hint: { ...hint, spaceId: "XP" },
   })), false);
-  assert.equal(isTopWindow(mockWindow({
+  assert.equal(usesDesktopMode(mockWindow({
     origin,
     top: {},
     frameElement: null,
     hint: { ...hint, channel: "bad channel" },
   })), false);
-  assert.equal(isTopWindow(mockWindow({
+  assert.equal(usesDesktopMode(mockWindow({
     origin,
     top: {},
     frameElement: null,
     hint: { ...hint, parentOrigin: "http://127.0.0.1:60676/evil" },
   })), false);
-  assert.equal(isTopWindow(mockWindow({
+  assert.equal(usesDesktopMode(mockWindow({
     origin,
     top: {},
     frameElement: null,
     hint: { ...hint, parentOrigin: "http://127.0.0.1:3201" },
   })), false);
-  assert.equal(isTopWindow(mockWindow({
+  assert.equal(usesDesktopMode(mockWindow({
     origin,
     top: {},
     frameElement: null,
     hint: { ...hint, parentOrigin: "http://localhost:60676" },
   })), false);
-  assert.equal(isTopWindow(mockWindow({
+  assert.equal(usesDesktopMode(mockWindow({
     origin,
     top: {},
     frameElement: "throw",
@@ -342,24 +338,41 @@ function sha256(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function loadIsTopWindow(source: string): (windowLike: object) => boolean {
-  const start = source.indexOf("function isTopWindow()");
-  assert.notEqual(start, -1);
-  let depth = 0;
-  let end = -1;
-  for (let i = source.indexOf("{", start); i < source.length; i += 1) {
-    if (source[i] === "{") depth += 1;
-    else if (source[i] === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        end = i + 1;
-        break;
-      }
-    }
-  }
-  assert.notEqual(end, -1);
-  const fn = new Function("window", `${source.slice(start, end)}; return isTopWindow();`);
-  return (windowLike) => fn(windowLike) as boolean;
+function loadXpDesktopMode(source: string): (windowLike: object) => boolean {
+  const script = new Script(source);
+  return (windowLike) => {
+    const attributes = new Map<string, string>();
+    const createElement = () => ({
+      dataset: {},
+      addEventListener() {},
+      appendChild() {},
+      querySelector: (selector: string) => selector === ".xp-desk-label" ? { textContent: "" } : null,
+    });
+    const document = {
+      documentElement: { style: {}, setAttribute: (name: string, value: string) => attributes.set(name, value) },
+      body: { ...createElement(), hasAttribute: () => false },
+      head: createElement(),
+      createElement,
+      addEventListener() {},
+      getElementById: () => null,
+      querySelector: () => null,
+    };
+    let plugin: { apply(ctx: object): void } | undefined;
+    const window = Object.assign(windowLike, {
+      __ModuleLoader__: { load: ({ factory }: { factory: () => typeof plugin }) => { plugin = factory(); } },
+      addEventListener() {},
+      setInterval() {},
+    });
+    script.runInNewContext({
+      window, document, URL, setTimeout() {},
+      MutationObserver: class { observe() {} },
+    });
+    assert.ok(plugin, "the XP bundle registers with the module loader");
+    plugin.apply({});
+    const desktop = attributes.get("data-xp-desktop") === "1";
+    assert.equal(attributes.get("data-xp-win") === "1", !desktop, "the XP bundle selects exactly one mode");
+    return desktop;
+  };
 }
 
 function mockWindow(opts: {

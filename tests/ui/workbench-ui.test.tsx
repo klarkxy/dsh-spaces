@@ -21,6 +21,9 @@ import type {
 } from "../../src/shared/workbench.ts";
 import type { WorkbenchProductRequest, WorkbenchProductResult } from "../../src/shared/workbench-product.ts";
 import type { PackageSource } from "../../src/shared/types.ts";
+import { NativeHostController } from "../../packages/plugin/src/client/ui/native-controller.ts";
+import { NativeHostShell } from "../../packages/plugin/src/client/ui/native-shell.tsx";
+import { NATIVE_RAIL_STORAGE_KEY, persistNativeRailCollapsed } from "../../packages/plugin/src/client/ui/spaces-rail.tsx";
 import { WorkbenchApp } from "../../packages/plugin/src/workbench/app.tsx";
 import { JobsList, WorkbenchView } from "../../packages/plugin/src/workbench/components.tsx";
 import { attachSurfaceBridge } from "../../packages/plugin/src/workbench/surface-bridge.ts";
@@ -39,6 +42,7 @@ import {
 } from "../../packages/plugin/src/workbench/view-session.ts";
 import { validateWorkbenchIcon } from "../../packages/plugin/src/workbench/icons.ts";
 import {
+  defaultStorage,
   persistLooksSafe,
   readPersist,
   WORKBENCH_STORAGE_KEY,
@@ -1021,6 +1025,133 @@ test("cancel is only offered when canCancel is true", async () => {
   ctrl.cancelJob("c1");
   await flush();
   assert.equal(api.calls.filter((item) => item.method === "cancel").length, 1);
+});
+
+for (const [scenario, descriptor] of [
+  ["its getter throws SecurityError", { get() { throw new DOMException("Storage is unavailable", "SecurityError"); } }],
+  ["it has no storage methods", { value: {} }],
+] as const) {
+  test(`defaultStorage falls back to memory when ${scenario}`, () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, ...descriptor });
+    try {
+      const storage = defaultStorage();
+      assert.equal(storage.getItem("key"), null);
+      storage.setItem("key", "value");
+      assert.equal(storage.getItem("key"), "value");
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+}
+
+for (const method of ["getItem", "setItem", "removeItem"] as const) {
+  test(`a SecurityError from localStorage.${method} does not break workbench construction or native shell SSR`, () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const blocked = {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+      [method]() { throw new DOMException("Storage is unavailable", "SecurityError"); },
+    };
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: blocked });
+    try {
+      const storage = defaultStorage();
+      assert.notEqual(storage, blocked);
+      storage.setItem("key", "value");
+      assert.equal(storage.getItem("key"), "value");
+      const workbench = new WorkbenchController(fakeApi());
+      assert.equal(workbench.getSnapshot().boot, "loading");
+      const host = new NativeHostController({} as never, {} as never);
+      assert.match(renderToStaticMarkup(<NativeHostShell controller={host} />), /data-spaces-native="true"/);
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+}
+
+test("quota-limited storage keeps saved preferences readable without blocking theme, home or rail updates", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  for (const quotaError of [new DOMException("Storage is full", "QuotaExceededError"), { code: 22 }, { code: 1014 }]) {
+    let writeError: unknown = quotaError;
+    const writes: string[] = [];
+    const storage = {
+      getItem: (key: string) => key === WORKBENCH_STORAGE_KEY ? '{"theme":"dark"}' : null,
+      setItem(key: string) {
+        writes.push(key);
+        throw writeError;
+      },
+      removeItem() { assert.fail("the failed write did not create a probe key"); },
+    };
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+    try {
+      const workbench = new WorkbenchController(fakeApi());
+      assert.equal(workbench.getSnapshot().theme, "dark");
+      const wrapped = defaultStorage();
+      writes.length = 0;
+      workbench.setTheme("light");
+      assert.equal(workbench.getSnapshot().theme, "light");
+      workbench.selectHome();
+      assert.equal(workbench.getSnapshot().selected, "home");
+      persistNativeRailCollapsed(true, wrapped);
+      assert.deepEqual(writes, [WORKBENCH_STORAGE_KEY, WORKBENCH_STORAGE_KEY, NATIVE_RAIL_STORAGE_KEY]);
+      writeError = new DOMException("Storage is unavailable", "SecurityError");
+      assert.throws(() => wrapped.setItem("key", "value"), { name: "SecurityError" });
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  }
+});
+
+test("defaultStorage removes its probe key or restores its previous value", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  try {
+    for (const entries of [[], [["dsh-spaces.storage-probe", "previous"]]] as const) {
+      const map = new Map<string, string>(entries);
+      const storage = {
+        getItem: (key: string) => map.get(key) ?? null,
+        setItem: (key: string, value: string) => { map.set(key, value); },
+        removeItem: (key: string) => { map.delete(key); },
+      };
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+      defaultStorage();
+      assert.deepEqual([...map], entries);
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("defaultStorage reuses its probed wrapper and tolerates quota errors after a successful probe", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const writes: string[] = [];
+  let full = false;
+  const storage = {
+    getItem: () => null,
+    setItem(key: string) {
+      writes.push(key);
+      if (full) throw new DOMException("Storage is full", "QuotaExceededError");
+    },
+    removeItem() {},
+  };
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  try {
+    const wrapped = defaultStorage();
+    assert.equal(writes.length, 1);
+    full = true;
+    assert.equal(defaultStorage(), wrapped);
+    assert.equal(writes.length, 1);
+    wrapped.setItem(WORKBENCH_STORAGE_KEY, '{"theme":"dark"}');
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1], WORKBENCH_STORAGE_KEY);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
 });
 
 test("localStorage only keeps selectedId, locale and theme", async () => {

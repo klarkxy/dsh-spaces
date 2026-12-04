@@ -2,6 +2,7 @@ import type { ThemePreference } from "../../../../src/shared/types";
 import { defaultWorkbenchLocale, type WorkbenchLocale } from "./i18n";
 
 export const WORKBENCH_STORAGE_KEY = "dsh-spaces.workbench.ui";
+const STORAGE_PROBE_KEY = "dsh-spaces.storage-probe";
 
 export interface WorkbenchPersist {
   selectedId: string | null;
@@ -14,6 +15,7 @@ export interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
+const probedStorage = new WeakMap<StorageLike, StorageLike>();
 const HOME_ID = "__home__";
 
 export function homeSelectionId(): string {
@@ -34,9 +36,47 @@ function memoryStorage(): StorageLike {
   };
 }
 
+function isStorageQuotaError(error: unknown): boolean {
+  return !!error && typeof error === "object" && (
+    ("name" in error && error.name === "QuotaExceededError") ||
+    ("code" in error && (error.code === 22 || error.code === 1014))
+  );
+}
+
+function quotaTolerantStorage(storage: StorageLike): StorageLike {
+  const wrapper: StorageLike = {
+    getItem: (key) => storage.getItem(key),
+    setItem: (key, value) => {
+      try {
+        storage.setItem(key, value);
+      } catch (error) {
+        if (!isStorageQuotaError(error)) throw error;
+      }
+    },
+  };
+  probedStorage.set(storage, wrapper);
+  return wrapper;
+}
+
 export function defaultStorage(): StorageLike {
   try {
-    if (typeof localStorage !== "undefined") return localStorage;
+    const storage = globalThis.localStorage;
+    if (typeof storage?.getItem === "function" && typeof storage.setItem === "function") {
+      const cached = probedStorage.get(storage);
+      if (cached) return cached;
+      const previous = storage.getItem(STORAGE_PROBE_KEY);
+      if (typeof storage.removeItem === "function") {
+        try {
+          storage.setItem(STORAGE_PROBE_KEY, "");
+        } catch (error) {
+          if (isStorageQuotaError(error)) return quotaTolerantStorage(storage);
+          throw error;
+        }
+        if (previous === null) storage.removeItem(STORAGE_PROBE_KEY);
+        else storage.setItem(STORAGE_PROBE_KEY, previous);
+      }
+      return quotaTolerantStorage(storage);
+    }
   } catch {
     /* ignore */
   }

@@ -9,7 +9,7 @@ import { extract as extractTarArchive } from "tar";
 import { t } from "../../../shared/i18n";
 import type { PackageSource } from "../../../shared/types";
 import { inferPackageSource } from "../../../shared/types";
-import { isSupportedNodeVersion } from "../../../shared/node-version";
+import { isSupportedNodeVersion, SUPPORTED_NODE_RANGE } from "../../../shared/node-version";
 import { atomicWrite, renameDirectoryAsync } from "../atomic";
 import { ProcessTerminationError, terminateProcessTree } from "./terminate-process";
 import {
@@ -314,7 +314,7 @@ export async function extractArchiveAsync(archive: string, dest: string): Promis
 export async function ensureNode(onLine?: (line: string) => void): Promise<string> {
   const existing = nodeExecutable();
   if (existing) {
-    if (!await supportsCliEntry(existing)) throw new Error("The managed runtime is unavailable or unsupported. DSH Spaces requires Node.js 24.9+ (24.x) or 26.x.");
+    if (!await supportsCliEntry(existing)) throw new Error(`The managed runtime is unavailable or unsupported. DSH Spaces requires Node.js ${SUPPORTED_NODE_RANGE}.`);
     return existing;
   }
   const source = currentPackageSource();

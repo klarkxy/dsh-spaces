@@ -33,7 +33,7 @@ import {
 import { extractArchiveAsync } from "../../src/adapters/node/runtime/toolchain.ts";
 import staticAssets from "../../src/shared/static-assets.json";
 import { create as createTar } from "tar";
-import { PLUGIN_REQUIRED } from "../../scripts/pack-spaces-plugin.mjs";
+import { assertSpaceControlPatch, PLUGIN_REQUIRED } from "../../scripts/pack-spaces-plugin.mjs";
 
 const temps: string[] = [];
 
@@ -369,6 +369,61 @@ test("pack-spaces-plugin required list includes the v2 manifest and bridge asset
   ]) {
     assert.ok(PLUGIN_REQUIRED.includes(rel), `PLUGIN_REQUIRED missing ${rel}`);
   }
+});
+
+test("pack preflight requires array inserts and an enabled canonical space-control entry", async () => {
+  const row = { id: "dsh-space-control", name: "dsh-spaces/space-control" };
+  const insertion = { insert: [row] };
+  await assert.doesNotReject(() => assertSpaceControlPatch([
+    { insert: [{ id: "dsh-spaces", name: "dsh-spaces", config: {} }] },
+    insertion,
+  ]));
+  await assert.rejects(() => assertSpaceControlPatch([{ insert: row }]), /insert must be an array/);
+  await assert.rejects(() => assertSpaceControlPatch([insertion, { insert: null }]), /insert must be an array/);
+  await assert.rejects(() => assertSpaceControlPatch([{ insert: [{ ...row, name: "unrelated" }] }]), /must name dsh-space-control/);
+  await assert.rejects(() => assertSpaceControlPatch([insertion, { id: row.id, disabled: true }]), /must not disable dsh-space-control/);
+  await assert.rejects(() => assertSpaceControlPatch([{ insert: [{ ...row, disabled: true }] }]), /must not disable dsh-space-control/);
+});
+
+test("pack preflight validates the final space-control entry in Cordis patch order", async () => {
+  const id = "dsh-space-control";
+  const name = "dsh-spaces/space-control";
+  const insertion = { insert: [{ id, name }] };
+  const disabled = { id, disabled: true };
+  const enabled = { id, disabled: false };
+  const renamed = { insert: [{ id, name: "unrelated" }] };
+  await assert.doesNotReject(() => assertSpaceControlPatch([insertion, disabled, enabled]));
+  await assert.doesNotReject(() => assertSpaceControlPatch([disabled, insertion]));
+  await assert.doesNotReject(() => assertSpaceControlPatch([renamed, insertion]));
+  await assert.rejects(() => assertSpaceControlPatch([insertion, renamed]), /must name dsh-space-control/);
+  await assert.doesNotReject(() => assertSpaceControlPatch([insertion, { id, name: "unrelated" }]));
+});
+
+test("pack preflight rejects malformed operations even when space-control would otherwise mount", async () => {
+  const row = { id: "dsh-space-control", name: "dsh-spaces/space-control" };
+  for (const invalid of ["invalid", 42, false, null, []]) {
+    await assert.rejects(() => assertSpaceControlPatch([{ insert: [row] }, invalid]), /patch operation 2 must be a mapping/);
+  }
+  await assert.rejects(() => assertSpaceControlPatch([
+    { insert: [row, { id: "group", name: "cordis:group", group: true, config: [null] }] },
+  ]), /inserted entries must be mappings/);
+});
+
+test("pack preflight counts nested space-control only in surviving Cordis groups", async () => {
+  const row = { id: "dsh-space-control", name: "dsh-spaces/space-control" };
+  const parent = { id: "parent", name: "cordis:group", group: true, config: [row] };
+  await assert.doesNotReject(() => assertSpaceControlPatch([{ insert: [parent] }]));
+  await assert.rejects(() => assertSpaceControlPatch([
+    { insert: [parent] },
+    { insert: [{ ...parent, config: [] }] },
+  ]), /row missing/);
+  await assert.rejects(() => assertSpaceControlPatch([
+    { insert: [{ ...parent, name: "parent-plugin" }] },
+  ]), /row missing/);
+  await assert.rejects(() => assertSpaceControlPatch([
+    { insert: [{ ...row, disabled: true }, { id: parent.id, name: "parent-plugin" }] },
+    { id: parent.id, insert: [row] },
+  ]), /must not disable dsh-space-control/);
 });
 
 test("optional LICENSE files are included when present as regular files", () => {
