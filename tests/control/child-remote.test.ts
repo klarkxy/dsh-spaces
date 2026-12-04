@@ -23,6 +23,7 @@ import {
   type ChildRemotePorts,
 } from "../../src/adapters/node/supervisor/child-remote.ts";
 import { ControlPublicError, parseControlPlanInput } from "../../src/shared/control.ts";
+import { publicPendingBuildKeys } from "../../src/shared/plugin-source.ts";
 import { WorkbenchJobStore, type WorkbenchJobContext } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
 import type { LivePlanRequest } from "../../src/adapters/node/supervisor/child-remote.ts";
 import {
@@ -467,6 +468,12 @@ test("plugin.live.install fails honestly when the read-back does not match", asy
     } as LivePlanRequest, jobContext()),
     (error) => code(error) === "control/failed" && /read back version/.test((error as Error).message),
   );
+});
+
+test("pending build key normalization scans at most the first 512 entries", () => {
+  const keys = Array<string>(511).fill("dep@1.0.0");
+  keys.push("last-scanned@1.0.0", "outside-scan@1.0.0");
+  assert.deepEqual(publicPendingBuildKeys(keys), ["dep@1.0.0", "last-scanned@1.0.0"]);
 });
 
 test("plugin.live.install reports pending build keys instead of installing twice", async (t) => {

@@ -1,10 +1,11 @@
 import { join } from "node:path";
 import { runBatch } from "../../../../shared/batch";
 import { ControlPublicError, type ControlErrorCode } from "../../../../shared/control";
+import { publicPendingBuildKeys } from "../../../../shared/plugin-source";
 import { formatWorkbenchFailure, type WorkbenchJobResult, type WorkbenchJobStep } from "../../../../shared/workbench";
 import { applyXpEmbedCompatibility, XP_PACKAGE_NAME, XP_SUPPORTED_VERSION } from "../../diagnostics/xp-compatibility";
 import { installSpecFor, pendingBuildKeys, writeBuildPolicy } from "../../products/plugin-exact-source";
-import { WorkbenchJobAbortError, WorkbenchJobError, type WorkbenchJobContext, type WorkbenchJobErrorCode } from "../workbench-jobs";
+import { sanitizeJobText, WorkbenchJobAbortError, WorkbenchJobError, type WorkbenchJobContext, type WorkbenchJobErrorCode } from "../workbench-jobs";
 import type { MaintenanceLivePluginInput } from "../workbench-maintenance-ports";
 import type { MaintenanceContext } from "./context";
 import type { PluginMutationJournalStore } from "./plugin-mutation-journal";
@@ -147,11 +148,12 @@ export class MaintenancePluginBatch {
           try {
             await this.ctx.pluginAddImpl(this.ctx.ports.home, command.spaceId, installSpecFor(plugin));
           } catch (error) {
-            const pending = pendingBuildKeys(error instanceof Error ? error.message : String(error));
+            const reason = error instanceof Error ? error.message : String(error);
+            const pending = pendingBuildKeys(reason);
             if (pending.length) {
-              throw new Error(
-                `${error instanceof Error ? error.message : String(error)} Pending builds awaiting approval: ${pending.join(", ")}`,
-              );
+              const keys = publicPendingBuildKeys(pending);
+              const summary = keys.length ? "Build scripts are awaiting approval." : "No approvable keys were reported.";
+              throw new PendingPluginBuildsError(`${summary} ${sanitizeJobText(reason).slice(0, 500)}`, keys);
             }
             throw error;
           }
@@ -515,6 +517,7 @@ export class MaintenancePluginBatch {
         stage,
         packageName,
         pluginAttribution: "known",
+        ...(error instanceof PendingPluginBuildsError ? { pendingBuilds: error.pendingBuilds } : {}),
       }, { spaceScoped });
     }
   }

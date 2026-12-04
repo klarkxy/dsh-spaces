@@ -1391,11 +1391,40 @@ test("plugin.install.spec reports pending build keys without approving them", as
   });
   await assert.rejects(
     () => maintenance.execute(plan.id, jobCtx()),
-    (error: unknown) => /Pending builds awaiting approval: github\.com\/org\/dep/.test((error as Error).message),
+    (error: unknown) => error instanceof WorkbenchJobError &&
+      /No approvable keys were reported/.test(error.message) &&
+      /ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED/.test(error.message) &&
+      error.context?.pendingBuilds?.length === 0,
   );
   // Deny-by-default policy was still written before the attempted install.
   const policy = readFileSync(join(home, "profiles", "space-coding", "pnpm-workspace.yaml"), "utf8");
   assert.match(policy, /dangerouslyAllowAllBuilds: false/);
+});
+
+test("a stopped exact-source install persists normalized pending build keys and archives the failure", async () => {
+  const { home, maintenance, state } = harness({
+    pluginAdd: async () => {
+      throw new Error("Ignored build scripts: dep@1.0.0, https://example.invalid/not-a-key, dep@1.0.0, @scope/other@2.0.0");
+    },
+  });
+  state.status["space-coding"] = "stopped";
+  const plan = await maintenance.preview({
+    kind: "plugin.install.spec",
+    spaceId: "space-coding",
+    source: { npm: { packageName: "dsh-outline", version: "1.2.3" } },
+  });
+  const jobs = new WorkbenchJobStore({ home });
+  const { id } = await jobs.submit({ kind: "plan.execute", planId: plan.id }, "req-offline-pending-builds", (ctx) => maintenance.execute(plan.id, ctx));
+  await jobs.whenIdle();
+
+  const job = new WorkbenchJobStore({ home }).job(id);
+  assert.equal(job.status, "failed");
+  assert.equal(job.error?.code, "workbench/failed");
+  assert.deepEqual(job.error?.pendingBuilds, ["dep@1.0.0", "@scope/other@2.0.0"]);
+  assert.deepEqual(state.maintenance, []);
+  assert.deepEqual(state.started, []);
+  const failures = join(home, WORKBENCH_CONTROL_DIR_NAME, "failures");
+  assert.ok(readdirSync(failures).some((name) => name.startsWith("plugin-mutation-")));
 });
 
 test("running plugin plans apply live without stopping, surface restart-required, and partition mixed running/stopped targets", async () => {
@@ -1455,7 +1484,7 @@ test("a running Workbench install scopes reported pending builds without hiding 
       name: "32 approvable keys survive without overflowing the job message",
       keys: pendingBuilds,
       expectedKeys: pendingBuilds,
-      reason: /The install failed because build scripts were blocked\./,
+      reason: /The install failed because build scripts were blocked\. Stop the space, then reinstall with these keys in approvedBuilds on the package source\./,
       malformed: false,
     },
     {

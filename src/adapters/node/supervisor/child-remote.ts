@@ -709,7 +709,9 @@ export async function runLivePlugin(
           const reason = "The install failed because build scripts were blocked.";
           if (!control) {
             return new PendingPluginBuildsError(
-              pendingBuilds.length ? reason : `${reason} No approvable keys were reported.`,
+              pendingBuilds.length
+                ? `${reason} Stop the space, then reinstall with these keys in approvedBuilds on the package source.`
+                : `${reason} No approvable keys were reported.`,
               [...pendingBuilds],
             );
           }
