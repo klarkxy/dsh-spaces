@@ -401,6 +401,7 @@ export const WORKBENCH_SHELL_CSS = `
   line-height: 20px;
 }
 .dsh-wb-job[data-status="failed"] { border-left: 2px solid var(--wb-danger); padding-left: 10px; }
+.dsh-wb-job-builds { margin: 4px 0 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .dsh-wb-glyphs { display: flex; flex-wrap: wrap; gap: 8px; }
 .dsh-wb-avatars { display: grid; grid-template-columns: repeat(auto-fit, 48px); gap: 10px; max-width: 280px; }
 

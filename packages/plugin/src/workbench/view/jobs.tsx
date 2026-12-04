@@ -246,6 +246,14 @@ export function JobsList({
                     : ""}
               </p>
             )}
+            {job.status === "failed" && job.error?.pendingBuilds?.length ? (
+              <div>
+                {t(locale, "jobs.pendingBuilds")}
+                <ul className="dsh-wb-job-builds" aria-label={t(locale, "jobs.pendingBuilds")}>
+                  {job.error.pendingBuilds.map((key) => <li key={key}><code>{key}</code></li>)}
+                </ul>
+              </div>
+            ) : null}
             {job.result?.product && (job.result.product.kind === "space.import" || job.result.product.kind === "template.create") ? (
               <ImportResultCard locale={locale} result={job.result.product.import} />
             ) : null}
