@@ -50,6 +50,7 @@ function dummyPayload(): { root: string; lib: string } {
     ["lib/typert.host.js", "export const host = 1;\n"],
     ["lib/typert.remote-client.js", "export const remote = 1;\n"],
     ["lib/client.js", "export const client = 1;\n"],
+    ["lib/client.host.js", "export const hostClient = 1;\n"],
     ["lib/supervisor/package.json", `${JSON.stringify({ name: COMPONENT_PAYLOAD_PACKAGES.supervisor, version: "2.0.0" })}\n`],
     ["lib/supervisor/index.js", "export const supervisor = 1;\n"],
     ["lib/supervisor/LICENSE", "supervisor-license\n"],
@@ -79,6 +80,7 @@ test("stage copies the v2 payload under components/<digest> outside Home", () =>
   const staged = stageComponentPayload(home, tools, lib);
   assert.equal(staged.digest, source.digest);
   assert.equal(staged.packageRoot, join(tools, "components", source.digest));
+  assert.deepEqual(readFileSync(join(staged.payloadRootLib, "client.host.js")), readFileSync(join(lib, "client.host.js")));
   assert.equal(readSelectedComponentPayload(home, tools), undefined);
   assert.equal(source.files.some((file) => file.path === "src/secret.ts"), false);
   assert.ok(!staged.packageRoot.startsWith(home));
@@ -96,6 +98,7 @@ test("stage reads a validated payload from profiles/web inside the target Home",
     ["lib/typert.host.js", "export const host = 1;\n"],
     ["lib/typert.remote-client.js", "export const remote = 1;\n"],
     ["lib/client.js", "export const client = 1;\n"],
+    ["lib/client.host.js", "export const hostClient = 1;\n"],
     ["lib/supervisor/package.json", `${JSON.stringify({ name: COMPONENT_PAYLOAD_PACKAGES.supervisor, version: "2.0.0" })}\n`],
     ["lib/supervisor/index.js", "export const supervisor = 1;\n"],
     ["lib/supervisor/LICENSE", "supervisor-license\n"],

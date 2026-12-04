@@ -68,6 +68,7 @@ function dummyTree(options: { skip?: string[] } = {}): { root: string; lib: stri
     ["lib/typert.host.js", "export const host = 1;\n"],
     ["lib/typert.remote-client.js", "export const remote = 1;\n"],
     ["lib/client.js", "export const client = 1;\n"],
+    ["lib/client.host.js", "export const hostClient = 1;\n"],
     ["lib/supervisor/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.supervisor, "2.0.0")],
     ["lib/supervisor/index.js", "export const supervisor = 1;\n"],
     ["lib/supervisor/LICENSE", "supervisor-license\n"],
@@ -131,6 +132,20 @@ test("write and validate a complete four-component dummy payload", () => {
   const again = validateComponentPayload(lib);
   assert.equal(again.digest, written.digest);
   assert.equal(again.files.length, written.files.length);
+});
+
+test("payload validation rejects a manifest that omits the host client chunk", () => {
+  const { root, lib } = dummyTree();
+  const { manifest } = writeComponentPayloadManifest(lib);
+  const plugin = manifest.components["manager-plugin"];
+  writeManifest(root, {
+    ...manifest,
+    components: {
+      ...manifest.components,
+      "manager-plugin": { ...plugin, files: plugin.files.filter(file => file.path !== "lib/client.host.js") },
+    },
+  });
+  assert.throws(() => validateComponentPayload(lib), /missing required file lib\/client\.host\.js/);
 });
 
 test("view-bridge archive is deterministic and validates against the payload manifest", async () => {

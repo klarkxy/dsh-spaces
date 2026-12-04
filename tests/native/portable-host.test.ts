@@ -317,7 +317,7 @@ test("the native surface opens the create dialog only for a valid create intent"
 
 test("host surfaces take background and text color from DSH 0.2 theme tokens", async () => {
   const { HOST_SHELL_CSS } = await import("../../packages/plugin/src/client/host-shell.tsx");
-  const { GuidePanelView } = await import("../../packages/plugin/src/client/index.tsx");
+  const { GuidePanelView } = await import("../../packages/plugin/src/client/host-view.tsx");
   (await import("../support/static-assets")).installStubStaticAssetResolver();
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");

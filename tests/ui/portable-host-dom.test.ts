@@ -744,7 +744,7 @@ test("DOM: mountNativeHostOverlay handles slot unmount/remount, same-commit key 
       contents: `
         import React, { useEffect, useState } from "react";
         import { createRoot } from "react-dom/client";
-        import { mountNativeHostOverlay } from "./packages/plugin/src/client/index.tsx";
+        import { mountNativeHostOverlay } from "./packages/plugin/src/client/host-view.tsx";
         import { setStaticAssetResolver } from "./src/shared/static-asset-url";
         setStaticAssetResolver((file: string) => "/assets/" + file);
         import { presentationStreamFromRead } from "./tests/helpers/presentation-stream.ts";
@@ -819,6 +819,9 @@ test("DOM: mountNativeHostOverlay handles slot unmount/remount, same-commit key 
   const page = await browser.newPage({ locale: "zh-CN" }); await page.goto(server.origin);
   await page.locator('[data-space-id="coding"]').waitFor();
   assert.equal(begins, 1);
+  const pinnedAvatar = page.locator('[data-space-id="desktop"] img');
+  assert.match(await pinnedAvatar.getAttribute("src") ?? "", /^data:image\/webp;base64,/);
+  await pinnedAvatar.evaluate((img: HTMLImageElement) => img.decode());
 
   // Ordinary parent re-render with unchanged slotKey keeps the live controller and DOM node without restarting.
   await page.evaluate(() => {

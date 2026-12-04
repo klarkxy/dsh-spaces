@@ -69,6 +69,12 @@ test('linked repository resolves the same plugin, client, remotes and patch as t
       const specifier = entry === '.' ? repo.name : `${repo.name}/${entry.slice(2)}`;
       assert.equal(realpathSync(require.resolve(specifier)), realpathSync(resolve(root, 'packages/plugin', published.exports[entry])));
     }
+    const linkedClient = require.resolve(`${repo.name}/client`);
+    const publishedClient = resolve(root, 'packages/plugin', published.exports['./client']);
+    for (const entry of [linkedClient, publishedClient]) {
+      const chunk = resolve(entry, '../client.host.js');
+      assert.equal(realpathSync(chunk), realpathSync(resolve(root, 'packages/plugin/lib/client.host.js')));
+    }
     assert.equal(repo.exports['./assets/*'], './packages/plugin/lib/assets/*');
     assert.equal(published.exports['./assets/*'], './lib/assets/*');
     const brand = JSON.parse(readFileSync(join(root, 'src/shared/static-assets.json'), 'utf8')).files.find(file => file.startsWith('brand.'));

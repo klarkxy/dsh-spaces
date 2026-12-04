@@ -1,6 +1,7 @@
 import { build } from 'esbuild';
 import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -20,15 +21,22 @@ async function buildNodeCli(entryPoint, outfile, extra = {}) {
   if (check.status !== 0) throw new Error(`Invalid bundled CLI: ${outfile}`);
 }
 
-async function buildClient(packageName, entryPoint, outfile, extraExternal = []) {
-  const client = await build({ ...common, platform: 'browser', format: 'cjs', jsx: 'automatic', minify: distribution, external: ['@deepseek-ai/*', 'react', 'react/*', ...extraExternal], entryPoints: [entryPoint], write: false, metafile: true });
+async function buildClient(packageName, entryPoint, outfile, { extraExternal = [], define, chunk, maxBytes } = {}) {
+  const client = await build({ ...common, platform: 'browser', format: 'cjs', jsx: 'automatic', minify: distribution, external: ['@deepseek-ai/*', 'react', 'react/*', ...extraExternal], define, entryPoints: [entryPoint], write: false, metafile: true });
   const clientJs = client.outputFiles.find(file => file.path.endsWith('.js') || file.path === '<stdout>');
-  if (!clientJs || client.outputFiles.length !== 1) throw new Error('The client must bundle its styles and code into one host module');
+  if (!clientJs || client.outputFiles.length !== 1) throw new Error('Each client entry must bundle its styles and code into one host module');
   for (const path of Object.keys(client.metafile.inputs)) {
     if (/node_modules[\\/]react(?:-dom)?[\\/]/.test(path)) throw new Error('Client bundled a second React runtime');
     if (/src[\\/](?:adapters|shared[\\/]node)[\\/]/.test(path)) throw new Error('Client imported Node-only code');
   }
-  await writeFile(at(outfile), `window.__ModuleLoader__.load({id:${JSON.stringify(packageName)},factory:(require)=>{const module={exports:{}};const exports=module.exports;\n${clientJs.text}\nreturn module.exports;}});\n`);
+  const registration = chunk ? `id:${JSON.stringify(packageName)},chunk:${JSON.stringify(chunk)}` : `id:${JSON.stringify(packageName)}`;
+  const revision = chunk && createHash('sha256').update(clientJs.contents).digest('hex');
+  const exported = revision ? `Object.assign(module.exports,{revision:${JSON.stringify(revision)}})` : 'module.exports';
+  const output = `window.__ModuleLoader__.load({${registration},factory:(require)=>{const module={exports:{}};const exports=module.exports;\n${clientJs.text}\nreturn ${exported};}});\n`;
+  const size = Buffer.byteLength(output);
+  if (maxBytes !== undefined && size >= maxBytes) throw new Error(`${outfile} is ${size} bytes; expected less than ${maxBytes}`);
+  await writeFile(at(outfile), output);
+  return revision;
 }
 
 
@@ -64,7 +72,15 @@ await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nod
   'typert.host': 'packages/plugin/src/typert.host.ts',
   'typert.remote-client': 'packages/plugin/src/typert.remote-client.ts',
 }, outdir: 'packages/plugin/lib' });
-await buildClient('dsh-spaces', 'packages/plugin/src/client/index.tsx', 'packages/plugin/lib/client.js', ['zod']);
+const hostChunk = 'client.host.js';
+const hostRevision = await buildClient('dsh-spaces', 'packages/plugin/src/client/host-view.tsx', `packages/plugin/lib/${hostChunk}`, { extraExternal: ['zod'], chunk: hostChunk });
+await buildClient('dsh-spaces', 'packages/plugin/src/client/index.tsx', 'packages/plugin/lib/client.js', {
+  maxBytes: 16_000,
+  define: {
+    __DSH_SPACES_CLIENT_CHUNK__: JSON.stringify(`./${hostChunk}`),
+    __DSH_SPACES_CLIENT_CHUNK_REVISION__: JSON.stringify(hostRevision),
+  },
+});
 await copyFile(at('LICENSE'), at('packages/plugin/LICENSE'));
 
 await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire }, external: sdkExternal,
@@ -98,7 +114,6 @@ await copyFile(at('LICENSE'), at('packages/supervisor/LICENSE'));
 await copyStaticAssets();
 
 async function copyStaticAssets() {
-  const { createHash } = await import('node:crypto');
   const manifest = JSON.parse(await readFile(at('src/shared/static-assets.json'), 'utf8'));
   for (const file of manifest.files) {
     if (!/^(?:brand\.[-a-f0-9]{12}|space-avatars\/[-a-z0-9]+\.[-a-f0-9]{12})\.webp$/.test(file)) {

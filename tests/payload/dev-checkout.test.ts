@@ -71,6 +71,7 @@ function writeCheckoutPayload(root: string): string {
     ["lib/typert.host.js", "export {};\n"],
     ["lib/typert.remote-client.js", "export {};\n"],
     ["lib/client.js", "export {};\n"],
+    ["lib/client.host.js", "export {};\n"],
     ["lib/supervisor/package.json", pkg(COMPONENT_PAYLOAD_PACKAGES.supervisor)],
     ["lib/supervisor/index.js", "export {};\n"],
     ["lib/supervisor/runtime-install-worker.mjs", "export {};\n"],

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
-import { SpaceGlyph } from "../../workbench/space-glyph";
+import { DESKTOP_AVATAR_URL } from "../../../../../src/shared/space-avatars";
 import type { NativeHostController } from "./native-controller";
 import { useServiceRestart } from "./service-restart";
 import { hostTexts } from "./host-texts";
@@ -52,7 +52,7 @@ function DesktopHostShellView({ controller, onRestarted }: { controller: NativeH
     controller={controller}
     mainLabel={`${texts.desktopMain}${glowSuffix}`}
     mainTitle={`${texts.desktopMainPinned}${glowSuffix}`}
-    mainGlyph={<SpaceGlyph spaceId="desktop" />}
+    mainGlyph={<img className="dsh-wb-glyph-img" src={DESKTOP_AVATAR_URL} alt="" draggable={false} />}
     guideActions={<>
       {ui.phase === "failed" && restart.reloadAction}
       {["failed", "service-stopped"].includes(ui.phase) && restart.action}
