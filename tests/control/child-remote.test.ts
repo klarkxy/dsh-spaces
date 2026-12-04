@@ -482,7 +482,7 @@ test("plugin.live.install reports pending build keys instead of installing twice
     value: {
       changed: true, application: "failed", stage: "install", target: "dsh-plugin-a@1.2.3",
       error: { code: "operation-error", diagnostic: "ignored build scripts" },
-      pendingBuilds: [invalidKey, redactedKey, ...pendingBuilds, extraValidKey],
+      pendingBuilds: [invalidKey, redactedKey, ...Array<string>(32).fill("dep@1.0.0"), ...pendingBuilds.slice(1), extraValidKey],
     },
   });
   fake.answers.set("pluginManager/waitForInstall", { ok: true, value: null });
