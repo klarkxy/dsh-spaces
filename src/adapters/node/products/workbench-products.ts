@@ -89,6 +89,8 @@ export interface WorkbenchProductPorts {
   baseVersions?(base: SpaceBase): Promise<SpaceBaseVersions>;
   home: string;
   observation(): WorkbenchProductObservation;
+  /** Settings drafts bind to the Home settings digest, not the global revision. */
+  settingsObservation?(): WorkbenchProductObservation;
   managerId(): string | null;
   listSpaces(): WorkbenchSpace[];
   createSpace(input: WorkbenchProductCreateInput, ctx: WorkbenchJobContext): Promise<unknown>;
@@ -139,7 +141,11 @@ export class WorkbenchProductService {
         return { method: 'base.versions', ...await this.ports.baseVersions(request.base), observation };
       }
       case "settings":
-        return { method: "settings", ...this.readSettings(), observation };
+        return {
+          method: "settings",
+          ...this.readSettings(),
+          observation: this.ports.settingsObservation?.() ?? observation,
+        };
       case "catalog":
         return { method: "catalog", catalog: this.readCatalog(request.query), observation };
       case "library":

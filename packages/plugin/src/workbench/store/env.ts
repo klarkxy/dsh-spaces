@@ -48,6 +48,16 @@ export function createDefaultEnv(): WorkbenchEnv {
       document.addEventListener("visibilitychange", listener);
       return () => document.removeEventListener("visibilitychange", listener);
     },
+    onUserInteraction: (listener) => {
+      if (typeof document === "undefined") return () => undefined;
+      const handler = () => listener();
+      document.addEventListener("pointerdown", handler);
+      document.addEventListener("keydown", handler);
+      return () => {
+        document.removeEventListener("pointerdown", handler);
+        document.removeEventListener("keydown", handler);
+      };
+    },
     setTimeout: (handler, ms) => setTimeout(handler, ms),
     clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
     now: () => Date.now(),

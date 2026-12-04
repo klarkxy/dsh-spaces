@@ -116,6 +116,7 @@ function createService(
   const ports: WorkbenchProductPorts = {
     home: dshHome,
     observation: overrides.observation ?? (() => observation(overrides.epoch)),
+    settingsObservation: overrides.settingsObservation,
     managerId: overrides.managerId ?? (() => "manager"),
     listSpaces: overrides.listSpaces ?? (() => spaces),
     createSpace:
@@ -220,6 +221,17 @@ test("settings read returns client defaults and update preserves locale, theme, 
   assert.equal(stored.restoreRunningSpacesOnLaunch, false);
   assert.deepEqual(changed[0]?.catalogUrl, "https://example.com/c.json");
   assert.equal(changed[0]?.restoreRunningSpacesOnLaunch, false);
+});
+
+test("settings reads bind observation to the Home settings digest, not the global product observation", async () => {
+  const dir = home();
+  const settingsObservation = { serviceEpoch: "c".repeat(64), expectedRevision: "d".repeat(64) };
+  const service = createService(dir, { settingsObservation: () => settingsObservation });
+  const settings = await service.read({ method: "settings" });
+  assert.equal(settings.method, "settings");
+  assert.deepEqual(settings.observation, settingsObservation);
+  const catalog = await service.read({ method: "catalog" });
+  assert.deepEqual(catalog.observation, observation());
 });
 
 

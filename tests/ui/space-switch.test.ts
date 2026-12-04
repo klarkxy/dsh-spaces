@@ -33,7 +33,7 @@ function fixture(t: TestContext) {
   const controller = new WorkbenchController(api, { storage: { getItem: () => null, setItem() {} },
     systemLocaleTag: () => "zh-CN",
     setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {}, hidden: () => false,
-    onVisibilityChange: () => () => {}, addMessageListener: () => () => {} });
+    onVisibilityChange: () => () => {}, onUserInteraction: () => () => {}, addMessageListener: () => () => {} });
   t.after(() => controller.stop());
   const windows = new Map<string, object>();
   const message = (id: string, status: "ready" | "failed" | "disconnected") => {

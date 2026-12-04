@@ -560,6 +560,7 @@ function env(overrides: Partial<WorkbenchEnv> = {}): Partial<WorkbenchEnv> {
     systemLocaleTag: () => "zh-CN",
     hidden: () => false,
     onVisibilityChange: () => () => undefined,
+    onUserInteraction: () => () => undefined,
     addMessageListener: () => () => undefined,
     openUrl: () => undefined,
     downloadFile: () => undefined,
@@ -3642,6 +3643,50 @@ test("initial state handshake completes while hidden, closes after the first sna
   visibility!();
   await flush();
   assert.equal(events.streams.length, 2, "becoming visible opens a fresh stream after the hidden initial handshake closed");
+});
+
+test("a hidden pause reopens when interaction finds the page visible without visibilitychange", async () => {
+  const events = controlledStateEvents();
+  let hidden = true;
+  let interact: (() => void) | undefined;
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    hidden: () => hidden,
+    onUserInteraction: listener => { interact = listener; return () => undefined; },
+  });
+  ctrl.start();
+  await flush();
+  events.streams[0].push({ type: "state", state: state() });
+  await events.streams[0].aborted;
+  await flush();
+  assert.equal(events.streams.length, 1);
+  hidden = false;
+  interact!();
+  await flush();
+  assert.equal(events.streams.length, 2, "an interaction that finds the page visible reopens the paused stream");
+  assert.equal(ctrl.getSnapshot().error, null);
+});
+
+test("a hidden pause fails terminally when the host proves the surface is shown", async () => {
+  const events = controlledStateEvents();
+  let hidden = true;
+  let interact: (() => void) | undefined;
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    hidden: () => hidden,
+    onUserInteraction: listener => { interact = listener; return () => undefined; },
+  });
+  ctrl.start();
+  await flush();
+  events.streams[0].push({ type: "state", state: state() });
+  await events.streams[0].aborted;
+  await flush();
+  assert.equal(events.streams.length, 1);
+  interact!();
+  await flush();
+  assert.match(ctrl.getSnapshot().error ?? "", /still reported hidden/);
+  assert.equal(events.streams.length, 1, "a displayed-but-hidden pause does not reopen or auto-reconnect");
+  ctrl.selectSpace("alpha");
+  await flush();
+  assert.equal(events.streams.length, 1);
 });
 
 test("state observation closes while hidden and opens a fresh stream when visible", async () => {

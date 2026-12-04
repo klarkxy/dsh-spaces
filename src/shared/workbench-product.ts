@@ -61,7 +61,11 @@ export type WorkbenchProductRequest =
   | { method: 'share.export'; spaceId: string; includeConfig?: boolean }
   | { method: 'share.previewImport'; archiveBase64: string }
 
-/** Read observations bind drafts to the state they displayed. */
+/**
+ * Read observations bind drafts to the state they displayed.
+ * Settings reads bind `expectedRevision` to the Home settings digest so a
+ * space status change does not invalidate an unsaved settings draft.
+ */
 export interface WorkbenchProductObservation {
   serviceEpoch: string;
   expectedRevision: string;

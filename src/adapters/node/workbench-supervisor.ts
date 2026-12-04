@@ -959,6 +959,8 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
             if (planAdmission?.scope !== "space") {
               this.stateModel.assertLiveContext(parsedContext);
             }
+          } else if (parsedCommand.kind === "settings.update") {
+            this.stateModel.assertHomeSettingsContext(parsedContext);
           } else if (submitTargetSpace) {
             if (parsedContext.serviceEpoch !== this.stateModel.requireServiceEpoch()) {
               throw new WorkbenchPublicError("workbench/conflict", "Mutation context belongs to another service epoch.");
@@ -1618,6 +1620,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       baseVersions: base => this.bases.versions(base),
       home: this.home,
       observation: () => this.stateModel.productObservation(),
+      settingsObservation: () => this.stateModel.homeSettingsObservation(),
       managerId: () => this.managerId,
       listSpaces: () => this.spaceInventory.listSpaces(),
       createSpace: (input, ctx) => this.spaceCommands.createSpace(input, ctx),

@@ -20,7 +20,7 @@
 - 传输为 `POST /api/workbench/<method>`，JSON 请求体；查询也使用 POST。未知方法在白名单处拒绝。
 - 成功返回 `{ ok: true, value }`；失败返回 `{ ok: false, error: { code, message } }`。
 - 错误不携带建议修复、恢复计划或自动重试字段。
-- `submit` / `preview` 携带 `{ serviceEpoch, expectedRevision }`，比较发生在 Supervisor 的串行执行边界。
+- `submit` / `preview` 携带 `{ serviceEpoch, expectedRevision }`，比较发生在 Supervisor 的串行执行边界。`settings.update` 比较的是设置草稿读取时的 Home 设置版本，而不是包含空间运行状态的全局版本。
 - 模型配置只通过封闭 command `space.models.sync` 或创建时的 `modelSource` 变更；手动同步在预览中携带主空间模型摘要，执行前重新读取并比较。运行中空间经自身 `settings` / `credentials` Remote 接口写入并保持运行，下一次请求生效；已停止或异常退出空间直接写配置文件。凭据值只进入内存和本机回环请求体，接口返回名称、设置状态和数量。`ModelSyncSummary.cleanup` 是可选的非密清理/保留摘要，旧 fixture 与旧作业缺少该字段仍可读取，缺省不表示已清理；最终作业结果也可携带同一摘要。运行中目标有 provider credential records 或超过 64 个报告步骤时，预览即返回 unsupported，且不冻结可执行计划。
 - 产品读取与预览使用封闭的 `product(request)`，不接受任意方法名、路径或透传对象。
 - 新建空间使用配对的 `base` 与精确 `baseVersion`，当前只接受 `web`；版本查询按 base 返回。两者都省略的既有调用保留原默认语义；只传其中一个、未知 base 会被拒绝；`base: "browser"` 或旧的 `browser: true` 返回 `workbench/unsupported`（Browser base 已于 2026-11-28 移除）。

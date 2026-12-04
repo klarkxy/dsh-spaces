@@ -10,6 +10,7 @@ import {
   WorkbenchProtocolConflictError,
   WorkbenchProtocolInputError,
   assertMutationContext,
+  computeHomeSettingsRevision,
   computeWorkbenchRevision,
   deriveServiceEpoch,
 } from "../server/workbench-protocol";
@@ -113,6 +114,14 @@ export class SupervisorState {
     return { serviceEpoch: this.requireServiceEpoch(), expectedRevision: this.stateRevision() };
   }
 
+  homeSettingsRevision(): string {
+    return computeHomeSettingsRevision(this.readHomeSettings());
+  }
+
+  homeSettingsObservation(): { serviceEpoch: string; expectedRevision: string } {
+    return { serviceEpoch: this.requireServiceEpoch(), expectedRevision: this.homeSettingsRevision() };
+  }
+
   readOwner(): WorkbenchState["owner"] {
     const inspection = this.host.lease.inspect();
     if (!inspection.held || !("owner" in inspection)) return null;
@@ -120,10 +129,18 @@ export class SupervisorState {
   }
 
   assertLiveContext(context: WorkbenchMutationContext): void {
+    this.assertContext(context, this.stateRevision());
+  }
+
+  assertHomeSettingsContext(context: WorkbenchMutationContext): void {
+    this.assertContext(context, this.homeSettingsRevision());
+  }
+
+  private assertContext(context: WorkbenchMutationContext, revision: string): void {
     try {
       assertMutationContext(context, {
         serviceEpoch: this.requireServiceEpoch(),
-        revision: this.stateRevision(),
+        revision,
       });
     } catch (error) {
       if (error instanceof WorkbenchProtocolConflictError) {

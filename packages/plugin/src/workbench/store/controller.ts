@@ -40,6 +40,7 @@ export class WorkbenchController {
   private readonly parts: WorkbenchParts;
   readonly views: ViewSession;
   private unsubVisibility: (() => void) | null = null;
+  private unsubInteraction: (() => void) | null = null;
   private unsubMessages: (() => void) | null = null;
 
   // The client state access of the shared context.
@@ -104,6 +105,7 @@ export class WorkbenchController {
   confirmPlan: Requests["confirmPlan"];
   cancelJob: Requests["cancelJob"];
   poll: Requests["poll"];
+  recheckHiddenObservation: Requests["recheckHiddenObservation"];
 
   // Jobs.
   dismissPluginOutcome: Jobs["dismissPluginOutcome"];
@@ -208,6 +210,7 @@ export class WorkbenchController {
     this.confirmPlan = parts.requests.confirmPlan;
     this.cancelJob = parts.requests.cancelJob;
     this.poll = parts.requests.poll;
+    this.recheckHiddenObservation = parts.requests.recheckHiddenObservation;
 
     this.dismissPluginOutcome = parts.jobs.dismissPluginOutcome;
     this.restartFromPluginOutcome = parts.jobs.restartFromPluginOutcome;
@@ -246,10 +249,13 @@ export class WorkbenchController {
     this.ctx.running = true;
     this.unsubVisibility = this.ctx.env.onVisibilityChange(() => {
       if (this.ctx.env.hidden()) {
-        if (this.ctx.ui.state !== null) this.parts.requests.abortStateObservation();
+        if (this.ctx.ui.state !== null) this.parts.requests.pauseStateObservationForHidden();
       } else {
         this.parts.requests.observeState();
       }
+    });
+    this.unsubInteraction = this.ctx.env.onUserInteraction(() => {
+      this.parts.requests.recheckHiddenObservation(true);
     });
     this.unsubMessages = this.ctx.env.addMessageListener((event) => this.parts.navigation.handleMessage(event));
     this.parts.requests.observeState();
@@ -263,8 +269,10 @@ export class WorkbenchController {
     this.parts.requests.abortStateObservation();
     this.parts.navigation.clearWait();
     this.unsubVisibility?.();
+    this.unsubInteraction?.();
     this.unsubMessages?.();
     this.unsubVisibility = null;
+    this.unsubInteraction = null;
     this.unsubMessages = null;
   }
 

@@ -20,6 +20,7 @@ export class Navigation {
   constructor(private readonly ctx: WorkbenchContext, private readonly parts: WorkbenchParts) {}
 
   selectHome = (): void => {
+    this.parts.requests.recheckHiddenObservation(true);
     ++this.ctx.navigationIntent;
     this.ctx.clearRequestError();
     this.clearWait();
@@ -36,6 +37,7 @@ export class Navigation {
   };
 
   selectSpace = (spaceId: string): void => {
+    this.parts.requests.recheckHiddenObservation(true);
     const space = this.space(spaceId);
     if (!space) return;
     ++this.ctx.navigationIntent;
@@ -88,7 +90,10 @@ export class Navigation {
     } finally {
       // A selection can supersede an in-flight explicit read; keep observation
       // alive after a successful read, but never reopen after a discovery failure.
-      if (this.ctx.stillOpen(cycle)) this.parts.requests.observeState();
+      if (this.ctx.stillOpen(cycle)) {
+        this.parts.requests.observeState();
+        this.parts.requests.recheckHiddenObservation(true);
+      }
     }
   };
 

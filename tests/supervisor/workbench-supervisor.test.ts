@@ -1784,6 +1784,57 @@ test("two clients with the same revision: only one mutating job succeeds", async
   assert.equal(losers[0]?.error?.code, "workbench/conflict");
 });
 
+test("settings.update ignores space status changes and still rejects concurrent settings writes", async () => {
+  const home = tempHome();
+  const alpha = writeSpace(home, "alpha", { name: "space-alpha" }, { dshVersion: "0.2.0-rc.2" });
+  const handle = await startSupervisor(home);
+  const product = await handle.runtime.product({ method: "settings" });
+  assert.equal(product.method, "settings");
+  const before = await handle.runtime.state();
+  assert.notEqual(product.observation.expectedRevision, before.revision, "settings drafts bind to the Home settings digest");
+
+  await handle.runtime.submit(
+    { kind: "space.start", spaceId: alpha },
+    "start-before-settings",
+    { serviceEpoch: before.serviceEpoch, expectedRevision: before.revision },
+  );
+  await handle.runtime.submit(
+    { kind: "settings.update", settings: { ...product.settings, portEnd: product.settings.portEnd + 1 } },
+    "save-during-start",
+    product.observation,
+  );
+  await waitUntil(async () => (await handle.runtime.job("start-before-settings")).status === "succeeded", "space start before settings save");
+  const started = await handle.runtime.state();
+  assert.notEqual(started.revision, before.revision);
+  assert.equal(started.spaces.find((space) => space.id === alpha)?.status, "running");
+  await waitUntil(async () => (await handle.runtime.job("save-during-start")).status === "succeeded", "settings save after space start");
+
+  const afterSave = await handle.runtime.product({ method: "settings" });
+  assert.equal(afterSave.method, "settings");
+  await handle.runtime.submit(
+    { kind: "settings.update", settings: { ...afterSave.settings, portEnd: afterSave.settings.portEnd + 1 } },
+    "settings-cas-a",
+    afterSave.observation,
+  );
+  await handle.runtime.submit(
+    { kind: "settings.update", settings: { ...afterSave.settings, portEnd: afterSave.settings.portEnd + 2 } },
+    "settings-cas-b",
+    afterSave.observation,
+  );
+  await waitUntil(async () => {
+    const a = await handle.runtime.job("settings-cas-a");
+    const b = await handle.runtime.job("settings-cas-b");
+    return (a.status === "failed" || a.status === "succeeded") && (b.status === "failed" || b.status === "succeeded");
+  }, "concurrent settings jobs settled");
+  const a = await handle.runtime.job("settings-cas-a");
+  const b = await handle.runtime.job("settings-cas-b");
+  const winners = [a, b].filter((job) => job.status === "succeeded");
+  const losers = [a, b].filter((job) => job.status === "failed");
+  assert.equal(winners.length, 1);
+  assert.equal(losers.length, 1);
+  assert.equal(losers[0]?.error?.code, "workbench/conflict");
+});
+
 test("same request id with a different command is rejected even after revision moves", async () => {
   const home = tempHome();
   writeSpace(home, "alpha", { name: "space-alpha" });

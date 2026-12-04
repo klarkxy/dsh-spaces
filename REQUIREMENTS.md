@@ -92,7 +92,7 @@ DSH Spaces 是安装进兼容 DSH Web / Desktop 的多空间插件。它保留�
 现行管理协议为 2。
 
 - 状态包含协议版本、服务纪元、状态版本和可用性。
-- 普通写入携带 `{ serviceEpoch, expectedRevision }`。
+- 普通写入携带 `{ serviceEpoch, expectedRevision }`。`settings.update` 的 `expectedRevision` 是设置草稿读取的 Home 设置版本。
 - 校验发生在实际串行执行边界，不能只在请求入口预检。
 - 相同 `requestId` 与相同命令读取同一任务；相同 ID 不同命令拒绝。
 - 危险操作使用 preview → execute，执行时重新检查 epoch、revision、目标指纹和有效期。
