@@ -381,7 +381,7 @@ test("pack preflight requires array inserts and an enabled canonical space-contr
   ]));
   assert.throws(() => assertSpaceControlPatch([{ insert: row }]), /insert must be an array/);
   assert.throws(() => assertSpaceControlPatch([insertion, { insert: null }]), /insert must be an array/);
-  assert.throws(() => assertSpaceControlPatch([insertion, { id: row.id, name: "unrelated" }]), /must not override dsh-space-control/);
+  assert.throws(() => assertSpaceControlPatch([insertion, { insert: [{ ...row, name: "unrelated" }] }]), /must name dsh-space-control/);
   assert.throws(() => assertSpaceControlPatch([insertion, { id: row.id, disabled: true }]), /must not disable dsh-space-control/);
   assert.throws(() => assertSpaceControlPatch([{ insert: [{ ...row, disabled: true }] }]), /must not disable dsh-space-control/);
 });
@@ -396,6 +396,21 @@ test("pack preflight checks the final space-control state after ordered override
   assert.throws(() => assertSpaceControlPatch([insertion, disabled, enabled, disabled]), /must not disable dsh-space-control/);
   assert.doesNotThrow(() => assertSpaceControlPatch([
     insertion, { id, name: "unrelated", disabled: true }, { id, name },
+  ]));
+});
+
+test("pack preflight applies targeted inserts only under existing groups", () => {
+  const row = { id: "dsh-space-control", name: "dsh-spaces/space-control" };
+  const parent = { id: "parent", name: "parent-plugin" };
+  const nested = { id: parent.id, insert: [row] };
+  assert.throws(() => assertSpaceControlPatch([
+    { insert: [row, parent] },
+    { id: row.id, disabled: true },
+    nested,
+  ]), /must not disable dsh-space-control/);
+  assert.doesNotThrow(() => assertSpaceControlPatch([
+    { insert: [{ ...parent, group: true }] },
+    nested,
   ]));
 });
 
