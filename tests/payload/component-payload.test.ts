@@ -386,6 +386,19 @@ test("pack preflight requires array inserts and an enabled canonical space-contr
   assert.throws(() => assertSpaceControlPatch([{ insert: [{ ...row, disabled: true }] }]), /must not disable dsh-space-control/);
 });
 
+test("pack preflight checks the final space-control state after ordered overrides", () => {
+  const id = "dsh-space-control";
+  const name = "dsh-spaces/space-control";
+  const insertion = { insert: [{ id, name }] };
+  const disabled = { id, disabled: true };
+  const enabled = { id, disabled: false };
+  assert.doesNotThrow(() => assertSpaceControlPatch([insertion, disabled, enabled]));
+  assert.throws(() => assertSpaceControlPatch([insertion, disabled, enabled, disabled]), /must not disable dsh-space-control/);
+  assert.doesNotThrow(() => assertSpaceControlPatch([
+    insertion, { id, name: "unrelated", disabled: true }, { id, name },
+  ]));
+});
+
 test("optional LICENSE files are included when present as regular files", () => {
   const { root, lib } = dummyTree();
   const written = writeComponentPayloadManifest(lib);
