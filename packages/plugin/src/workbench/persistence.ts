@@ -15,6 +15,7 @@ export interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
+const probedStorage = new WeakMap<StorageLike, StorageLike>();
 const HOME_ID = "__home__";
 
 export function homeSelectionId(): string {
@@ -43,7 +44,7 @@ function isStorageQuotaError(error: unknown): boolean {
 }
 
 function quotaTolerantStorage(storage: StorageLike): StorageLike {
-  return {
+  const wrapper: StorageLike = {
     getItem: (key) => storage.getItem(key),
     setItem: (key, value) => {
       try {
@@ -53,12 +54,16 @@ function quotaTolerantStorage(storage: StorageLike): StorageLike {
       }
     },
   };
+  probedStorage.set(storage, wrapper);
+  return wrapper;
 }
 
 export function defaultStorage(): StorageLike {
   try {
     const storage = globalThis.localStorage;
     if (typeof storage?.getItem === "function" && typeof storage.setItem === "function") {
+      const cached = probedStorage.get(storage);
+      if (cached) return cached;
       const previous = storage.getItem(STORAGE_PROBE_KEY);
       if (typeof storage.removeItem === "function") {
         try {
@@ -70,7 +75,7 @@ export function defaultStorage(): StorageLike {
         if (previous === null) storage.removeItem(STORAGE_PROBE_KEY);
         else storage.setItem(STORAGE_PROBE_KEY, previous);
       }
-      return storage;
+      return quotaTolerantStorage(storage);
     }
   } catch {
     /* ignore */

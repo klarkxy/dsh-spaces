@@ -1108,19 +1108,46 @@ test("quota-limited storage keeps saved preferences readable without blocking th
 
 test("defaultStorage removes its probe key or restores its previous value", () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  const map = new Map<string, string>();
+  try {
+    for (const entries of [[], [["dsh-spaces.storage-probe", "previous"]]] as const) {
+      const map = new Map<string, string>(entries);
+      const storage = {
+        getItem: (key: string) => map.get(key) ?? null,
+        setItem: (key: string, value: string) => { map.set(key, value); },
+        removeItem: (key: string) => { map.delete(key); },
+      };
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+      defaultStorage();
+      assert.deepEqual([...map], entries);
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("defaultStorage reuses its probed wrapper and tolerates quota errors after a successful probe", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const writes: string[] = [];
+  let full = false;
   const storage = {
-    getItem: (key: string) => map.get(key) ?? null,
-    setItem: (key: string, value: string) => { map.set(key, value); },
-    removeItem: (key: string) => { map.delete(key); },
+    getItem: () => null,
+    setItem(key: string) {
+      writes.push(key);
+      if (full) throw new DOMException("Storage is full", "QuotaExceededError");
+    },
+    removeItem() {},
   };
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
   try {
-    assert.equal(defaultStorage(), storage);
-    assert.equal(map.size, 0);
-    map.set("dsh-spaces.storage-probe", "previous");
-    assert.equal(defaultStorage(), storage);
-    assert.deepEqual([...map], [["dsh-spaces.storage-probe", "previous"]]);
+    const wrapped = defaultStorage();
+    assert.equal(writes.length, 1);
+    full = true;
+    assert.equal(defaultStorage(), wrapped);
+    assert.equal(writes.length, 1);
+    wrapped.setItem(WORKBENCH_STORAGE_KEY, '{"theme":"dark"}');
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1], WORKBENCH_STORAGE_KEY);
   } finally {
     if (previous) Object.defineProperty(globalThis, "localStorage", previous);
     else Reflect.deleteProperty(globalThis, "localStorage");
