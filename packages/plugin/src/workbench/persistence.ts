@@ -35,6 +35,26 @@ function memoryStorage(): StorageLike {
   };
 }
 
+function isStorageQuotaError(error: unknown): boolean {
+  return !!error && typeof error === "object" && (
+    ("name" in error && error.name === "QuotaExceededError") ||
+    ("code" in error && (error.code === 22 || error.code === 1014))
+  );
+}
+
+function quotaTolerantStorage(storage: StorageLike): StorageLike {
+  return {
+    getItem: (key) => storage.getItem(key),
+    setItem: (key, value) => {
+      try {
+        storage.setItem(key, value);
+      } catch (error) {
+        if (!isStorageQuotaError(error)) throw error;
+      }
+    },
+  };
+}
+
 export function defaultStorage(): StorageLike {
   try {
     const storage = globalThis.localStorage;
@@ -44,10 +64,7 @@ export function defaultStorage(): StorageLike {
         try {
           storage.setItem(STORAGE_PROBE_KEY, "");
         } catch (error) {
-          if (error && typeof error === "object" && (
-            ("name" in error && error.name === "QuotaExceededError") ||
-            ("code" in error && (error.code === 22 || error.code === 1014))
-          )) return storage;
+          if (isStorageQuotaError(error)) return quotaTolerantStorage(storage);
           throw error;
         }
         if (previous === null) storage.removeItem(STORAGE_PROBE_KEY);

@@ -23,6 +23,7 @@ import type { WorkbenchProductRequest, WorkbenchProductResult } from "../../src/
 import type { PackageSource } from "../../src/shared/types.ts";
 import { NativeHostController } from "../../packages/plugin/src/client/ui/native-controller.ts";
 import { NativeHostShell } from "../../packages/plugin/src/client/ui/native-shell.tsx";
+import { NATIVE_RAIL_STORAGE_KEY, persistNativeRailCollapsed } from "../../packages/plugin/src/client/ui/spaces-rail.tsx";
 import { WorkbenchApp } from "../../packages/plugin/src/workbench/app.tsx";
 import { JobsList, WorkbenchView } from "../../packages/plugin/src/workbench/components.tsx";
 import { attachSurfaceBridge } from "../../packages/plugin/src/workbench/surface-bridge.ts";
@@ -1071,18 +1072,33 @@ for (const method of ["getItem", "setItem", "removeItem"] as const) {
   });
 }
 
-test("defaultStorage keeps saved preferences readable when the write probe exceeds quota", () => {
+test("quota-limited storage keeps saved preferences readable without blocking theme, home or rail updates", () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   for (const quotaError of [new DOMException("Storage is full", "QuotaExceededError"), { code: 22 }, { code: 1014 }]) {
+    let writeError: unknown = quotaError;
+    const writes: string[] = [];
     const storage = {
       getItem: (key: string) => key === WORKBENCH_STORAGE_KEY ? '{"theme":"dark"}' : null,
-      setItem() { throw quotaError; },
+      setItem(key: string) {
+        writes.push(key);
+        throw writeError;
+      },
       removeItem() { assert.fail("the failed write did not create a probe key"); },
     };
     Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
     try {
-      assert.equal(defaultStorage(), storage);
-      assert.equal(new WorkbenchController(fakeApi()).getSnapshot().theme, "dark");
+      const workbench = new WorkbenchController(fakeApi());
+      assert.equal(workbench.getSnapshot().theme, "dark");
+      const wrapped = defaultStorage();
+      writes.length = 0;
+      workbench.setTheme("light");
+      assert.equal(workbench.getSnapshot().theme, "light");
+      workbench.selectHome();
+      assert.equal(workbench.getSnapshot().selected, "home");
+      persistNativeRailCollapsed(true, wrapped);
+      assert.deepEqual(writes, [WORKBENCH_STORAGE_KEY, WORKBENCH_STORAGE_KEY, NATIVE_RAIL_STORAGE_KEY]);
+      writeError = new DOMException("Storage is unavailable", "SecurityError");
+      assert.throws(() => wrapped.setItem("key", "value"), { name: "SecurityError" });
     } finally {
       if (previous) Object.defineProperty(globalThis, "localStorage", previous);
       else Reflect.deleteProperty(globalThis, "localStorage");
