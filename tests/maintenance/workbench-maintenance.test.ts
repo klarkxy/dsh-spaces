@@ -31,7 +31,7 @@ import {
   type WorkbenchJobContext,
 } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
 import { ProcessTerminationError } from "../../src/adapters/node/runtime/terminate-process.ts";
-import { ChildRemoteClient, runMaintenanceLivePlugin } from "../../src/adapters/node/supervisor/child-remote.ts";
+import { ChildRemoteClient, runLivePlugin } from "../../src/adapters/node/supervisor/child-remote.ts";
 import { ControlPublicError } from "../../src/shared/control.ts";
 import { DiagnosticsService } from "../../src/adapters/node/diagnostics/diagnostics.ts";
 import { CATALOG_CACHE_FILE } from "../../src/adapters/node/products/plugin-catalog.ts";
@@ -1620,7 +1620,7 @@ test("live plugin control/not-running only avoids latching before a write RPC is
           }
           return origCall(method, args, signal);
         };
-        return runMaintenanceLivePlugin(client, home, input, ctx, options);
+        return runLivePlugin(client, home, input, ctx, options);
       },
     });
     if (scenario.operation === "remove") {

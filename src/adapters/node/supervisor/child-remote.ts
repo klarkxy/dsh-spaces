@@ -40,8 +40,8 @@ import {
   ControlPublicError,
   type ControlInspectLive,
 } from "../../../shared/control";
-import type { WorkbenchJob, WorkbenchJobStep, WorkbenchPlanRequest } from "../../../shared/workbench";
-import { parsePluginSource, PluginSourceError } from "../../../shared/plugin-source";
+import type { WorkbenchJobStep, WorkbenchPlanRequest } from "../../../shared/workbench";
+import { parsePluginSource, PluginSourceError, type ExactPluginSource } from "../../../shared/plugin-source";
 import { PROTECTED_PLUGIN_PACKAGES } from "../../../shared/types";
 import { FULL_SPACES_PACKAGE, isFullSpacesManagerSpec } from "../../../shared/plugin-spec";
 import { installSpecFor } from "../products/plugin-exact-source";
@@ -489,11 +489,7 @@ function isLiveBundleRow(value: unknown): value is LiveBundleRow {
  * as that failure, never as an empty or substituted list.
  */
 export async function readLivePluginView(client: ChildRemoteClient): Promise<ControlInspectLive> {
-  const pluginValue = await client.call("pluginManager/listPlugins", {});
-  if (!Array.isArray(pluginValue)) {
-    throw new ControlPublicError("control/failed", "pluginManager/listPlugins returned a malformed result.");
-  }
-  const pluginRows = pluginValue.filter(isLivePluginRow);
+  const pluginRows = await listLivePlugins(client);
   const bundleRows = await client.call("pluginManager/listBundles", {});
   if (!Array.isArray(bundleRows)) {
     throw new ControlPublicError("control/failed", "pluginManager/listBundles returned a malformed result.");
@@ -506,6 +502,12 @@ export async function readLivePluginView(client: ChildRemoteClient): Promise<Con
     bundles: bundles.slice(0, CONTROL_LIVE_PLUGIN_LIMIT).map(liveBundleRow),
     truncated,
   };
+}
+
+async function listLivePlugins(client: ChildRemoteClient): Promise<LivePluginRow[]> {
+  const rows = await client.call("pluginManager/listPlugins", {});
+  if (!Array.isArray(rows)) throw new ControlPublicError("control/failed", "pluginManager/listPlugins returned a malformed result.");
+  return rows.filter(isLivePluginRow);
 }
 
 function asChangeResult(value: unknown, what: string): RemoteChangeResult {
@@ -537,201 +539,113 @@ export type LivePlanRequest = Extract<
   { kind: 'plugin.live.install' | 'plugin.live.update' | 'plugin.live.entry' | 'plugin.live.remove' }
 >;
 
-/**
- * Run one frozen `plugin.live.*` plan inside the serialized control job.
- * Steps: official method → optional waitForInstall settlement → read-back
- * verification. A read-back mismatch fails honestly; nothing is rolled
- * back and no second install is attempted.
- */
-export async function runLivePlan(
+type LiveBundleOperation =
+  | { kind: "install"; spec: string; approvedBuilds: readonly string[]; plugin?: ExactPluginSource; version?: string }
+  | { kind: "update"; version: string }
+  | { kind: "verify"; version: string }
+  | { kind: "remove" };
+
+function normalizePluginApplication(application: string | undefined): "applied" | "restart-required" {
+  return application === "applied" ? "applied" : "restart-required";
+}
+
+export async function runLivePlugin(
   client: ChildRemoteClient,
-  request: LivePlanRequest,
+  home: string,
+  request: LivePlanRequest | MaintenanceLivePluginInput,
   ctx: WorkbenchJobContext,
-): Promise<WorkbenchJob["result"] | void> {
-  const steps: Array<{ step: string; status: "done" | "failed" | "not-run"; packageName?: string; detail?: string }> = [];
-  const signal = ctx.signal;
-  const spaceId = request.spaceId;
+  options?: MaintenanceLivePluginOptions,
+): Promise<MaintenanceLivePluginResult> {
+  const { spaceId } = request;
+  const { signal } = ctx;
+  const steps: WorkbenchJobStep[] = [];
+  const control = request.kind.startsWith("plugin.live.");
+  const fail = control ? controlFailure : maintenanceFailure;
+
+  if (request.kind === "plugin.live.entry") {
+    const entryId = request.entryId;
+    const enabled = request.enabled;
+    const plugins = await listLivePlugins(client);
+    const row = plugins.find((item) => item.entryId === entryId);
+    if (!row) {
+      throw new ControlPublicError("control/not-found", `No loader entry ${entryId} was reported by the running space.`);
+    }
+    if (isLiveProtectedModule(row.moduleName)) {
+      throw new ControlPublicError("control/protected", `The entry ${entryId} (${row.moduleName}) cannot be changed through this channel.`);
+    }
+    ctx.phase(enabled ? "enable" : "disable");
+    ctx.cancellable(false);
+    ctx.message(`${enabled ? "Enabling" : "Disabling"} ${row.moduleName} (${entryId}) inside ${spaceId}.`);
+    const change = asChangeResult(
+      await client.call("pluginManager/setPluginEnabled", { id: entryId, enabled }, signal),
+      "setPluginEnabled",
+    );
+    steps.push({
+      step: enabled ? "enable" : "disable",
+      status: change.error || change.application === "failed" ? "failed" : "done",
+      packageName: row.moduleName,
+      detail: `application=${change.application ?? "?"}`,
+    });
+    if (change.error || change.application === "failed" || change.changed !== true) {
+      throw new ControlPublicError("control/failed", `The entry change did not apply: ${managementReason(change)}`);
+    }
+    ctx.phase("verify");
+    const after = await listLivePlugins(client);
+    const readBack = after.find((item) => item.entryId === entryId);
+    if (!readBack) {
+      throw new ControlPublicError("control/failed", `The entry ${entryId} no longer appears in the plugin inventory.`);
+    }
+    if (change.application === "applied" && readBack.enabled !== enabled) {
+      throw new ControlPublicError(
+        "control/failed",
+        `The entry ${entryId} reads back enabled=${readBack.enabled} after an applied change to ${enabled}.`,
+      );
+    }
+    steps.push({ step: "verify", status: "done", packageName: row.moduleName });
+    ctx.message(`${enabled ? "Enabled" : "Disabled"} ${row.moduleName} (${entryId}) in ${spaceId} (application=${change.application ?? "?"}).`);
+    return { application: normalizePluginApplication(change.application), steps };
+  }
+
+  let operation: LiveBundleOperation;
+  let phase: "install" | "update" | "remove" | "toggle";
+  let packageName: string;
   switch (request.kind) {
-    case "plugin.live.install": {
+    case "plugin.live.install":
+    case "install.spec": {
       let plugin;
       try {
-        plugin = parsePluginSource(request.source);
+        plugin = request.kind === "install.spec" ? request.plugin : parsePluginSource(request.source);
       } catch (error) {
         if (error instanceof PluginSourceError) {
           throw new ControlPublicError("control/invalid-input", error.message);
         }
         throw error;
       }
-      assertNoProtectedPackage(plugin.packageName);
-      const spec = installSpecFor(plugin);
-      ctx.phase("install");
-      ctx.cancellable(false);
-      ctx.message(`Installing ${plugin.packageName} inside ${spaceId} through its own plugin manager.`);
-      const change = await installChildPluginBundle({
-        remote: client,
-        spec,
-        packageName: plugin.packageName,
-        approvedBuilds: plugin.approvedBuilds,
-        signal,
-        steps,
-        requestIdPrefix: "control",
-        fail: controlFailure,
-        pendingBuildsMessage: (pending) =>
-          `The install reported build scripts awaiting approval: ${pending.join(", ")}. Plan plugin.live.install again with those exact keys in approvedBuilds.`,
-      });
-      ctx.phase("verify");
-      await verifyExactChildPluginInstall({ remote: client, plugin, fail: controlFailure });
-      steps.push({ step: "verify", status: "done", packageName: plugin.packageName });
-      ctx.message(`Installed ${plugin.packageName}${plugin.kind === "npm" ? `@${plugin.version}` : ""} in ${spaceId} (application=${change.application ?? "?"}).`);
-      return { spaceId, steps };
+      packageName = plugin.packageName;
+      phase = "install";
+      operation = { kind: "install", spec: installSpecFor(plugin), approvedBuilds: plugin.approvedBuilds, plugin };
+      break;
     }
-    case "plugin.live.update": {
-      const packageName = request.packageName;
-      const version = request.version;
-      assertNoProtectedPackage(packageName);
-      ctx.phase("update");
-      ctx.cancellable(false);
-      ctx.message(`Updating ${packageName} to ${version} inside ${spaceId} through its own plugin manager.`);
-      const change = await updateChildPluginBundle({
-        remote: client,
-        packageName,
-        version,
-        signal,
-        steps,
-        requestIdPrefix: "control",
-        fail: controlFailure,
-      });
-      ctx.phase("verify");
-      await verifyChildPluginVersion({ remote: client, packageName, version, fail: controlFailure });
-      steps.push({ step: "verify", status: "done", packageName });
-      ctx.message(`Updated ${packageName} to ${version} in ${spaceId} (application=${change.application ?? "?"}).`);
-      return { spaceId, steps };
-    }
-    case "plugin.live.entry": {
-      const entryId = request.entryId;
-      const enabled = request.enabled;
-      const plugins = await listLivePlugins(client);
-      const row = plugins.find((item) => item.entryId === entryId);
-      if (!row) {
-        throw new ControlPublicError("control/not-found", `No loader entry ${entryId} was reported by the running space.`);
-      }
-      if (isLiveProtectedModule(row.moduleName)) {
-        throw new ControlPublicError("control/protected", `The entry ${entryId} (${row.moduleName}) cannot be changed through this channel.`);
-      }
-      ctx.phase(enabled ? "enable" : "disable");
-      ctx.cancellable(false);
-      ctx.message(`${enabled ? "Enabling" : "Disabling"} ${row.moduleName} (${entryId}) inside ${spaceId}.`);
-      const change = asChangeResult(
-        await client.call("pluginManager/setPluginEnabled", { id: entryId, enabled }, signal),
-        "setPluginEnabled",
-      );
-      steps.push({
-        step: enabled ? "enable" : "disable",
-        status: change.error || change.application === "failed" ? "failed" : "done",
-        packageName: row.moduleName,
-        detail: `application=${change.application ?? "?"}`,
-      });
-      if (change.error || change.application === "failed" || change.changed !== true) {
-        throw new ControlPublicError("control/failed", `The entry change did not apply: ${managementReason(change)}`);
-      }
-      ctx.phase("verify");
-      const after = await listLivePlugins(client);
-      const readBack = after.find((item) => item.entryId === entryId);
-      if (!readBack) {
-        throw new ControlPublicError("control/failed", `The entry ${entryId} no longer appears in the plugin inventory.`);
-      }
-      if (change.application === "applied" && readBack.enabled !== enabled) {
-        throw new ControlPublicError(
-          "control/failed",
-          `The entry ${entryId} reads back enabled=${readBack.enabled} after an applied change to ${enabled}.`,
-        );
-      }
-      steps.push({ step: "verify", status: "done", packageName: row.moduleName });
-      ctx.message(`${enabled ? "Enabled" : "Disabled"} ${row.moduleName} (${entryId}) in ${spaceId} (application=${change.application ?? "?"}).`);
-      return { spaceId, steps };
-    }
-    case "plugin.live.remove": {
-      const packageName = request.packageName;
-      assertNoProtectedPackage(packageName);
-      ctx.phase("remove");
-      ctx.cancellable(false);
-      ctx.message(`Removing ${packageName} inside ${spaceId} through its own plugin manager.`);
-      const change = await removeChildPluginBundle({
-        remote: client,
-        packageName,
-        signal,
-        steps,
-        fail: controlFailure,
-      });
-      ctx.phase("verify");
-      await verifyChildPluginRemoved({ remote: client, packageName, fail: controlFailure });
-      steps.push({ step: "verify", status: "done", packageName });
-      ctx.message(`Removed ${packageName} from ${spaceId} (application=${change.application ?? "?"}).`);
-      return { spaceId, steps };
-    }
-  }
-}
-
-async function listLivePlugins(client: ChildRemoteClient): Promise<LivePluginRow[]> {
-  const rows = await client.call("pluginManager/listPlugins", {});
-  if (!Array.isArray(rows)) throw new ControlPublicError("control/failed", "pluginManager/listPlugins returned a malformed result.");
-  return rows.filter(isLivePluginRow);
-}
-
-async function listInstalledBundles(client: ChildRemoteClient): Promise<LiveBundleRow[]> {
-  return await listInstalledChildBundles(client, maintenanceFailure);
-}
-
-function normalizePluginApplication(application: string | undefined): "applied" | "restart-required" {
-  return application === "applied" ? "applied" : "restart-required";
-}
-
-async function settleLiveInstall(
-  client: ChildRemoteClient,
-  spec: string,
-  packageName: string,
-  approvedBuilds: readonly string[],
-  signal: AbortSignal,
-  steps: WorkbenchJobStep[],
-  onWriteDispatched?: () => void,
-): Promise<RemoteChangeResult> {
-  return await installChildPluginBundle({
-    remote: client,
-    spec,
-    packageName,
-    approvedBuilds,
-    signal,
-    steps,
-    requestIdPrefix: "workbench",
-    fail: maintenanceFailure,
-    onWriteDispatched,
-  });
-}
-
-/**
- * Execute a Workbench plugin plan directly inside a running space through its
- * own `pluginManager` without stopping or restarting the space.
- */
-export async function runMaintenanceLivePlugin(
-  client: ChildRemoteClient,
-  home: string,
-  input: MaintenanceLivePluginInput,
-  ctx: WorkbenchJobContext,
-  options?: MaintenanceLivePluginOptions,
-): Promise<MaintenanceLivePluginResult> {
-  const steps: WorkbenchJobStep[] = [];
-  const signal = ctx.signal;
-  const spaceId = input.spaceId;
-  switch (input.kind) {
+    case "plugin.live.update":
+      packageName = request.packageName;
+      phase = "update";
+      operation = { kind: "update", version: request.version };
+      break;
+    case "plugin.live.remove":
+    case "remove":
+      packageName = request.packageName;
+      phase = "remove";
+      operation = { kind: "remove" };
+      break;
     case "install": {
-      const { packageName, version } = input;
+      const { version } = request;
+      packageName = request.packageName;
       assertNoProtectedPackage(packageName);
-      const initial = await listInstalledBundles(client);
-      const current = initial.find((item) => item.name.toLowerCase() === packageName.toLowerCase());
-      let application: "applied" | "restart-required";
+      const initial = await listInstalledChildBundles(client, fail);
+      const current = initial.find(item => item.name.toLowerCase() === packageName.toLowerCase());
+      phase = "install";
       if (current?.installed === true && current.version === version && current.enabled !== false) {
-        steps.push({ step: "install", status: "done", packageName, detail: "application=applied" });
-        application = "applied";
+        operation = { kind: "verify", version };
       } else if (
         current?.installed === true &&
         bundleRowUpdatable(current) &&
@@ -740,143 +654,89 @@ export async function runMaintenanceLivePlugin(
         semverValid(current.version) &&
         semverGt(version, current.version)
       ) {
-        ctx.phase("install");
-        ctx.cancellable(false);
-        ctx.message(`Updating ${packageName} to ${version} in ${spaceId}.`);
-        const change = await updateChildPluginBundle({
-          remote: client,
-          packageName,
-          version,
-          signal,
-          steps,
-          requestIdPrefix: "workbench",
-          fail: maintenanceFailure,
-          onWriteDispatched: options?.onWriteDispatched,
-        });
-        application = normalizePluginApplication(change.application);
+        operation = { kind: "update", version };
       } else {
-        ctx.phase("install");
-        ctx.cancellable(false);
-        ctx.message(`Installing ${packageName}@${version} in ${spaceId}.`);
-        const change = await settleLiveInstall(
-          client,
-          `${packageName}@${version}`,
-          packageName,
-          [],
-          signal,
-          steps,
-          options?.onWriteDispatched,
-        );
-        application = normalizePluginApplication(change.application);
+        operation = { kind: "install", spec: `${packageName}@${version}`, approvedBuilds: [], version };
       }
-      ctx.phase("verify");
-      await verifyChildPluginVersion({ remote: client, packageName, version, fail: maintenanceFailure });
-      if (packageName === XP_PACKAGE_NAME && version === XP_SUPPORTED_VERSION) {
-        const compat = applyXpEmbedCompatibility(home, spaceId);
-        if (compat.applied) application = "restart-required";
-      }
-      steps.push({ step: "verify", status: "done", packageName });
-      ctx.message(`Installed ${packageName}@${version} in ${spaceId} (application=${application}).`);
-      return { application, steps };
-    }
-    case "install.spec": {
-      const plugin = input.plugin;
-      assertNoProtectedPackage(plugin.packageName);
-      ctx.phase("install");
-      ctx.cancellable(false);
-      ctx.message(`Installing ${plugin.packageName} in ${spaceId}.`);
-      const change = await settleLiveInstall(
-        client,
-        installSpecFor(plugin),
-        plugin.packageName,
-        plugin.approvedBuilds,
-        signal,
-        steps,
-        options?.onWriteDispatched,
-      );
-      let application = normalizePluginApplication(change.application);
-      ctx.phase("verify");
-      await verifyExactChildPluginInstall({ remote: client, plugin, fail: maintenanceFailure });
-      if (plugin.kind === "npm" && plugin.packageName === XP_PACKAGE_NAME && plugin.version === XP_SUPPORTED_VERSION) {
-        const compat = applyXpEmbedCompatibility(home, spaceId);
-        if (compat.applied) application = "restart-required";
-      }
-      steps.push({ step: "verify", status: "done", packageName: plugin.packageName });
-      ctx.message(
-        `Installed ${plugin.packageName}${plugin.kind === "npm" ? `@${plugin.version}` : ""} in ${spaceId} (application=${application}).`,
-      );
-      return { application, steps };
-    }
-    case "remove": {
-      const { packageName } = input;
-      assertNoProtectedPackage(packageName);
-      ctx.phase("remove");
-      ctx.cancellable(false);
-      ctx.message(`Removing ${packageName} from ${spaceId}.`);
-      const change = await removeChildPluginBundle({
-        remote: client,
-        packageName,
-        signal,
-        steps,
-        fail: maintenanceFailure,
-        onWriteDispatched: options?.onWriteDispatched,
-      });
-      const application = normalizePluginApplication(change.application);
-      ctx.phase("verify");
-      await verifyChildPluginRemoved({ remote: client, packageName, fail: maintenanceFailure });
-      steps.push({ step: "verify", status: "done", packageName });
-      ctx.message(`Removed ${packageName} from ${spaceId} (application=${application}).`);
-      return { application, steps };
+      break;
     }
     case "toggle": {
-      const { packageName, enabled } = input;
+      const { enabled } = request;
+      packageName = request.packageName;
       assertNoProtectedPackage(packageName);
-      const initial = await listInstalledBundles(client);
-      const current = initial.find((item) => item.name.toLowerCase() === packageName.toLowerCase());
-      if (!enabled) {
-        if (!current || current.installed !== true) {
-          steps.push({ step: "remove", status: "done", packageName, detail: "application=applied" });
-          steps.push({ step: "verify", status: "done", packageName });
-          return { application: "applied", steps };
-        }
-        ctx.phase("toggle");
-        ctx.cancellable(false);
-        ctx.message(`Removing ${packageName} from ${spaceId}.`);
-        const change = await removeChildPluginBundle({
-          remote: client,
-          packageName,
-          signal,
-          steps,
-          fail: maintenanceFailure,
-          onWriteDispatched: options?.onWriteDispatched,
-        });
-        const application = normalizePluginApplication(change.application);
-        ctx.phase("verify");
-        await verifyChildPluginRemoved({ remote: client, packageName, fail: maintenanceFailure });
-        steps.push({ step: "verify", status: "done", packageName });
-        ctx.message(`Removed ${packageName} from ${spaceId} (application=${application}).`);
-        return { application, steps };
-      }
-      if (current?.installed === true && current.enabled !== false) {
-        steps.push({ step: "install", status: "done", packageName, detail: "application=applied" });
+      const initial = await listInstalledChildBundles(client, fail);
+      const current = initial.find(item => item.name.toLowerCase() === packageName.toLowerCase());
+      if (enabled ? current?.installed === true && current.enabled !== false : current?.installed !== true) {
+        steps.push({ step: enabled ? "install" : "remove", status: "done", packageName, detail: "application=applied" });
         steps.push({ step: "verify", status: "done", packageName });
         return { application: "applied", steps };
       }
-      const spec = input.installSpec ?? packageName;
-      ctx.phase("toggle");
-      ctx.cancellable(false);
-      ctx.message(`Installing ${packageName} in ${spaceId}.`);
-      const change = await settleLiveInstall(client, spec, packageName, [], signal, steps, options?.onWriteDispatched);
-      const application = normalizePluginApplication(change.application);
-      ctx.phase("verify");
-      const bundles = await listInstalledBundles(client);
-      const after = bundles.find((item) => item.name.toLowerCase() === packageName.toLowerCase());
-      if (!after || after.installed !== true) {
-        throw new Error(`Plugin ${packageName} was not read back as installed after enabling.`);
-      }
-      steps.push({ step: "verify", status: "done", packageName });
-      ctx.message(`Enabled ${packageName} in ${spaceId} (application=${application}).`);
-      return { application, steps };
+      phase = "toggle";
+      operation = enabled
+        ? { kind: "install", spec: request.installSpec ?? packageName, approvedBuilds: [] }
+        : { kind: "remove" };
+      break;
     }
   }
+  assertNoProtectedPackage(packageName);
+
+  const version = operation.kind === "remove" ? undefined
+    : operation.kind === "install" && operation.plugin?.kind === "npm" ? operation.plugin.version
+    : operation.version;
+  const remoteOptions = { remote: client, packageName, signal, steps, fail, onWriteDispatched: options?.onWriteDispatched };
+  const requestIdPrefix = control ? "control" : "workbench";
+  let application = "applied";
+  if (operation.kind === "verify") {
+    steps.push({ step: "install", status: "done", packageName, detail: "application=applied" });
+  } else {
+    ctx.phase(phase);
+    ctx.cancellable(false);
+    if (operation.kind === "install") {
+      ctx.message(`Installing ${packageName}${request.kind === "install" ? `@${version}` : ""} in ${spaceId}.`);
+      const change = await installChildPluginBundle({
+        ...remoteOptions,
+        spec: operation.spec,
+        approvedBuilds: operation.approvedBuilds,
+        requestIdPrefix,
+        ...(control ? {
+          pendingBuildsMessage: (pending: readonly string[]) =>
+            `The install reported build scripts awaiting approval: ${pending.join(", ")}. Plan plugin.live.install again with those exact keys in approvedBuilds.`,
+        } : {}),
+      });
+      application = change.application ?? "?";
+    } else if (operation.kind === "update") {
+      ctx.message(`Updating ${packageName} to ${version} in ${spaceId}.`);
+      const change = await updateChildPluginBundle({ ...remoteOptions, version: operation.version, requestIdPrefix });
+      application = change.application ?? "?";
+    } else {
+      ctx.message(`Removing ${packageName} from ${spaceId}.`);
+      const change = await removeChildPluginBundle(remoteOptions);
+      application = change.application ?? "?";
+    }
+  }
+
+  ctx.phase("verify");
+  if (operation.kind === "remove") {
+    await verifyChildPluginRemoved(remoteOptions);
+  } else if (operation.kind === "install" && operation.plugin) {
+    await verifyExactChildPluginInstall({ remote: client, plugin: operation.plugin, fail });
+  } else if (version !== undefined) {
+    await verifyChildPluginVersion({ ...remoteOptions, version });
+  } else {
+    const bundles = await listInstalledChildBundles(client, fail);
+    if (!bundles.some(item => item.name.toLowerCase() === packageName.toLowerCase() && item.installed === true)) {
+      throw fail(`Plugin ${packageName} was not read back as installed after enabling.`);
+    }
+  }
+  if (!control && packageName === XP_PACKAGE_NAME && version === XP_SUPPORTED_VERSION) {
+    if (applyXpEmbedCompatibility(home, spaceId).applied) application = "restart-required";
+  }
+  steps.push({ step: "verify", status: "done", packageName });
+  const reported = control ? application : normalizePluginApplication(application);
+  const summary = operation.kind === "remove" ? `Removed ${packageName} from`
+    : request.kind === "plugin.live.update" ? `Updated ${packageName} to ${version} in`
+    : request.kind === "toggle" ? `Enabled ${packageName} in`
+    : `Installed ${packageName}${version ? `@${version}` : ""} in`;
+  ctx.message(`${summary} ${spaceId} (application=${reported}).`);
+  return { application: normalizePluginApplication(application), steps };
 }

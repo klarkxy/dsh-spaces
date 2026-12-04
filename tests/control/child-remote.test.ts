@@ -1,5 +1,5 @@
 /**
- * ChildRemoteClient + runLivePlan against an in-process DSH /api fixture.
+ * ChildRemoteClient + runLivePlugin against an in-process DSH /api fixture.
  *
  * The fixture reproduces the verified 0.2.2-rc.1 wire contract:
  *   GET /?token=…          → 303 + Set-Cookie dsh-auth-* (launch exchange)
@@ -19,8 +19,7 @@ import { afterEach, test } from "node:test";
 import {
   ChildRemoteClient,
   readLivePluginView,
-  runLivePlan,
-  runMaintenanceLivePlugin,
+  runLivePlugin,
   type ChildRemotePorts,
 } from "../../src/adapters/node/supervisor/child-remote.ts";
 import { ControlPublicError } from "../../src/shared/control.ts";
@@ -430,7 +429,7 @@ test("plugin.live.install calls installBundle, waits the settlement and verifies
   });
   const { client } = await clientFor(fake);
   const ctx = jobContext();
-  const result = await runLivePlan(client, {
+  const result = await runLivePlugin(client, process.cwd(), {
     kind: "plugin.live.install",
     spaceId: "space-alpha",
     source: { npm: { packageName: "dsh-plugin-a", version: "1.2.3", approvedBuilds: ["dep@1.0.0"] } },
@@ -461,7 +460,7 @@ test("plugin.live.install fails honestly when the read-back does not match", asy
   });
   const { client } = await clientFor(fake);
   await assert.rejects(
-    () => runLivePlan(client, {
+    () => runLivePlugin(client, process.cwd(), {
       kind: "plugin.live.install",
       spaceId: "space-alpha",
       source: { npm: { packageName: "dsh-plugin-a", version: "1.2.3" } },
@@ -482,7 +481,7 @@ test("plugin.live.install reports pending build keys instead of installing twice
   });
   fake.answers.set("pluginManager/waitForInstall", { ok: true, value: null });
   const { client } = await clientFor(fake);
-  const error = await runLivePlan(client, {
+  const error = await runLivePlugin(client, process.cwd(), {
     kind: "plugin.live.install",
     spaceId: "space-alpha",
     source: { npm: { packageName: "dsh-plugin-a", version: "1.2.3" } },
@@ -524,7 +523,7 @@ test("plugin.live.update, entry and remove call their official methods and verif
     value: [{ name: "dsh-plugin-a", version: "1.1.0", enabled: true, installed: true, source: "1.1.0" }],
   });
   const { client } = await clientFor(fake);
-  await runLivePlan(client, {
+  await runLivePlugin(client, process.cwd(), {
     kind: "plugin.live.update", spaceId: "space-alpha", packageName: "dsh-plugin-a", version: "1.1.0",
   } as LivePlanRequest, jobContext());
   const update = fake.calls.find((row) => row.url.endsWith("/pluginManager/updateBundle"))!;
@@ -536,7 +535,7 @@ test("plugin.live.update, entry and remove call their official methods and verif
 
   // Entry enable (P7): protected entries are refused without a remote write.
   await assert.rejects(
-    () => runLivePlan(client, {
+    () => runLivePlugin(client, process.cwd(), {
       kind: "plugin.live.entry", spaceId: "space-alpha", entryId: "include:e2", enabled: false,
     } as LivePlanRequest, jobContext()),
     (error) => code(error) === "control/protected",
@@ -550,7 +549,7 @@ test("plugin.live.update, entry and remove call their official methods and verif
     ok: true,
     value: [{ entryId: "include:e1", moduleName: "dsh-plugin-a", enabled: true, fiberPhase: "active" }],
   });
-  await runLivePlan(client, {
+  await runLivePlugin(client, process.cwd(), {
     kind: "plugin.live.entry", spaceId: "space-alpha", entryId: "include:e1", enabled: true,
   } as LivePlanRequest, jobContext());
   const toggle = fake.calls.find((row) => row.url.endsWith("/setPluginEnabled"))!;
@@ -562,7 +561,7 @@ test("plugin.live.update, entry and remove call their official methods and verif
     value: [{ name: "dsh-plugin-a", version: "1.1.0", enabled: true, installed: true }],
   });
   await assert.rejects(
-    () => runLivePlan(client, {
+    () => runLivePlugin(client, process.cwd(), {
       kind: "plugin.live.remove", spaceId: "space-alpha", packageName: "dsh-plugin-a",
     } as LivePlanRequest, jobContext()),
     (error) => code(error) === "control/failed" && /still installed/.test((error as Error).message),
@@ -580,7 +579,7 @@ test("protected packages are refused locally for install, update and remove", as
     { kind: "plugin.live.remove", spaceId: "space-alpha", packageName: "@klarkxy/dsh-dev-index" },
   ] as LivePlanRequest[]) {
     await assert.rejects(
-      () => runLivePlan(client, request, jobContext()),
+      () => runLivePlugin(client, process.cwd(), request, jobContext()),
       (error) => code(error) === "control/protected" || code(error) === "control/invalid-input",
     );
   }
@@ -604,7 +603,7 @@ test("a generation change between exchange and call refuses control/not-running"
   assert.equal(fake.calls.length, 0);
 });
 
-test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github spec, toggle, and restart-required remove", async () => {
+test("runLivePlugin handles install, updatable upgrade, exact github spec, toggle, and restart-required remove", async () => {
   const home = mkdtempSync(join(tmpdir(), "dsh-spaces-live-maint-"));
   try {
     const fake = await startFakeChild();
@@ -621,7 +620,7 @@ test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github 
       },
     });
     fake.answers.set("pluginManager/waitForInstall", { ok: true, value: null });
-    const installed = await runMaintenanceLivePlugin(
+    const installed = await runLivePlugin(
       client,
       home,
       { kind: "install", spaceId: "space-alpha", packageName: "dsh-plugin-a", version: "1.0.0" },
@@ -642,7 +641,7 @@ test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github 
         };
       },
     });
-    const upgraded = await runMaintenanceLivePlugin(
+    const upgraded = await runLivePlugin(
       client,
       home,
       { kind: "install", spaceId: "space-alpha", packageName: "dsh-plugin-a", version: "1.2.0" },
@@ -666,7 +665,8 @@ test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github 
         return { changed: true, application: "applied", stage: "enable", target: "dsh-git-b" };
       },
     });
-    const gitInstalled = await runMaintenanceLivePlugin(
+    let writes = 0;
+    const gitInstalled = await runLivePlugin(
       client,
       home,
       {
@@ -683,8 +683,26 @@ test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github 
         },
       },
       jobContext(),
+      { onWriteDispatched: () => { writes++; } },
     );
     assert.equal(gitInstalled.application, "applied");
+    assert.equal(writes, 1);
+    const controlInstalled = await runLivePlugin(client, home, {
+      kind: "plugin.live.install",
+      spaceId: "space-alpha",
+      source: { github: { owner: "org", repo: "repo", commit, path: "plugins/dsh-git-b", packageName: "dsh-git-b", approvedBuilds: ["dsh-git-b"] } },
+    }, jobContext());
+    assert.deepEqual(controlInstalled, gitInstalled);
+    const installs = fake.calls.filter(row => row.url.endsWith("/pluginManager/installBundle")).slice(-2);
+    const args = installs.map(row => row.body?.payload?.args);
+    assert.deepEqual(args.map(arg => arg?.spec), [
+      `github:org/repo#${commit}&path:/plugins/dsh-git-b`,
+      `github:org/repo#${commit}&path:/plugins/dsh-git-b`,
+    ]);
+    const wireOptions = args.map(arg => arg?.options as { requestId: string; approvedBuilds: string[] });
+    assert.deepEqual(wireOptions.map(option => option.approvedBuilds), [["dsh-git-b"], ["dsh-git-b"]]);
+    assert.match(wireOptions[0]!.requestId, /^workbench-/);
+    assert.match(wireOptions[1]!.requestId, /^control-/);
 
     // 4) Remove -> restart-required when child reports restart-required
     fake.answers.set("pluginManager/removeBundle", {
@@ -694,7 +712,7 @@ test("runMaintenanceLivePlugin handles install, updatable upgrade, exact github 
         return { changed: true, application: "restart-required", stage: "remove", target: "dsh-git-b" };
       },
     });
-    const removed = await runMaintenanceLivePlugin(
+    const removed = await runLivePlugin(
       client,
       home,
       { kind: "remove", spaceId: "space-alpha", packageName: "dsh-git-b" },
