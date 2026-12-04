@@ -97,8 +97,8 @@ export class MaintenancePlanBuilder {
    * Exact-source install (D4): the control channel's closed npm/github pin.
    * `rejectRawSpec` stays untouched — this kind carries the normalized source
    * itself, so a raw spec or non-exact pin can never slip through the parse
-   * boundary. The install writes the caller's allowBuilds verbatim before
-   * adding and verifies the read-back against the pinned source afterwards.
+   * boundary. A stopped-space install writes the caller's allowBuilds before
+   * adding; both paths verify the read-back against the pinned source.
    */
   private async planPluginInstallSpec(
     id: string,
@@ -117,12 +117,20 @@ export class MaintenancePlanBuilder {
     }
     assertGuardedPackage(plugin.packageName);
     const runningSpaceIds = this.ctx.runningOf([spaceId]);
+    if (runningSpaceIds.length && plugin.approvedBuilds.length) {
+      throw new WorkbenchMaintenanceError(
+        "workbench/conflict",
+        `Build approvals require a stopped space. Wait until ${spaceId} has stopped, then create a new plugin.install plan.`,
+      );
+    }
     const command: ResolvedCommand = { kind: "plugin.install.spec", spaceId, plugin };
     const changes = [
       `Install ${pinDetailFor(plugin)} into ${spaceId} from the pinned source.`,
-      ...(plugin.approvedBuilds.length
-        ? [`Build scripts approved for: ${plugin.approvedBuilds.join(", ")}. Other build scripts stay denied.`]
-        : ["No build scripts are approved; deny-by-default build policy is written before install."]),
+      runningSpaceIds.length
+        ? "No build scripts are approved by this plan; it does not write a build policy before installing."
+        : plugin.approvedBuilds.length
+          ? `Build scripts approved for: ${plugin.approvedBuilds.join(", ")}. Other build scripts stay denied.`
+          : "No build scripts are approved; deny-by-default build policy is written before install.",
       plugin.kind === "github"
         ? `The installed package is verified against ${plugin.owner}/${plugin.repo}${plugin.path ? `/${plugin.path}` : ""}#${plugin.commit} via the lockfile.`
         : `The installed package must resolve to ${plugin.packageName}@${plugin.version}.`,

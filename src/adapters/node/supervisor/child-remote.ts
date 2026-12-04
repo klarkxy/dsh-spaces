@@ -706,7 +706,7 @@ export async function runLivePlugin(
         requestIdPrefix,
         ...(control ? {
           pendingBuildsMessage: (pending: readonly string[]) =>
-            `The install reported build scripts awaiting approval: ${pending.join(", ")}. Stop the space, then plan plugin.install with those exact keys in approvedBuilds on the package source.`,
+            `Wait until the space has stopped, then create a new plugin.install plan with the exact keys below in approvedBuilds on the package source. A plugin.install plan created before the stop completes goes stale. Build scripts awaiting approval: ${pending.join(", ")}.`,
         } : {}),
       });
       application = change.application ?? "?";

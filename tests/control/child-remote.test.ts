@@ -491,7 +491,8 @@ test("plugin.live.install reports pending build keys instead of installing twice
   );
   assert.equal(error.code, "control/failed");
   assert.match(error.message, /dep@1\.0\.0/);
-  assert.match(error.message, /Stop the space, then plan plugin\.install with those exact keys in approvedBuilds on the package source/);
+  assert.match(error.message, /Wait until the space has stopped, then create a new plugin\.install plan with the exact keys below in approvedBuilds/);
+  assert.match(error.message, /A plugin\.install plan created before the stop completes goes stale/);
   assert.equal(fake.calls.length, 2, "installBundle + waitForInstall only: no retry and no second install");
   assert.ok(fake.calls.every((row) => !row.url.endsWith("/installBundle") || row === fake.calls[0]), "installBundle ran exactly once");
 });

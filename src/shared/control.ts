@@ -619,9 +619,8 @@ export function parseControlPlanInput(value: unknown): ControlPlanInput {
       if (normalized!.approvedBuilds.length > 0) {
         throw new ControlPublicError(
           'control/unsupported',
-          'plugin.live.install cannot pre-approve build scripts: the running space\'s installBundle only approves ' +
-          'build keys already pending in pnpm-workspace.yaml. Plan plugin.install instead, or run the live install ' +
-          'first and approve the reported pending keys afterwards.',
+          'plugin.live.install cannot approve build scripts. Wait until the space has stopped, then create a new ' +
+          'plugin.install plan with the exact keys in source.npm.approvedBuilds or source.github.approvedBuilds.',
         );
       }
       return { op, spaceId, params: { source: params.source as PluginSourceSpec } };
