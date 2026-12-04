@@ -33,7 +33,7 @@ import {
 import { extractArchiveAsync } from "../../src/adapters/node/runtime/toolchain.ts";
 import staticAssets from "../../src/shared/static-assets.json";
 import { create as createTar } from "tar";
-import { PLUGIN_REQUIRED } from "../../scripts/pack-spaces-plugin.mjs";
+import { assertSpaceControlPatch, PLUGIN_REQUIRED } from "../../scripts/pack-spaces-plugin.mjs";
 
 const temps: string[] = [];
 
@@ -369,6 +369,21 @@ test("pack-spaces-plugin required list includes the v2 manifest and bridge asset
   ]) {
     assert.ok(PLUGIN_REQUIRED.includes(rel), `PLUGIN_REQUIRED missing ${rel}`);
   }
+});
+
+test("pack preflight requires array inserts and an enabled canonical space-control entry", () => {
+  const row = { id: "dsh-space-control", name: "dsh-spaces/space-control" };
+  const insertion = { insert: [row] };
+  assert.doesNotThrow(() => assertSpaceControlPatch([
+    { id: row.id, disabled: true },
+    insertion,
+    { id: row.id, name: row.name, disabled: false },
+  ]));
+  assert.throws(() => assertSpaceControlPatch([{ insert: row }]), /insert must be an array/);
+  assert.throws(() => assertSpaceControlPatch([insertion, { insert: null }]), /insert must be an array/);
+  assert.throws(() => assertSpaceControlPatch([insertion, { id: row.id, name: "unrelated" }]), /must not override dsh-space-control/);
+  assert.throws(() => assertSpaceControlPatch([insertion, { id: row.id, disabled: true }]), /must not disable dsh-space-control/);
+  assert.throws(() => assertSpaceControlPatch([{ insert: [{ ...row, disabled: true }] }]), /must not disable dsh-space-control/);
 });
 
 test("optional LICENSE files are included when present as regular files", () => {

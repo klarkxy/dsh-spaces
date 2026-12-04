@@ -39,6 +39,7 @@ import {
 } from "../../packages/plugin/src/workbench/view-session.ts";
 import { validateWorkbenchIcon } from "../../packages/plugin/src/workbench/icons.ts";
 import {
+  defaultStorage,
   persistLooksSafe,
   readPersist,
   WORKBENCH_STORAGE_KEY,
@@ -1022,6 +1023,25 @@ test("cancel is only offered when canCancel is true", async () => {
   await flush();
   assert.equal(api.calls.filter((item) => item.method === "cancel").length, 1);
 });
+
+for (const [scenario, descriptor] of [
+  ["its getter throws SecurityError", { get() { throw new DOMException("Storage is unavailable", "SecurityError"); } }],
+  ["it has no storage methods", { value: {} }],
+] as const) {
+  test(`defaultStorage falls back to memory when ${scenario}`, () => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, ...descriptor });
+    try {
+      const storage = defaultStorage();
+      assert.equal(storage.getItem("key"), null);
+      storage.setItem("key", "value");
+      assert.equal(storage.getItem("key"), "value");
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+}
 
 test("localStorage only keeps selectedId, locale and theme", async () => {
   const storage = memoryStorage();

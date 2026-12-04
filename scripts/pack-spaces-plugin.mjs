@@ -107,6 +107,7 @@ async function assertDistributionLogLevel() {
     join(PLUGIN_DIR, "lib", "index.js"),
     join(PLUGIN_DIR, "lib", "supervisor", "index.js"),
   ]) {
+    // Preflight imports these entry modules without a host; keep their top levels free of host side effects.
     const { DEFAULT_DIAGNOSTIC_LOG_LEVEL } = await import(pathToFileURL(file).href);
     if (DEFAULT_DIAGNOSTIC_LOG_LEVEL !== "info") {
       throw new Error(`Package logging must default to info; rebuild with pnpm run pack:plugin: ${file}`);
@@ -357,6 +358,29 @@ function printAddCommand(pluginTgz) {
   return command;
 }
 
+function assertSpaceControlPatch(patch) {
+  const file = "packages/plugin/cordis.patch.yml";
+  const id = "dsh-space-control";
+  const name = "dsh-spaces/space-control";
+  if (!Array.isArray(patch)) throw new Error(`${file} must contain an array of patch operations`);
+  let controlRow;
+  for (const operation of patch) {
+    if (Object.hasOwn(operation ?? {}, "insert")) {
+      if (!Array.isArray(operation.insert)) throw new Error(`${file} insert must be an array`);
+      controlRow = operation.insert.findLast(row => row?.id === id) ?? controlRow;
+    } else if (controlRow && operation?.id === id) {
+      if (operation.name !== undefined && operation.name !== name) {
+        throw new Error(`${file} must not override ${id} with name ${operation.name}`);
+      }
+      if (operation.disabled) throw new Error(`${file} must not disable ${id}`);
+    }
+  }
+  if (controlRow?.name !== name) {
+    throw new Error(`${file} must name ${id} ${name}, got ${controlRow?.name ?? "(row missing)"}`);
+  }
+  if (controlRow.disabled) throw new Error(`${file} must not disable ${id}`);
+}
+
 function preflightOnDisk() {
   const pluginPkg = readPkg(PLUGIN_DIR);
   const viewPkg = readPkg(VIEW_DIR);
@@ -383,12 +407,7 @@ function preflightOnDisk() {
   if (pluginPkg.exports?.["./space-control"] !== "./lib/space-control.js") {
     throw new Error(`packages/plugin must export ./space-control as ./lib/space-control.js, got ${String(pluginPkg.exports?.["./space-control"])}`);
   }
-  const patch = load(readFileSync(join(PLUGIN_DIR, "cordis.patch.yml"), "utf8"));
-  const inserts = Array.isArray(patch) ? patch.flatMap(operation => operation?.insert ?? []) : [];
-  const controlRow = inserts.findLast(row => row?.id === "dsh-space-control");
-  if (controlRow?.name !== "dsh-spaces/space-control") {
-    throw new Error(`packages/plugin cordis.patch.yml must name dsh-space-control dsh-spaces/space-control, got ${controlRow?.name ?? "(row missing)"}`);
-  }
+  assertSpaceControlPatch(load(readFileSync(join(PLUGIN_DIR, "cordis.patch.yml"), "utf8")));
   if (supervisorPkg.private !== true) {
     throw new Error("@dsh-spaces/supervisor must stay private; the plugin tarball is the distribution unit");
   }
@@ -539,6 +558,7 @@ export {
   VIEW_REQUIRED,
   defaultPackDest,
   assertNoSpaces,
+  assertSpaceControlPatch,
   listTarEntries,
   normalizePacked,
   printAddCommand,
