@@ -24,6 +24,7 @@ import {
 } from "../../src/adapters/node/supervisor/child-remote.ts";
 import { ControlPublicError, parseControlPlanInput } from "../../src/shared/control.ts";
 import type { WorkbenchJobContext } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
+import { publicErrorFromUnknown } from "../../src/adapters/node/maintenance/workbench-jobs/record.ts";
 import type { LivePlanRequest } from "../../src/adapters/node/supervisor/child-remote.ts";
 import {
   installChildPluginBundle,
@@ -470,13 +471,14 @@ test("plugin.live.install fails honestly when the read-back does not match", asy
 });
 
 test("plugin.live.install reports pending build keys instead of installing twice", async () => {
+  const pendingBuilds = ["dep@1.0.0", ...Array.from({ length: 12 }, (_, index) => `build-script-dependency-${index}@1.0.0`)];
   const fake = await startFakeChild();
   fake.answers.set("pluginManager/installBundle", {
     ok: true,
     value: {
       changed: true, application: "failed", stage: "install", target: "dsh-plugin-a@1.2.3",
       error: { code: "operation-error", diagnostic: "ignored build scripts" },
-      pendingBuilds: ["dep@1.0.0"],
+      pendingBuilds,
     },
   });
   fake.answers.set("pluginManager/waitForInstall", { ok: true, value: null });
@@ -491,8 +493,10 @@ test("plugin.live.install reports pending build keys instead of installing twice
   );
   assert.equal(error.code, "control/failed");
   assert.match(error.message, /dep@1\.0\.0/);
-  assert.match(error.message, /Wait until the space has stopped, then create a new plugin\.install plan with the exact keys below in approvedBuilds/);
+  assert.match(error.message, /Wait until the space has stopped, then create a new plugin\.install plan with those exact keys in approvedBuilds/);
   assert.match(error.message, /A plugin\.install plan created before the stop completes goes stale/);
+  const jobError = publicErrorFromUnknown(error);
+  assert.ok(jobError.message.startsWith(`Build scripts awaiting approval: ${pendingBuilds.join(", ")}.`));
   assert.equal(fake.calls.length, 2, "installBundle + waitForInstall only: no retry and no second install");
   assert.ok(fake.calls.every((row) => !row.url.endsWith("/installBundle") || row === fake.calls[0]), "installBundle ran exactly once");
 });
