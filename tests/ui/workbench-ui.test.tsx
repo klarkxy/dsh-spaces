@@ -560,6 +560,7 @@ function env(overrides: Partial<WorkbenchEnv> = {}): Partial<WorkbenchEnv> {
     systemLocaleTag: () => "zh-CN",
     hidden: () => false,
     onVisibilityChange: () => () => undefined,
+    onUserInteraction: () => () => undefined,
     addMessageListener: () => () => undefined,
     openUrl: () => undefined,
     downloadFile: () => undefined,
@@ -3614,6 +3615,214 @@ test("state observation opens one stream on start", async () => {
   await flush();
   assert.equal(ctrl.getSnapshot().state?.serviceEpoch, EPOCH);
   assert.equal(ctrl.getSnapshot().boot, "ready");
+});
+
+test("initial state handshake completes while hidden, closes after the first snapshot, and reopens when visible", async () => {
+  const events = controlledStateEvents();
+  let hidden = true;
+  let visibility: (() => void) | undefined;
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    hidden: () => hidden,
+    onVisibilityChange: listener => { visibility = listener; return () => undefined; },
+  });
+  ctrl.start();
+  await flush();
+  assert.equal(events.streams.length, 1, "initial hidden state must still open the first state stream");
+  visibility!();
+  await flush();
+  assert.equal(events.streams[0].signal.aborted, false, "hidden visibilitychange before the first snapshot must not abort it");
+  assert.equal(events.streams.length, 1);
+  events.streams[0].push({ type: "state", state: state() });
+  await events.streams[0].aborted;
+  await flush();
+  assert.equal(ctrl.getSnapshot().boot, "ready");
+  assert.equal(ctrl.getSnapshot().state?.serviceEpoch, EPOCH);
+  assert.equal(ctrl.getSnapshot().error, null);
+  assert.equal(events.streams.length, 1);
+  hidden = false;
+  visibility!();
+  await flush();
+  assert.equal(events.streams.length, 2, "becoming visible opens a fresh stream after the hidden initial handshake closed");
+});
+
+test("a hidden pause reopens when interaction finds the page visible without visibilitychange", async () => {
+  const events = controlledStateEvents();
+  let hidden = true;
+  let interact: (() => void) | undefined;
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    hidden: () => hidden,
+    onUserInteraction: listener => { interact = listener; return () => undefined; },
+  });
+  ctrl.start();
+  await flush();
+  events.streams[0].push({ type: "state", state: state() });
+  await events.streams[0].aborted;
+  await flush();
+  assert.equal(events.streams.length, 1);
+  hidden = false;
+  interact!();
+  await flush();
+  assert.equal(events.streams.length, 2, "an interaction that finds the page visible reopens the paused stream");
+  assert.equal(ctrl.getSnapshot().error, null);
+});
+
+test("a hidden pause fails terminally when the host proves the surface is shown", async () => {
+  const events = controlledStateEvents();
+  let hidden = true;
+  let interact: (() => void) | undefined;
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    hidden: () => hidden,
+    onUserInteraction: listener => { interact = listener; return () => undefined; },
+  });
+  ctrl.start();
+  await flush();
+  events.streams[0].push({ type: "state", state: state() });
+  await events.streams[0].aborted;
+  await flush();
+  assert.equal(events.streams.length, 1);
+  interact!();
+  await flush();
+  assert.match(ctrl.getSnapshot().error ?? "", /still reported hidden/);
+  assert.equal(ctrl.canMutate(), false);
+  assert.equal(events.streams.length, 1, "a displayed-but-hidden pause does not reopen or auto-reconnect");
+  ctrl.selectSpace("alpha");
+  await flush();
+  assert.match(ctrl.getSnapshot().error ?? "", /still reported hidden/, "a later select does not clear a terminal interact failure");
+  assert.equal(ctrl.canMutate(), false);
+  assert.equal(events.streams.length, 1);
+});
+
+test("selecting a running space while hidden does not fail the paused observation", async () => {
+  const events = controlledStateEvents();
+  let hidden = true;
+  let visibility: (() => void) | undefined;
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    hidden: () => hidden,
+    onVisibilityChange: listener => { visibility = listener; return () => undefined; },
+  });
+  ctrl.start();
+  await flush();
+  events.streams[0].push({ type: "state", state: state() });
+  await events.streams[0].aborted;
+  await flush();
+  assert.equal(events.streams.length, 1);
+
+  ctrl.selectSpace("alpha");
+  await flush();
+  assert.equal(ctrl.getSnapshot().error, null);
+  assert.equal(ctrl.canMutate(), true);
+  assert.equal(ctrl.getSnapshot().pendingId, "alpha");
+
+  ctrl.selectHome();
+  await flush();
+  assert.equal(ctrl.getSnapshot().error, null);
+  assert.equal(ctrl.canMutate(), true);
+
+  assert.equal(await ctrl.selectRunningSpace("alpha"), true);
+  await flush();
+  assert.equal(ctrl.getSnapshot().error, null);
+  assert.equal(ctrl.canMutate(), true);
+  assert.equal(events.streams.length, 1, "a hidden selection keeps the paused stream closed");
+
+  hidden = false;
+  visibility!();
+  await flush();
+  assert.equal(events.streams.length, 2, "becoming visible reopens the paused stream after a hidden selection");
+  assert.equal(ctrl.getSnapshot().error, null);
+  assert.equal(ctrl.canMutate(), true);
+});
+
+test("a hidden first-round surface handshake selects a running space without a terminal read failure", async () => {
+  const events = controlledStateEvents();
+  let hidden = true;
+  let visibility: (() => void) | undefined;
+  const ctrl = controller(fakeApi({ stateEvents: events.stateEvents }), {
+    hidden: () => hidden,
+    onVisibilityChange: listener => { visibility = listener; return () => undefined; },
+  });
+  const handlers = new Set<(event: MessageEvent) => void>();
+  const sent: Array<Record<string, unknown>> = [];
+  const parentWindow = {
+    postMessage: (msg: unknown) => { sent.push(msg as Record<string, unknown>); },
+  };
+  const viewIdentity = {
+    parentOrigin: SUPERVISOR_ORIGIN,
+    serviceEpoch: EPOCH,
+    spaceId: "hub",
+    generation: 1,
+    channel: "surface-ch",
+  };
+  const detach = attachSurfaceBridge(
+    ctrl,
+    viewIdentity,
+    parentWindow,
+    (fn) => {
+      handlers.add(fn);
+      return () => { handlers.delete(fn); };
+    },
+  );
+  const deliver = (data: Record<string, unknown>) => {
+    for (const handler of handlers) {
+      handler({ source: parentWindow, origin: SUPERVISOR_ORIGIN, data } as MessageEvent);
+    }
+  };
+  try {
+    ctrl.start();
+    await flush();
+    events.streams[0].push({ type: "state", state: state() });
+    await events.streams[0].aborted;
+    await flush();
+    assert.equal(events.streams.length, 1);
+
+    deliver({
+      source: "dsh-spaces-surface-parent",
+      type: "intent",
+      intent: "create",
+      requestId: 1,
+      serviceEpoch: EPOCH,
+      spaceId: "hub",
+      generation: 1,
+      channel: "surface-ch",
+    });
+    await flush();
+    assert.equal(ctrl.getSnapshot().error, null);
+    assert.equal(ctrl.canMutate(), true);
+
+    deliver({
+      source: "dsh-spaces-surface-parent",
+      type: "select",
+      requestId: 2,
+      serviceEpoch: EPOCH,
+      spaceId: "hub",
+      generation: 1,
+      channel: "surface-ch",
+      target: "alpha",
+    });
+    await flush();
+    await flush();
+    assert.equal(ctrl.getSnapshot().error, null);
+    assert.equal(ctrl.canMutate(), true);
+    assert.equal(ctrl.getSnapshot().pendingId, "alpha");
+    const child = {};
+    ctrl.registerIframeWindow("alpha", 1, child);
+    ctrl.handleMessage({ source: child, origin: CHILD_ORIGIN, data: readyMessage("alpha") });
+    await flush();
+    assert.equal(ctrl.getSnapshot().selected, "alpha");
+    assert.equal(ctrl.getSnapshot().pendingId, null);
+    assert.equal(ctrl.getSnapshot().error, null);
+    assert.equal(ctrl.canMutate(), true);
+    assert.equal(sent.some((msg) => msg.type === "selected" && msg.target === "alpha" && msg.requestId === 2), true);
+    assert.equal(events.streams.length, 1, "a hidden surface handshake keeps the paused stream closed");
+
+    hidden = false;
+    visibility!();
+    await flush();
+    assert.equal(events.streams.length, 2, "becoming visible reopens the paused stream after a hidden surface handshake");
+    assert.equal(ctrl.getSnapshot().error, null);
+    assert.equal(ctrl.canMutate(), true);
+  } finally {
+    detach();
+  }
 });
 
 test("state observation closes while hidden and opens a fresh stream when visible", async () => {

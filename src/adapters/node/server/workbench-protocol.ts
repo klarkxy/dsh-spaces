@@ -12,6 +12,7 @@ const DIGEST_RE = /^[a-f0-9]{64}$/;
 const HOME_DIGEST_PREFIX = "dsh-spaces-home-v1:";
 const EPOCH_DIGEST_PREFIX = "dsh-spaces-epoch-v1:";
 const REVISION_DIGEST_PREFIX = "dsh-spaces-revision-v1:";
+const SETTINGS_DIGEST_PREFIX = "dsh-spaces-settings-v1:";
 
 export class WorkbenchProtocolConflictError extends Error {
   readonly name = "WorkbenchProtocolConflictError";
@@ -63,6 +64,33 @@ export function deriveServiceEpoch(ownerNonce: string): string {
   return sha256(`${EPOCH_DIGEST_PREFIX}${ownerNonce}`);
 }
 
+function homeSettingsPayload(settings: WorkbenchHomeSettings): {
+  catalogUrl: string;
+  packageSource: WorkbenchHomeSettings["packageSource"];
+  portEnd: number;
+  portStart: number;
+  restoreRunningSpacesOnLaunch: boolean;
+} {
+  return {
+    catalogUrl: settings.catalogUrl,
+    packageSource: settings.packageSource,
+    portEnd: settings.portEnd,
+    portStart: settings.portStart,
+    restoreRunningSpacesOnLaunch: settings.restoreRunningSpacesOnLaunch,
+  };
+}
+
+/**
+ * Digest of Home settings alone. `settings.update` compares this at the serial
+ * execution boundary so a space status change does not invalidate a settings draft.
+ */
+export function computeHomeSettingsRevision(settings: WorkbenchHomeSettings): string {
+  if (!settings) {
+    throw new WorkbenchProtocolInputError("A Home settings object is required to digest settings.");
+  }
+  return sha256(`${SETTINGS_DIGEST_PREFIX}${JSON.stringify(homeSettingsPayload(settings))}`);
+}
+
 /**
  * Deterministic management-state digest. Covers space metadata, generation/status
  * and Home settings, including the caller-provided space list order.
@@ -85,13 +113,7 @@ export function computeWorkbenchRevision(input: WorkbenchRevisionInput): string 
     status: space.status,
   }));
   const payload = {
-    settings: {
-      catalogUrl: input.settings.catalogUrl,
-      packageSource: input.settings.packageSource,
-      portEnd: input.settings.portEnd,
-      portStart: input.settings.portStart,
-      restoreRunningSpacesOnLaunch: input.settings.restoreRunningSpacesOnLaunch,
-    },
+    settings: homeSettingsPayload(input.settings),
     spaces,
   };
   return sha256(`${REVISION_DIGEST_PREFIX}${JSON.stringify(payload)}`);

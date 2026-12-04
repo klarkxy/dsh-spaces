@@ -2,6 +2,11 @@
 
 > 只列当前仍需跟踪的事项。完整日期日志和已关闭条目在 [tasks/archive](archive/README.md)，不要在这里追加长日志。
 
+## 2026-12-02 首次打开空间 35 秒超时与启动阻塞修复
+
+- [x] 修复工作台在隐藏宿主容器内（`document.hidden === true`）被 `observeState()` 拦截首帧 `/api/workbench/events` 握手导致的 35 秒 `view-ready-timeout` 死锁；对齐门户语义，允许在隐藏态完成首帧快照后再关闭流、重新可见时重开。
+- [x] 修复 Supervisor `initWritable()` 在工作台与 `startup.ready()` 之前同步 `await this.resumeSpaces()` 导致的启动阻塞：改为先发布工作台就绪与 `startup.ready()`，再在后台串行执行 `auto-resume-*`，并让 SSE 流在 `autoResume.active` 期间保持活跃推流、正常停机时收敛该后台任务。
+
 ## D1c 模型同步修复
 
 - [x] 模型同步：统一运行中 records/64 步边界，账本化首次不猜删/二次精确清理，执行时核对已批准运行中预览；旧 ref 保守保留，真实宿主端到端待验。

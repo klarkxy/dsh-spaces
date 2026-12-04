@@ -20,6 +20,8 @@ export class Requests {
   private readonly intentInflight = new Set<string>();
   private stateEventsController: AbortController | null = null;
   private stateEventsWatchdog: unknown = null;
+  /** True after a snapshot exists and observation closed because the page is hidden. */
+  private observationPausedForHidden = false;
 
   constructor(private readonly ctx: WorkbenchContext, private readonly parts: WorkbenchParts) {}
 
@@ -257,7 +259,16 @@ export class Requests {
 
   /** Open the single state stream whenever this client is allowed to observe. */
   observeState(): void {
-    if (!this.ctx.running || this.ctx.shutdownRequested || this.ctx.stateReadFailed || this.ctx.env.hidden() || this.stateEventsController) return;
+    if (
+      !this.ctx.running ||
+      this.ctx.shutdownRequested ||
+      this.ctx.stateReadFailed ||
+      (this.ctx.ui.state !== null && this.ctx.env.hidden()) ||
+      this.stateEventsController
+    ) {
+      return;
+    }
+    this.observationPausedForHidden = false;
     const controller = new AbortController();
     this.stateEventsController = controller;
     this.armStateEventsWatchdog(controller);
@@ -265,10 +276,43 @@ export class Requests {
   }
 
   abortStateObservation(): void {
+    this.observationPausedForHidden = false;
     const controller = this.stateEventsController;
     this.stateEventsController = null;
     this.clearStateEventsWatchdog();
     controller?.abort();
+  }
+
+  /** Close the stream after a snapshot because the page is hidden, and remember that pause. */
+  pauseStateObservationForHidden(): void {
+    if (this.ctx.ui.state === null) return;
+    this.abortStateObservation();
+    this.observationPausedForHidden = true;
+  }
+
+  /**
+   * Recheck a hidden pause after visibility restores, a user action, or a host
+   * signal that the surface is displayed. Visible pages reopen the stream. A
+   * displayed surface that still reports hidden is a terminal read failure.
+   */
+  recheckHiddenObservation(displayed: boolean): void {
+    if (
+      !this.observationPausedForHidden ||
+      !this.ctx.running ||
+      this.ctx.shutdownRequested ||
+      this.ctx.stateReadFailed
+    ) {
+      return;
+    }
+    if (!this.ctx.env.hidden()) {
+      this.observeState();
+      return;
+    }
+    if (!displayed) return;
+    this.ctx.failStateRead(new WorkbenchRemoteError(null, "The Spaces workbench was shown while the page still reported hidden.", {
+      endpoint: "/api/workbench/events",
+      failureKind: "rpc-transport",
+    }));
   }
 
   private stateEventsCurrent(controller: AbortController): boolean {
@@ -300,6 +344,10 @@ export class Requests {
         if (item.type !== "state") continue;
         ++this.ctx.stateGeneration;
         this.parts.state.applyState(item.state);
+        if (this.ctx.env.hidden()) {
+          this.pauseStateObservationForHidden();
+          return;
+        }
       }
       if (this.stateEventsCurrent(controller) && this.ctx.stillOpen(cycle)) {
         this.ctx.failStateRead(new WorkbenchRemoteError(null, "The Spaces service state stream ended.", {

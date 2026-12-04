@@ -147,6 +147,7 @@ function controller(api: WorkbenchClientApi): WorkbenchController {
     systemLocaleTag: () => "zh-CN",
     hidden: () => false,
     onVisibilityChange: () => () => undefined,
+    onUserInteraction: () => () => undefined,
     addMessageListener: () => () => undefined,
     openUrl: () => undefined,
     downloadFile: () => undefined,

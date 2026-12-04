@@ -102,6 +102,7 @@ export interface WorkbenchEnv {
   systemLocaleTag(): string;
   hidden(): boolean;
   onVisibilityChange(listener: () => void): () => void;
+  onUserInteraction(listener: () => void): () => void;
   setTimeout(handler: () => void, ms: number): unknown;
   clearTimeout(id: unknown): void;
   now(): number;

@@ -1784,6 +1784,57 @@ test("two clients with the same revision: only one mutating job succeeds", async
   assert.equal(losers[0]?.error?.code, "workbench/conflict");
 });
 
+test("settings.update ignores space status changes and still rejects concurrent settings writes", async () => {
+  const home = tempHome();
+  const alpha = writeSpace(home, "alpha", { name: "space-alpha" }, { dshVersion: "0.2.0-rc.2" });
+  const handle = await startSupervisor(home);
+  const product = await handle.runtime.product({ method: "settings" });
+  assert.equal(product.method, "settings");
+  const before = await handle.runtime.state();
+  assert.notEqual(product.observation.expectedRevision, before.revision, "settings drafts bind to the Home settings digest");
+
+  await handle.runtime.submit(
+    { kind: "space.start", spaceId: alpha },
+    "start-before-settings",
+    { serviceEpoch: before.serviceEpoch, expectedRevision: before.revision },
+  );
+  await handle.runtime.submit(
+    { kind: "settings.update", settings: { ...product.settings, portEnd: product.settings.portEnd + 1 } },
+    "save-during-start",
+    product.observation,
+  );
+  await waitUntil(async () => (await handle.runtime.job("start-before-settings")).status === "succeeded", "space start before settings save");
+  const started = await handle.runtime.state();
+  assert.notEqual(started.revision, before.revision);
+  assert.equal(started.spaces.find((space) => space.id === alpha)?.status, "running");
+  await waitUntil(async () => (await handle.runtime.job("save-during-start")).status === "succeeded", "settings save after space start");
+
+  const afterSave = await handle.runtime.product({ method: "settings" });
+  assert.equal(afterSave.method, "settings");
+  await handle.runtime.submit(
+    { kind: "settings.update", settings: { ...afterSave.settings, portEnd: afterSave.settings.portEnd + 1 } },
+    "settings-cas-a",
+    afterSave.observation,
+  );
+  await handle.runtime.submit(
+    { kind: "settings.update", settings: { ...afterSave.settings, portEnd: afterSave.settings.portEnd + 2 } },
+    "settings-cas-b",
+    afterSave.observation,
+  );
+  await waitUntil(async () => {
+    const a = await handle.runtime.job("settings-cas-a");
+    const b = await handle.runtime.job("settings-cas-b");
+    return (a.status === "failed" || a.status === "succeeded") && (b.status === "failed" || b.status === "succeeded");
+  }, "concurrent settings jobs settled");
+  const a = await handle.runtime.job("settings-cas-a");
+  const b = await handle.runtime.job("settings-cas-b");
+  const winners = [a, b].filter((job) => job.status === "succeeded");
+  const losers = [a, b].filter((job) => job.status === "failed");
+  assert.equal(winners.length, 1);
+  assert.equal(losers.length, 1);
+  assert.equal(losers[0]?.error?.code, "workbench/conflict");
+});
+
 test("same request id with a different command is rejected even after revision moves", async () => {
   const home = tempHome();
   writeSpace(home, "alpha", { name: "space-alpha" });
@@ -2590,6 +2641,12 @@ test("each space starts with Desktop only when its own setting is enabled", asyn
     },
   });
   const cookie = await bootstrap(handle.origin, handle.bootstrapUrl);
+  await waitUntil(async () => {
+    const current = (await api(handle.origin, cookie, "state", {})).body.value as {
+      autoResume?: { active: boolean };
+    };
+    return current.autoResume?.active === false;
+  }, "desktop startup spaces auto-resume");
   let state = (await api(handle.origin, cookie, "state", {})).body.value as {
     spaces: Array<{ id: string; status: string; startWithDesktop: boolean }>;
     reasons: string[];
@@ -2702,6 +2759,7 @@ test("a preseeded clean-stop ledger resumes registered running spaces once and i
   const alpha = writeSpace(home, "resume-alpha", { name: "space-resume-alpha" }, { dshVersion: "0.2.0-rc.2" });
   seedCleanStopLedger(home, [alpha, "space-deleted-x"]);
   const handle = await startSupervisor(home);
+  await waitUntil(async () => (await handle.runtime.state()).autoResume?.active === false, "clean-stop auto-resume");
   const state = await handle.runtime.state();
   assert.equal(state.spaces.find((space) => space.id === alpha)?.status, "running");
   assert.equal(existsSync(join(home, ".dsh-spaces-control", CLEAN_STOP_SPACES_FILE)), false);
@@ -2795,6 +2853,7 @@ test("running-and-policy dedupes startup targets in registry order and records o
       kill: async () => undefined,
     },
   });
+  await waitUntil(async () => (await handle.runtime.state()).autoResume?.active === false, "combo auto-resume");
   const state = await handle.runtime.state();
   assert.equal(state.spaces.find((space) => space.id === alpha)?.status, "running");
   assert.equal(state.spaces.find((space) => space.id === beta)?.status, "running");
@@ -3018,4 +3077,92 @@ test("clean-stop resume stops submitting ledger starts once run rights begin rel
   assert.deepEqual(submitted, [alpha]);
   assert.deepEqual(started, [alpha]);
   assert.deepEqual([...untried], [beta]);
+});
+
+test("supervisor startup becomes ready before auto-resume spaces finish starting and preserves untried spaces on early close", async () => {
+  const home = tempHome();
+  const alpha = writeSpace(home, "async-alpha", { name: "space-async-alpha" }, { dshVersion: "0.2.0-rc.2" });
+  const beta = writeSpace(home, "async-beta", { name: "space-async-beta" }, { dshVersion: "0.2.0-rc.2" });
+  seedCleanStopLedger(home, [alpha, beta]);
+  const gateFile = join(home, "release-async-alpha");
+  const spawned: string[] = [];
+  const gatedScript = `
+    const fs = require("node:fs");
+    const http = require("node:http");
+    const port = Number(process.env.DSH_TEST_PORT);
+    const cookieName = process.env.DSH_TEST_COOKIE_NAME;
+    const gateFile = process.env.DSH_TEST_GATE_FILE;
+    const token = "fixture-launch-secret";
+    const cookie = cookieName + "=session";
+    const start = () => {
+      const server = http.createServer((req, res) => {
+        if (req.url && req.url.includes("token=" + token)) {
+          res.writeHead(303, { location: "/", "set-cookie": cookie + "; HttpOnly; Path=/; SameSite=Strict" });
+          return res.end();
+        }
+        if (req.headers.cookie !== cookie) { res.writeHead(401); return res.end("authentication required"); }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ result: { ok: true, value: {} } }));
+      });
+      server.listen(port, "127.0.0.1", () => console.log("dsh web: http://127.0.0.1:" + port + "/?token=" + token));
+    };
+    const timer = setInterval(() => {
+      if (fs.existsSync(gateFile)) { clearInterval(timer); start(); }
+    }, 20);
+  `;
+  const handle = await startSupervisor(home, {
+    processRuntime: {
+      spawn: (args: string[], options: SpawnOptions = {}) => {
+        const profile = String(args[args.indexOf("--profile") + 1] ?? "");
+        const port = String(args[args.indexOf("--port") + 1] ?? "");
+        spawned.push(profile);
+        if (profile === alpha) {
+          const child = spawn(process.execPath, ["-e", gatedScript], {
+            ...options,
+            env: {
+              ...process.env,
+              ...(options.env as Record<string, string | undefined> | undefined),
+              DSH_TEST_PORT: port,
+              DSH_TEST_COOKIE_NAME: expectedAuthCookieName(`127.0.0.1:${port}`),
+              DSH_TEST_GATE_FILE: gateFile,
+            },
+          });
+          live.push(child);
+          child.once("exit", () => {
+            const at = live.indexOf(child);
+            if (at >= 0) live.splice(at, 1);
+          });
+          return child;
+        }
+        return spawnFixture("ok")(args, options);
+      },
+      prepareHome: async () => undefined,
+      gracefulWaitMs: 40,
+      forceWaitMs: 20,
+      readyTimeoutMs: 5_000,
+      fetchTimeoutMs: 1_000,
+      pollMs: 40,
+      kill: async (pid, signal) => {
+        try { process.kill(pid, signal === "kill" ? "SIGKILL" : "SIGTERM"); } catch { /* already exited */ }
+      },
+    },
+  });
+  await waitUntil(async () => spawned.includes(alpha), "alpha spawned in background");
+  const status = await handle.runtime.startupStatus();
+  const state = await handle.runtime.state();
+  assert.equal(status.phase, "ready");
+  assert.equal(state.spaces.find((space) => space.id === state.managerId)?.status, "running");
+  assert.equal(state.spaces.find((space) => space.id === alpha)?.status, "starting");
+  assert.deepEqual(state.autoResume, {
+    active: true,
+    total: 2,
+    completed: 0,
+    inProgressSpaceId: alpha,
+    failedSpaceIds: [],
+  });
+  const closing = handle.close("host-exit");
+  writeFileSync(gateFile, "go");
+  await closing;
+  assert.deepEqual(spawned, [alpha]);
+  assert.deepEqual(readCleanStopLedger(home)?.runningSpaceIds, [alpha, beta]);
 });

@@ -14,6 +14,7 @@ import {
   WorkbenchProtocolConflictError,
   WorkbenchProtocolInputError,
   assertMutationContext,
+  computeHomeSettingsRevision,
   computeWorkbenchRevision,
   deriveServiceEpoch,
   digestHomeIdentity,
@@ -181,6 +182,15 @@ test("revision changes when space list order, generation, or settings change", (
     settings: { ...settings, portEnd: 3200 },
   });
   assert.notEqual(settingsMoved, ab);
+});
+
+test("home settings revision ignores space status and changes only with settings", () => {
+  const first = computeHomeSettingsRevision(settings);
+  const again = computeHomeSettingsRevision({ ...settings });
+  assert.equal(first, again);
+  assert.match(first, /^[a-f0-9]{64}$/);
+  assert.notEqual(first, computeWorkbenchRevision({ spaces: [space("alpha")], settings }));
+  assert.notEqual(computeHomeSettingsRevision({ ...settings, portEnd: 3200 }), first);
 });
 
 test("revision ignores extra fields that are not space metadata or settings", () => {
