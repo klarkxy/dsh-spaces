@@ -29,7 +29,6 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { applyEntryPatches } from "@deepseek-ai/cordis-plugin-include";
 import { build } from "esbuild";
 import { load } from "js-yaml";
 
@@ -364,28 +363,26 @@ function assertSpaceControlPatch(patch) {
   const id = "dsh-space-control";
   const name = "dsh-spaces/space-control";
   if (!Array.isArray(patch)) throw new Error(`${file} must contain an array of patch operations`);
-  for (const operation of patch) {
-    if (Object.hasOwn(operation ?? {}, "insert") && !Array.isArray(operation.insert)) {
-      throw new Error(`${file} insert must be an array`);
-    }
-  }
+  const ids = new Set();
   let controlRow;
-  let disabled;
-  function visit(entries, parentDisabled = false) {
-    for (const entry of entries) {
-      const entryDisabled = parentDisabled || Boolean(entry.disabled);
-      if (entry.id === id) {
-        controlRow = entry;
-        disabled = entryDisabled;
+  for (const operation of patch) {
+    if (!operation || Object.keys(operation).some(key => key !== "insert")) {
+      throw new Error(`${file} only supports root inserts; overrides and targeted inserts are not allowed`);
+    }
+    if (!Array.isArray(operation.insert)) throw new Error(`${file} insert must be an array`);
+    for (const row of operation.insert) {
+      if (typeof row?.id !== "string" || !row.id || typeof row.name !== "string" || !row.name || row.group) {
+        throw new Error(`${file} only supports root plugin entries with an id and name, not groups`);
       }
-      if (entry.group && Array.isArray(entry.config)) visit(entry.config, entryDisabled);
+      if (ids.has(row.id)) throw new Error(`${file} contains duplicate id ${row.id}`);
+      ids.add(row.id);
+      if (row.id === id) controlRow = row;
     }
   }
-  visit(applyEntryPatches([], patch, () => {}));
   if (controlRow?.name !== name) {
     throw new Error(`${file} must name ${id} ${name}, got ${controlRow?.name ?? "(row missing)"}`);
   }
-  if (disabled) throw new Error(`${file} must not disable ${id}`);
+  if (controlRow.disabled) throw new Error(`${file} must not disable ${id}`);
 }
 
 function preflightOnDisk() {
