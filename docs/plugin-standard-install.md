@@ -34,11 +34,16 @@ dsh web
 从本仓库开发时，使用下方[本地链接调试](#local-linked-development)，无需打包。
 
 ```powershell
+# 下例的裸包名批准适用于 npm 发布的 pnpm 10.29.2。
 dsh plugin --profile web add github:klarkxy/dsh-spaces --allow-build=dsh-spaces
 dsh web
 ```
 
-命令行示例使用 npm 发布的 pnpm **10.29.2**。`--allow-build=dsh-spaces` 按包名授权，不绑定 Git 仓库或提交；安装前应核对来源。原生 pnpm **12.21.0** 不接受裸包名来授权 Git 构建，应使用它报告的包含仓库和提交的键；省略提交号会授权该仓库的其他提交，不应作为单次安装的精确授权，也不要使用通配规则。宿主插件页安装时，按提示确认本插件的构建请求即可。未获得构建权限时不能得到可运行的插件，应先完成宿主的授权步骤。
+命令行 `--allow-build`：npm 发布的 pnpm **10.29.2** 接受裸包名批准，但会以 `ERR_PNPM_INVALID_VERSION_UNION` 拒绝 Git 键格式，并未比较提交。原生 pnpm **12.21.0** 可用包含仓库和提交的精确 Git 键批准；提交不匹配时不会运行构建脚本。安装前请核对来源，并使用当前 pnpm 报告的键，不使用通配规则。
+
+在 `pnpm-workspace.yaml` 的 `allowBuilds` 中，两个版本对裸包名的行为不同：npm 发布的 **10.29.2** 允许，原生 **12.21.0** 拒绝。原生 **12.21.0** 也拒绝仓库或提交不匹配的键；同一仓库的键省略提交号仍可放行，但验收只安装了原先固定的提交，没有用该键安装其他提交。精确授权应保留提交号。
+
+宿主插件页安装时，按提示确认本插件的构建请求即可。未获得构建权限时不能得到可运行的插件，应先完成宿主的授权步骤。
 
 需要固定版本时使用 `github:klarkxy/dsh-spaces#<完整提交号>`。安装器拉取该提交、安装构建依赖并执行 `prepare`，最终安装包只携带运行所需内容。源码不提交编译文件，也不要求用户另行下载 tarball。不需要全局安装 `dsh` 时，可将上述 `dsh` 替换为 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.5`（需已有 pnpm）。
 
@@ -114,6 +119,7 @@ Git 安装后的路径位于 `node_modules` 中，不会被误判为开发检出
 ```powershell
 # 已停止服务和关闭宿主；可用带完整提交号的 Git 根地址固定来源。
 dsh plugin --profile web remove @dsh-spaces/plugin
+# 下例的裸包名批准适用于 npm 发布的 pnpm 10.29.2；其他版本请使用 pnpm 报告的键。
 dsh plugin --profile web add github:klarkxy/dsh-spaces --allow-build=dsh-spaces
 ```
 
@@ -125,7 +131,7 @@ dsh plugin --profile web add github:klarkxy/dsh-spaces --allow-build=dsh-spaces
 
 ### Updates under the current name
 
-For a Git installation, add the intended newer repository commit through the official plugin manager, for example `dsh plugin --profile web add github:klarkxy/dsh-spaces#<full-commit> --allow-build=dsh-spaces`. A prebuilt tarball is also accepted. Then shut the Spaces service down from the manager UI and reopen Spaces. The new Supervisor selects the host plugin's bundled component group and aligns the manager plugin before the manager starts.
+For a Git installation, add the intended newer repository commit through the official plugin manager. With npm-distributed pnpm **10.29.2**, use `dsh plugin --profile web add github:klarkxy/dsh-spaces#<full-commit> --allow-build=dsh-spaces`. With native pnpm **12.21.0**, use the exact Git approval key reported by pnpm instead of the bare package name. A prebuilt tarball is also accepted. Then shut the Spaces service down from the manager UI and reopen Spaces. The new Supervisor selects the host plugin's bundled component group and aligns the manager plugin before the manager starts.
 
 Ordinary spaces receive the group's bridge when they do not have one yet. An already-installed space bridge is not automatically re-aligned to the new group, so the actual bridge state must be shown rather than assumed. There is no in-app self-update and no automatic component handoff: the host plugin update, the service shutdown and the reopen are three separate user actions.
 

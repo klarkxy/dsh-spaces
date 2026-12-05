@@ -31,6 +31,8 @@ const REPO_ID = "dsh-spaces-fixtures/creator-git-fixture-8f3a2c1b";
 const SUBDIR = "plugins/dsh-git-fixture";
 const PACKAGE = "dsh-git-fixture";
 const FIXTURE_MARK = "dsh-creator-git-fixture-marker-4b7e9d";
+const PREPARE_NOT_ALLOWED = /\bERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED\b/;
+const INVALID_VERSION_UNION = /\bERR_PNPM_INVALID_VERSION_UNION\b/;
 
 function gitBuildKey(commit?: string, repoId = REPO_ID): string {
   return `${PACKAGE}@git+https://github.com/${repoId}.git${commit ? `#${commit}` : ""}`;
@@ -224,10 +226,10 @@ test("Git-root prepare is denied by default", { timeout: 300_000 }, async (t) =>
     };
   }
 
-  function assertDenied(result: ReturnType<typeof addWithApproval>, expectedError?: RegExp): void {
+  function assertDenied(result: ReturnType<typeof addWithApproval>, expectedError: RegExp): void {
     assert.equal(result.attempted, false, `prepare ran (status ${result.status}):\n${result.output}`);
     assert.notEqual(result.status, 0, `prepare was not rejected:\n${result.output}`);
-    if (expectedError) assert.match(result.output, expectedError);
+    assert.match(result.output, expectedError);
   }
 
   function assertPrepared(result: ReturnType<typeof addWithApproval>): void {
@@ -235,28 +237,30 @@ test("Git-root prepare is denied by default", { timeout: 300_000 }, async (t) =>
     assert.equal(result.prepared, true, `prepare did not run:\n${result.output}`);
   }
 
-  const prepareNotAllowed = /ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED/;
-  assertDenied(addWithApproval("unapproved"), prepareNotAllowed);
-  assertDenied(addWithApproval("other-package", "dsh-other-package"), prepareNotAllowed);
+  assertDenied(addWithApproval("unapproved"), PREPARE_NOT_ALLOWED);
+  assertDenied(addWithApproval("other-package", "dsh-other-package"), PREPARE_NOT_ALLOWED);
 
   const exact = addWithApproval("exact", gitBuildKey(commit));
-  const exactKeyUnsupported = exact.status !== 0 && /\bERR_PNPM_INVALID_VERSION_UNION\b/.test(exact.output);
+  const exactKeyUnsupported = exact.status !== 0 && INVALID_VERSION_UNION.test(exact.output);
 
   const bare = addWithApproval("bare-name", PACKAGE);
   const wrong = addWithApproval("wrong-commit", gitBuildKey(otherCommit));
   if (exactKeyUnsupported) assertPrepared(bare);
-  else assertDenied(bare, prepareNotAllowed);
-  assertDenied(wrong, exactKeyUnsupported ? undefined : prepareNotAllowed);
+  else assertDenied(bare, PREPARE_NOT_ALLOWED);
+  assertDenied(wrong, exactKeyUnsupported ? INVALID_VERSION_UNION : PREPARE_NOT_ALLOWED);
   if (!exactKeyUnsupported) {
-    assertDenied(addWithApproval("wrong-repo", gitBuildKey(commit, `${REPO_ID}-other`)), prepareNotAllowed);
+    assertDenied(addWithApproval("wrong-repo", gitBuildKey(commit, `${REPO_ID}-other`)), PREPARE_NOT_ALLOWED);
     assertPrepared(addWithApproval("repo-wide", gitBuildKey()));
-    t.diagnostic("pnpm rejected the wrong repository key and treated a key without a commit as repository-wide approval");
+    const lockfile = readFileSync(join(home, "profiles", "repo-wide", "pnpm-lock.yaml"), "utf8");
+    assert.match(lockfile, new RegExp(`commit: ['"]?${commit}`));
+    assert.ok(!lockfile.includes(otherCommit), "the key without a commit must not change the pinned install");
+    t.diagnostic("allowBuilds: pnpm denied the wrong repository; the key without a commit built the original pin");
   }
   t.diagnostic(exactKeyUnsupported
-    ? "pnpm allowed the bare-name key and rejected the wrong-commit key"
-    : "pnpm rejected both the bare-name and wrong-commit keys");
+    ? "allowBuilds: pnpm allowed the bare name and reported INVALID_VERSION_UNION for both Git keys"
+    : "allowBuilds: pnpm denied prepare for the bare name and mismatched commit");
 
-  if (exactKeyUnsupported) assertDenied(exact);
+  if (exactKeyUnsupported) assertDenied(exact, INVALID_VERSION_UNION);
   await t.test("the exact Git source and commit in allowBuilds authorizes prepare", {
     skip: exactKeyUnsupported && "pnpm rejected the exact Git key with ERR_PNPM_INVALID_VERSION_UNION",
   }, () => {
@@ -313,6 +317,8 @@ test("one CLI Git-root add can authorize prepare without a preconfigured profile
   git(["add", "-A"], repo, env);
   git(["commit", "-qm", "root-prepare"], repo, env);
   const commit = git(["rev-parse", "HEAD"], repo, env);
+  git(["commit", "--allow-empty", "-qm", "other revision"], repo, env);
+  const otherCommit = git(["rev-parse", "HEAD"], repo, env);
   assert.equal(existsSync(join(repo, "lib/index.js")), false);
 
   function addWithFlag(profile: string, key: string) {
@@ -334,26 +340,30 @@ test("one CLI Git-root add can authorize prepare without a preconfigured profile
     };
   }
 
-  const exactKey = gitBuildKey(commit);
-  const exact = addWithFlag("exact", exactKey);
+  function assertDenied(result: ReturnType<typeof addWithFlag>, expectedError: RegExp): void {
+    assert.equal(existsSync(result.sentinel), false, `prepare ran before pnpm rejected the approval:\n${result.output}`);
+    assert.notEqual(result.status, 0, result.output);
+    assert.match(result.output, expectedError);
+    assert.equal(existsSync(result.installed), false, result.output);
+  }
+
+  const exact = addWithFlag("exact", gitBuildKey(commit));
+  const exactKeyUnsupported = exact.status !== 0 && INVALID_VERSION_UNION.test(exact.output);
+  const wrongCommit = addWithFlag("wrong-commit", gitBuildKey(otherCommit));
+  assertDenied(wrongCommit, exactKeyUnsupported ? INVALID_VERSION_UNION : PREPARE_NOT_ALLOWED);
   let approved = exact;
-  if (exact.status !== 0 && exact.output.includes("ERR_PNPM_INVALID_VERSION_UNION")
-    && exact.output.includes(`Found: "${exactKey}"`)) {
-    assert.equal(existsSync(exact.sentinel), false, `prepare ran before pnpm rejected the approval:\n${exact.output}`);
-    assert.equal(existsSync(exact.installed), false, exact.output);
-
-    const wrong = addWithFlag("other-package", "dsh-other-package");
-    assert.equal(existsSync(wrong.sentinel), false, `prepare ran with an unrelated package approval:\n${wrong.output}`);
-    assert.notEqual(wrong.status, 0, wrong.output);
-    assert.match(wrong.output, /ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED/);
-
+  if (exactKeyUnsupported) {
+    assertDenied(exact, INVALID_VERSION_UNION);
+    assertDenied(addWithFlag("other-package", "dsh-other-package"), PREPARE_NOT_ALLOWED);
     approved = addWithFlag("bare-name", PACKAGE);
-    t.diagnostic("pnpm rejected the exact Git key in --allow-build; verifying package-name approval");
   }
   assert.equal(approved.status, 0, approved.output);
   assert.equal(readFileSync(approved.sentinel, "utf8"), "built");
   assert.ok(readFileSync(join(approved.installed, "lib/index.js"), "utf8").includes(FIXTURE_MARK));
   assert.equal(existsSync(join(approved.installed, "build.cjs")), false);
+  t.diagnostic(exactKeyUnsupported
+    ? "--allow-build: pnpm allowed the bare name and reported INVALID_VERSION_UNION for both Git keys"
+    : "--allow-build: pnpm allowed the matching Git key and denied prepare for the mismatched commit");
 });
 
 test("production pluginAdd installs a github subdirectory source through the real CLI", { timeout: 300_000 }, async () => {
