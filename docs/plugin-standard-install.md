@@ -38,7 +38,7 @@ dsh plugin --profile web add github:klarkxy/dsh-spaces --allow-build=dsh-spaces
 dsh web
 ```
 
-命令行示例使用 pnpm **10.29.2**，`--allow-build=dsh-spaces` 只授权本插件的构建。宿主插件页安装时，按提示确认本插件的构建请求即可。其他 pnpm 版本可能报告包名或带提交号的 Git 来源作为准确授权键，应使用宿主报告的键，不使用通配规则。未获得构建权限时不能得到可运行的插件，应先完成宿主的授权步骤。
+命令行示例使用 npm 发布的 pnpm **10.29.2**。`--allow-build=dsh-spaces` 按包名授权，不绑定 Git 仓库或提交；安装前应核对来源。要求精确 Git 来源键的 pnpm（如原生 pnpm **12.21.0**）不会接受裸包名，应使用它报告的包含仓库和提交的键，不使用通配规则。宿主插件页安装时，按提示确认本插件的构建请求即可。未获得构建权限时不能得到可运行的插件，应先完成宿主的授权步骤。
 
 需要固定版本时使用 `github:klarkxy/dsh-spaces#<完整提交号>`。安装器拉取该提交、安装构建依赖并执行 `prepare`，最终安装包只携带运行所需内容。源码不提交编译文件，也不要求用户另行下载 tarball。不需要全局安装 `dsh` 时，可将上述 `dsh` 替换为 `pnpm dlx @deepseek-ai/dsh@0.2.2-rc.5`（需已有 pnpm）。
 

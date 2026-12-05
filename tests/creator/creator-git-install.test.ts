@@ -181,8 +181,6 @@ test("Git-root prepare is denied by default", { timeout: 300_000 }, async (t) =>
   mkdirSync(home, { recursive: true });
   const repo = join(root, "repo");
   mkdirSync(repo, { recursive: true });
-  const sentinel = join(root, "prepared.marker");
-  const mark = join(root, "attempted.marker");
   writeFileSync(
     join(repo, "package.json"),
     `${JSON.stringify({ name: PACKAGE, version: "1.0.0", type: "module", main: "index.js", scripts: { prepare: `node -e "require('fs').writeFileSync(process.env.PREPARE_SENTINEL,'built');require('fs').writeFileSync(process.env.PREPARE_ATTEMPTED,'tried')"` }, dsh: { bundle: { patch: "cordis.patch.yml" } } }, null, 2)}\n`,
@@ -199,14 +197,18 @@ test("Git-root prepare is denied by default", { timeout: 300_000 }, async (t) =>
   const commit = git(["rev-parse", "HEAD"], repo, env);
   git(["commit", "--allow-empty", "-qm", "other revision"], repo, env);
   const otherCommit = git(["rev-parse", "HEAD"], repo, env);
-  const childEnv = {
-    ...childGitEnv(home, repo, root),
-    PREPARE_SENTINEL: sentinel,
-    PREPARE_ATTEMPTED: mark,
-  };
   const spec = `github:${REPO_ID}#${commit}`;
 
-  function assertDenied(profile: string, key?: string): string {
+  function addWithApproval(profile: string, key?: string) {
+    const attempt = join(root, profile);
+    mkdirSync(attempt);
+    const sentinel = join(attempt, "prepared.marker");
+    const mark = join(attempt, "attempted.marker");
+    const childEnv = {
+      ...childGitEnv(home, repo, attempt),
+      PREPARE_SENTINEL: sentinel,
+      PREPARE_ATTEMPTED: mark,
+    };
     writeProfile(home, profile);
     if (key !== undefined) {
       writeFileSync(
@@ -214,44 +216,49 @@ test("Git-root prepare is denied by default", { timeout: 300_000 }, async (t) =>
         `allowBuilds:\n  "${key}": true\n`,
       );
     }
-    const denied = pluginAdd(profile, spec, childEnv);
-    const deniedOut = `${denied.stderr}\n${denied.stdout}`;
-    assert.equal(
-      existsSync(mark) || existsSync(sentinel),
-      false,
-      `prepare ran under ${profile} (status ${denied.status}):\n${deniedOut}`,
-    );
-    assert.notEqual(denied.status, 0, `prepare was not rejected under ${profile}:\n${deniedOut}`);
-    assert.match(deniedOut, /ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED/);
-    return deniedOut;
+    const added = pluginAdd(profile, spec, childEnv);
+    assert.ifError(added.error);
+    assert.notEqual(added.status, null, `plugin add was terminated by ${added.signal}`);
+    return {
+      status: added.status,
+      output: `${added.stderr}\n${added.stdout}`,
+      attempted: existsSync(mark) || existsSync(sentinel),
+      prepared: existsSync(sentinel),
+    };
   }
 
-  const unapprovedOut = assertDenied("space-git-unapproved");
-  assertDenied("space-git-other-package", "dsh-other-package");
-  await t.test("only the exact Git source and commit in allowBuilds authorizes prepare", {
-    skip: unapprovedOut.includes('"onlyBuiltDependencies" allowlist') && "pnpm reports package-name approval, not Git-source approval",
-  }, () => {
-    assertDenied("space-git-bare-name", PACKAGE);
-    assertDenied("space-git-other-commit", gitBuildKey(otherCommit));
+  function assertDenied(result: ReturnType<typeof addWithApproval>, expectedError?: RegExp): void {
+    assert.equal(result.attempted, false, `prepare ran (status ${result.status}):\n${result.output}`);
+    assert.notEqual(result.status, 0, `prepare was not rejected:\n${result.output}`);
+    if (expectedError) assert.match(result.output, expectedError);
+  }
 
-    const profile = "space-git-approved";
-    writeProfile(home, profile);
-    writeFileSync(
-      join(home, "profiles", profile, "pnpm-workspace.yaml"),
-      `allowBuilds:\n  "${gitBuildKey(commit)}": true\n`,
-    );
-    const approved = pluginAdd(profile, spec, childEnv);
-    const approvedOut = `${approved.stderr}\n${approved.stdout}`;
-    assert.equal(
-      approved.status,
-      0,
-      `dsh plugin add with approved build exited ${approved.status}:\n${approvedOut}`,
-    );
-    assert.equal(
-      existsSync(sentinel),
-      true,
-      `the approved prepare did not run (status ${approved.status}):\n${approvedOut}`,
-    );
+  function assertPrepared(result: ReturnType<typeof addWithApproval>): void {
+    assert.equal(result.status, 0, `dsh plugin add exited ${result.status}:\n${result.output}`);
+    assert.equal(result.prepared, true, `prepare did not run:\n${result.output}`);
+  }
+
+  const prepareNotAllowed = /ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED/;
+  assertDenied(addWithApproval("unapproved"), prepareNotAllowed);
+  assertDenied(addWithApproval("other-package", "dsh-other-package"), prepareNotAllowed);
+
+  const exact = addWithApproval("exact", gitBuildKey(commit));
+  const exactKeyUnsupported = exact.status !== 0 && /\bERR_PNPM_INVALID_VERSION_UNION\b/.test(exact.output);
+
+  const bare = addWithApproval("bare-name", PACKAGE);
+  const wrong = addWithApproval("wrong-commit", gitBuildKey(otherCommit));
+  if (exactKeyUnsupported) assertPrepared(bare);
+  else assertDenied(bare, prepareNotAllowed);
+  assertDenied(wrong, exactKeyUnsupported ? undefined : prepareNotAllowed);
+  t.diagnostic(exactKeyUnsupported
+    ? "pnpm allowed the bare-name key and rejected the wrong-commit key"
+    : "pnpm rejected both the bare-name and wrong-commit keys");
+
+  if (exactKeyUnsupported) assertDenied(exact);
+  await t.test("the exact Git source and commit in allowBuilds authorizes prepare", {
+    skip: exactKeyUnsupported && "pnpm rejected the exact Git key with ERR_PNPM_INVALID_VERSION_UNION",
+  }, () => {
+    assertPrepared(exact);
   });
 });
 
