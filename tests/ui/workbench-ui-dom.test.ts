@@ -620,7 +620,7 @@ test("DOM: dialogs trap and restore focus, names validate live, and the menu ans
 
 interface ClipboardFixture {
   calls: string[];
-  finish?: (reason?: string) => void;
+  pending?: { resolve: () => void; reject: (reason: Error) => void };
 }
 
 declare global {
@@ -643,7 +643,7 @@ test("DOM: copying redacted diagnostics reports success and clipboard failure", 
         writeText(text: string) {
           clipboard.calls.push(text);
           return new Promise<void>((resolve, reject) => {
-            clipboard.finish = (reason) => reason === undefined ? resolve() : reject(new Error(reason));
+            clipboard.pending = { resolve, reject };
           });
         },
       },
@@ -675,7 +675,11 @@ test("DOM: copying redacted diagnostics reports success and clipboard failure", 
       assert.deepEqual(await calls(), expectedCalls);
       await Promise.all([
         feedback.and(diagnostics.getByText(message, { exact: true })).waitFor({ state: "visible" }),
-        page.evaluate(reason => window.__WB_CLIPBOARD!.finish!(reason), reason),
+        page.evaluate(reason => {
+          const { resolve, reject } = window.__WB_CLIPBOARD!.pending!;
+          if (reason === undefined) resolve();
+          else reject(new Error(reason));
+        }, reason),
       ]);
     }
 
