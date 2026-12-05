@@ -292,13 +292,14 @@ test("one CLI Git-root add supports an exact Git build approval without a precon
   mkdirSync(home); mkdirSync(repo);
   writeFixturePackage(repo);
   const manifestPath = join(repo, "package.json");
+  const sentinel = join(root, "prepared.marker");
   const pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
   pkg.main = "lib/index.js";
   pkg.files = ["lib", "cordis.patch.yml"];
   pkg.scripts = { prepare: "node build.cjs" };
   writeFileSync(manifestPath, JSON.stringify(pkg));
   writeFileSync(join(repo, "build.cjs"),
-    `const fs=require('node:fs');fs.mkdirSync('lib',{recursive:true});fs.writeFileSync('lib/index.js','export const marker = ${JSON.stringify(FIXTURE_MARK)};\\n');\n`);
+    `const fs=require('node:fs');fs.writeFileSync(process.env.PREPARE_SENTINEL,'built');fs.mkdirSync('lib',{recursive:true});fs.writeFileSync('lib/index.js','export const marker = ${JSON.stringify(FIXTURE_MARK)};\\n');\n`);
   const env = gitEnv();
   git(["init", "-q"], repo, env);
   git(["add", "-A"], repo, env);
@@ -308,16 +309,19 @@ test("one CLI Git-root add supports an exact Git build approval without a precon
   writeProfile(home, profile);
   assert.equal(existsSync(join(repo, "lib/index.js")), false);
   assert.equal(existsSync(join(home, "profiles", profile, "pnpm-workspace.yaml")), false);
-  const added = pluginAdd(profile, `github:${REPO_ID}#${commit}`, childGitEnv(home, repo, root), [`--allow-build=${gitBuildKey(commit)}`]);
+  const childEnv = { ...childGitEnv(home, repo, root), PREPARE_SENTINEL: sentinel };
+  const added = pluginAdd(profile, `github:${REPO_ID}#${commit}`, childEnv, [`--allow-build=${gitBuildKey(commit)}`]);
   const installed = join(home, "profiles", profile, "node_modules", PACKAGE);
   const output = `${added.stderr}\n${added.stdout}`;
   if (added.status === 1 && output.includes("ERR_PNPM_INVALID_VERSION_UNION")
     && output.includes(`Found: "${gitBuildKey(commit)}"`)) {
+    assert.equal(existsSync(sentinel), false, `prepare ran before pnpm rejected the approval:\n${output}`);
     assert.equal(existsSync(installed), false, output);
     t.skip("pnpm rejects the exact Git source as an invalid version in --allow-build");
     return;
   }
   assert.equal(added.status, 0, output);
+  assert.equal(readFileSync(sentinel, "utf8"), "built");
   assert.ok(readFileSync(join(installed, "lib/index.js"), "utf8").includes(FIXTURE_MARK));
   assert.equal(existsSync(join(installed, "build.cjs")), false);
 });
