@@ -52,6 +52,7 @@ import {
   provisionSpace,
   type SpaceProvisionerPorts,
 } from "../../src/adapters/node/supervisor/space-provisioner.ts";
+import { killFixtureByPid, killFixtureChild } from "../helpers/fixture-process.ts";
 
 const temps: string[] = [];
 const live: ChildProcess[] = [];
@@ -330,9 +331,7 @@ afterEach(async () => {
     }
     await new Promise<void>((resolveClose) => handle.server.close(() => resolveClose()));
   }
-  for (const child of live.splice(0)) {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-  }
+  await Promise.all(live.splice(0).map(killFixtureChild));
   for (const dir of temps.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
     rmSync(join(dirname(dir), `${basename(dir)}-snapshots`), { recursive: true, force: true });
@@ -559,6 +558,10 @@ function fakeMaintenance(): WorkbenchMaintenance {
   };
 }
 
+const stopFixture: ProcessRuntime["kill"] = async (pid, kind) => {
+  if (kind === "term") await killFixtureByPid(live, pid);
+};
+
 async function startSupervisor(
   home: string,
   extra: Partial<Parameters<typeof createWorkbenchSupervisor>[0]> = {},
@@ -578,17 +581,7 @@ async function startSupervisor(
       readyTimeoutMs: 8_000,
       fetchTimeoutMs: 2_000,
       pollMs: 40,
-      kill: async (pid, kind) => {
-        if (kind === "kill") return;
-        await new Promise<void>((resolveKill) => {
-          const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-            stdio: "ignore",
-            windowsHide: true,
-          });
-          killer.once("exit", () => resolveKill());
-          killer.once("error", () => resolveKill());
-        });
-      },
+      kill: stopFixture,
     },
     runCli: async (args) => {
       const profile = args[args.indexOf("--profile") + 1] ?? "web";
@@ -1970,17 +1963,7 @@ function alignProcessRuntime(spawned: string[]): Partial<ProcessRuntime> {
     readyTimeoutMs: 8_000,
     fetchTimeoutMs: 2_000,
     pollMs: 40,
-    kill: async (pid, kind) => {
-      if (kind === "kill") return;
-      await new Promise<void>((resolveKill) => {
-        const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-          stdio: "ignore",
-          windowsHide: true,
-        });
-        killer.once("exit", () => resolveKill());
-        killer.once("error", () => resolveKill());
-      });
-    },
+    kill: stopFixture,
   };
 }
 

@@ -2,6 +2,8 @@
 
 > 只列当前仍需跟踪的事项。完整日期日志和已关闭条目在 [tasks/archive](archive/README.md)，不要在这里追加长日志。
 
+- [x] #38：进程管理和 Supervisor 测试共用跨平台的子进程清理，有界等待所属夹具退出，不改产品停机策略。
+
 ## 2026-12-02 首次打开空间 35 秒超时与启动阻塞修复
 
 - [x] 修复工作台在隐藏宿主容器内（`document.hidden === true`）被 `observeState()` 拦截首帧 `/api/workbench/events` 握手导致的 35 秒 `view-ready-timeout` 死锁；对齐门户语义，允许在隐藏态完成首帧快照后再关闭流、重新可见时重开。
@@ -147,6 +149,6 @@
 - [ ] `MAIN_REGISTRATION_REFUSED:400` 原始根因未确定；补丁加载后的实际拒绝码仍待确认。见 [归档记录](archive/todo-2026-11.md) 2026-11-08 Desktop 主空间注册 400 诊断。
 - [ ] `attachReady` 监听器失败后本纪元控制工具不可用，`workbench/unavailable` 无法区分“未接入”和“不可用”。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 主空间空间总控插件设计。
 - [ ] 长时间 UI 探针中的浏览器侧 DNS 停顿、`read.deadline`、`portal/transport-failed` 仍未归因。见 [归档记录](archive/todo-2026-11.md) 旧阶段仍未关闭的条目（2026-10-15、2026-10-14）。
-- [ ] 负载下的计时敏感用例（launch token、端口分配、`workbench-plugin` portal startup observation “unavailable” 变体）仍可能偶发失败，根因未查；`dashboard-supervisor` 测试已不存在，blueprint `native.test.mjs` 现先等待 `listening` 再读端口，未做负载复测。另有 Linux `taskkill` 挂起记录。见 [归档记录](archive/todo-2026-11.md) 2026-10-12 清理与结构拆分、2026-10-09 精简 MVP。
+- [ ] 负载下的计时敏感用例（launch token、端口分配、`workbench-plugin` portal startup observation “unavailable” 变体）仍可能偶发失败，根因未查；`dashboard-supervisor` 测试已不存在，blueprint `native.test.mjs` 现先等待 `listening` 再读端口，未做负载复测。见 [归档记录](archive/todo-2026-11.md) 2026-10-12 清理与结构拆分、2026-10-09 精简 MVP。
 - [ ] Web 拒绝嵌入提示不完整：实际页面主要为浏览器破损图标和通用预览文案。见 [归档记录](archive/todo-2026-11.md) 旧阶段仍未关闭的条目（2026-10-09）。
 - [ ] Terminal Space 尚未实施，另行设计与授权。见 [归档记录](archive/todo-2026-11.md) 旧阶段仍未关闭的条目（2026-10-09）。

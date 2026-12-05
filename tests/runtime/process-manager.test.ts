@@ -14,6 +14,7 @@ import {
   type ProcessRuntime,
 } from "../../src/adapters/node/runtime/process-manager.ts";
 import { StartFailureError } from "../../src/adapters/node/runtime/start-failure.ts";
+import { killFixtureByPid, killFixtureChild } from "../helpers/fixture-process.ts";
 
 applyAppLocale("en");
 
@@ -87,23 +88,8 @@ function spawnMode(mode: string) {
   };
 }
 
-async function killPid(pid: number): Promise<void> {
-  await new Promise<void>((resolveKill) => {
-    const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    killer.on("exit", () => resolveKill());
-    killer.on("error", () => resolveKill());
-  });
-}
-
 afterEach(async () => {
-  await Promise.all(
-    [...liveChildren].map(async (child) => {
-      if (child.pid) await killPid(child.pid);
-    }),
-  );
+  await Promise.all([...liveChildren].map(killFixtureChild));
 });
 
 function runtime(mode = "ok", extra: Partial<ProcessRuntime> = {}): Partial<ProcessRuntime> {
@@ -510,7 +496,9 @@ test("cleanup failure keeps the error and does not report stopped", async () => 
       }),
     },
   );
-  if (child?.pid) await killPid(child.pid);
+  assert.ok(child);
+  await killFixtureChild(child);
+  assert.ok(child.exitCode !== null || child.signalCode !== null);
 });
 
 test("stop tries a graceful terminate before a forced kill", async () => {
@@ -526,16 +514,7 @@ test("stop tries a graceful terminate before a forced kill", async () => {
       runtime: runtime("ok", {
         kill: async (pid, kind) => {
           kinds.push(kind);
-          if (kind === "kill") {
-            await new Promise<void>((resolveKill) => {
-              const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-                stdio: "ignore",
-                windowsHide: true,
-              });
-              killer.on("exit", () => resolveKill());
-              killer.on("error", () => resolveKill());
-            });
-          }
+          if (kind === "kill") await killFixtureByPid(liveChildren, pid);
         },
         gracefulWaitMs: 80,
         forceWaitMs: 1_000,
@@ -1024,7 +1003,7 @@ test("an unresponsive cooperative stop terminates the owned tree and records the
     runtime: runtime("ok", {
       kill: async (pid, kind) => {
         kills.push(kind);
-        if (kind === "kill") await killPid(pid);
+        if (kind === "kill") await killFixtureByPid(liveChildren, pid);
       },
       gracefulWaitMs: 30,
       forceWaitMs: 1_000,
