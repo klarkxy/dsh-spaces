@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { createRequire } from "node:module";
 import * as esbuild from "esbuild";
 import type { Page } from "playwright";
@@ -544,7 +544,7 @@ test("DOM: space details and runtime tab preview DSH version plans", { timeout: 
   await page.getByRole("button", { name: "取消" }).click();
 });
 
-test("DOM: dialogs trap and restore focus, names validate live, the menu answers arrows and copy reports its status", { timeout: 120_000 }, async (t) => {
+async function openInteractionFixture(t: TestContext) {
   const bundled = await esbuild.build({
     absWorkingDir: root, entryPoints: [join(audit, "host.tsx")], bundle: true,
     write: false, format: "iife", platform: "browser", jsx: "automatic",
@@ -569,14 +569,12 @@ test("DOM: dialogs trap and restore focus, names validate live, the menu answers
   const { chromium } = require("playwright") as { chromium: Parameters<typeof launchChromium>[0] };
   const browser = await launchChromium(chromium); t.after(() => browser.close());
   const page = await browser.newPage({ locale: "zh-CN" });
-  await page.addInitScript(() => {
-    (window as unknown as { __copied: string[] }).__copied = [];
-    Object.defineProperty(window.navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: async (text: string) => { (window as unknown as { __copied: string[] }).__copied.push(text); } },
-    });
-  });
-  await page.goto(supervisor.url);
+  return { page, url: supervisor.url };
+}
+
+test("DOM: dialogs trap and restore focus, names validate live, and the menu answers arrows", { timeout: 120_000 }, async (t) => {
+  const { page, url } = await openInteractionFixture(t);
+  await page.goto(url);
 
   // Escape closes the create dialog and returns focus to its trigger.
   const create = page.getByRole("button", { name: "新建空间", exact: true }).first();
@@ -618,21 +616,85 @@ test("DOM: dialogs trap and restore focus, names validate live, the menu answers
   await page.keyboard.press("Escape");
   assert.equal(await menu.count(), 0);
   assert.equal(await alpha.evaluate((el) => el === document.activeElement), true, "closing returns focus to the rail button");
+});
 
-  // The copy button reports success and failure inline.
-  await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("tab", { name: "空间", exact: true }).click();
-  await page.locator('[data-space-open-detail="alpha"]').click();
-  await openDetailTab(page, "高级");
-  await page.locator('[data-space-section="diagnostics"]').waitFor();
-  const copy = page.getByRole("button", { name: "复制脱敏日志", exact: true });
-  await copy.click();
-  await page.getByRole("status").filter({ hasText: "已复制" }).waitFor();
-  await page.evaluate(() => {
-    Object.defineProperty(window.navigator, "clipboard", { configurable: true, value: undefined });
+interface ClipboardFixture {
+  calls: string[];
+  finish?: (reason?: string) => void;
+}
+
+declare global {
+  interface Window {
+    __WB_CLIPBOARD?: ClipboardFixture;
+  }
+}
+
+test("DOM: copying redacted diagnostics reports success and clipboard failure", { timeout: 120_000 }, async (t) => {
+  const { page, url } = await openInteractionFixture(t);
+  const pageErrors: string[] = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  await page.addInitScript(() => {
+    const clipboard: ClipboardFixture = { calls: [] };
+    window.__WB_CLIPBOARD = clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        // Method syntax keeps this serialized script free of tsx's __name helper.
+        writeText(text: string) {
+          clipboard.calls.push(text);
+          return new Promise<void>((resolve, reject) => {
+            clipboard.finish = (reason) => reason === undefined ? resolve() : reject(new Error(reason));
+          });
+        },
+      },
+    });
   });
-  await copy.click();
-  await page.getByRole("status").filter({ hasText: "复制失败" }).waitFor();
+
+  const diagnostics = page.locator('[data-space-detail][data-space-id="alpha"] [data-space-section="diagnostics"]');
+  const copy = diagnostics.getByRole("button", { name: "复制脱敏日志", exact: true });
+  const feedback = diagnostics.getByRole("status");
+  const expectedText = "2026-09-12T00:00:00.000Z stderr redacted";
+  const expectedCalls: string[] = [];
+  const calls = () => page.evaluate(() => window.__WB_CLIPBOARD?.calls);
+
+  try {
+    await page.goto(url);
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("tab", { name: "空间", exact: true }).click();
+    await page.locator('[data-space-open-detail="alpha"]').click();
+    await openDetailTab(page, "高级");
+    await diagnostics.getByText(/stderr redacted$/).waitFor({ state: "visible" });
+
+    for (const [reason, message] of [
+      [undefined, "已复制"],
+      ["fixture clipboard denied", "复制失败：fixture clipboard denied"],
+    ] as const) {
+      expectedCalls.push(expectedText);
+      await copy.click();
+      await page.waitForFunction(count => (window.__WB_CLIPBOARD?.calls.length ?? 0) >= count, expectedCalls.length);
+      assert.deepEqual(await calls(), expectedCalls);
+      await Promise.all([
+        feedback.and(diagnostics.getByText(message, { exact: true })).waitFor({ state: "visible" }),
+        page.evaluate(reason => window.__WB_CLIPBOARD!.finish!(reason), reason),
+      ]);
+    }
+
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    });
+    await copy.click();
+    await feedback.and(diagnostics.getByText("复制失败：clipboard", { exact: true })).waitFor({ state: "visible" });
+    assert.deepEqual(await calls(), expectedCalls);
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      calls: window.__WB_CLIPBOARD?.calls,
+      clipboard: { own: Object.hasOwn(navigator, "clipboard"), writeText: typeof navigator.clipboard?.writeText },
+      diagnostics: document.querySelector('[data-space-section="diagnostics"]')?.textContent,
+      statuses: Array.from(document.querySelectorAll('[role="status"]'), status => status.textContent),
+    })).catch((cause: unknown) => ({ inspectionError: String(cause) }));
+    t.diagnostic(JSON.stringify({ ...state, pageErrors }));
+    throw error;
+  }
 });
 
 test("DOM: delayed runtime candidates derive a usable target and keep selections scoped to current space pins", { timeout: 120_000 }, async (t) => {
