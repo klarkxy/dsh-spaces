@@ -12,9 +12,8 @@ function stripFencedCode(md) {
   const out = [];
   let fence = null;
   for (const line of lines) {
-    const trimmed = line.trimStart();
     if (!fence) {
-      const m = trimmed.match(/^(`{3,}|~{3,})/);
+      const m = line.match(/^ {0,3}(`{3,}|~{3,})/);
       if (m) {
         fence = m[1][0].repeat(m[1].length);
         out.push('');
@@ -22,7 +21,8 @@ function stripFencedCode(md) {
       }
       out.push(line);
     } else {
-      if (trimmed.startsWith(fence) && trimmed.slice(fence.length).trim() === '') {
+      const closeMatch = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+      if (closeMatch && closeMatch[1][0] === fence[0] && closeMatch[1].length >= fence.length) {
         fence = null;
       }
       out.push('');
@@ -63,7 +63,8 @@ function collectAnchors(md) {
         anchors.add(count === 0 ? base : `${base}-${count}`);
       }
     }
-    for (const a of line.matchAll(/<a\s+[^>]*?(?:id|name)=["']([^"']+)["']/gi)) {
+    const lineNoInlineCode = line.replace(/`+[^`\n]*`+/g, '');
+    for (const a of lineNoInlineCode.matchAll(/<a\s+[^>]*?(?:id|name)=["']([^"']+)["']/gi)) {
       anchors.add(a[1]);
     }
   }
