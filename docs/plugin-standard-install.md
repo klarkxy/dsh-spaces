@@ -4,7 +4,7 @@
 
 展示合同见 [宿主嵌入](host/embedding.md)，当前架构基线见 [现行架构](architecture.md)：初始化后留在原应用，空间栏在宿主内展开，右侧嵌入实际管理工作台及空间 WebUI。用于隔离验收的官方 Windows Desktop 0.2.1-rc.2 已通过本机隔离 Home，该历史记录也覆盖当时的原生 Browser Space；Browser base 现已移除，远程宿主未验收。下面的发行状态和旧验收记录不自动构成本批通过证据。
 
-用户入口：已发布版本通过 npm 包名 `dsh-spaces` 安装预构建插件，也支持把 Git 根地址 `github:klarkxy/dsh-spaces` 交给 DSH 插件管理器，由根包的 `prepare` 构建脚本生成完整插件。普通 Web 再启动 DSH Web，打开左侧“工作台”并点击“初始化 Spaces”。官方 Desktop 在打开应用时后台初始化并启动管理服务，主界面保留，无需先点击初始化。两种入口都无需手动传入管理器、worker 或数据目录路径。故障政策见 [let it crash](let-it-crash.md)。
+用户入口：当前推荐通过 Git 根地址 `github:klarkxy/dsh-spaces` 或 GitHub Releases 归档安装（`dsh-spaces@0.5.0` 尚未在公共 npm 公开）；待 npm 正式发布后也支持通过 npm 包名 `dsh-spaces` 安装预构建插件，由根包的 `prepare` 构建脚本生成完整插件。普通 Web 再启动 DSH Web，打开左侧“工作台”并点击“初始化 Spaces”。官方 Desktop 在打开应用时后台初始化并启动管理服务，主界面保留，无需先点击初始化。两种入口都无需手动传入管理器、worker 或数据目录路径。故障政策见 [let it crash](let-it-crash.md)。
 
 普通 Web 的初始化是一次明确的用户操作。失败就结束该次请求并说明原因（缺哪一步、已知错误或明确未知）。下次打开页面时不会自动补装、重建或续接。用户再次点击初始化，是一份新请求。官方 Desktop 由宿主进程按当前 Home 保存该次终态；刷新界面只是重新加入。失败或正常停止不会自动重启。再次打开应用，或使用已有的确认式手动服务操作，才是一份新启动。子空间仍要等用户点击。缺少启动观察接口是明确的兼容失败，不改走自动恢复，也不能据此断定服务没有启动。健康的旧服务可以直接连接。
 
@@ -16,16 +16,11 @@ Git 根包和预构建插件 tarball 携带同一结构的完整组件组。Supe
 
 新安装默认官方 CLI 版本：官方 **`0.2.2-rc.5`**。未经测试的版本号本身不构成只读结论。
 
-## npm install
+## npm install（待公开）
 
-对已发布版本使用精确版本号；预构建包不需要 Git 或本地编译：
+> **当前状态**：`dsh-spaces@0.5.0` 尚未发布到公共 npm 注册表（注册表目前仅有占位版本 `0.0.0-stage`）。在 0.5.0 正式发布至 npm 之前，请使用下方的 [Git source install](#git-source-install) 或 [GitHub Releases](https://github.com/klarkxy/dsh-spaces/releases) 归档安装。
 
-```powershell
-dsh plugin --profile web add dsh-spaces@0.5.0
-dsh web
-```
-
-也可在宿主插件页输入同一个 npm 来源。后续 npm 发行由 [GitHub Release 工作流](npm-publishing.md)发布；预发布版进入 `next` 渠道。
+待正式版本发布至 npm 后，可使用精确版本号安装预构建包（无需 Git 或本地编译），后续发行由 [GitHub Release 工作流](npm-publishing.md)触发；预发布版进入 `next` 渠道。
 
 ## Git source install
 
@@ -73,7 +68,7 @@ pnpm install
 pnpm run dev:web
 ```
 
-该命令先构建，再将仓库根目录链接到 `.sandbox/dsh-link-home` 下的独立 `spaces-dev` profile，并启动官方 Web 应用。调试 Home 保留，后续启动复用同一链接，不重新打包、重装或清空数据。只准备链接而不启动时，运行 `pnpm run dev:link`。可用 `DSH_SPACES_WEB_HOME` 指定另一个独立 Home，用 `DSH_TEST_BIN` 指定目标 DSH CLI 的 `lib/bin.js`。
+该命令先构建，再将仓库根目录链接到 `.sandbox/dsh-link-home` 下的独立 `spaces-dev` profile，并启动官方 Web 应用。调试 Home 保留，后续启动复用同一链接，不重新打包、重装或清空数据。只准备链接但不启动时，运行 `pnpm run dev:link`。可用 `DSH_SPACES_WEB_HOME` 指定另一个独立 Home，用 `DSH_TEST_BIN` 指定目标 DSH CLI 的 `lib/bin.js`。
 
 已有兼容 DSH CLI 时，也可从仓库根目录手动执行：
 
