@@ -14,7 +14,7 @@ import {
   type ProcessRuntime,
 } from "../../src/adapters/node/runtime/process-manager.ts";
 import { StartFailureError } from "../../src/adapters/node/runtime/start-failure.ts";
-import { killFixtureByPid, killFixtureChild } from "../helpers/fixture-process.ts";
+import { killFixtureChild, tryKillFixtureByPid } from "../helpers/fixture-process.ts";
 
 applyAppLocale("en");
 
@@ -475,27 +475,36 @@ test("stop reports stopped only after the owned process exits", async () => {
   );
 });
 
-test("cleanup failure keeps the error and does not report stopped", async () => {
+test("cleanup failure keeps the error and does not report stopped", async (t) => {
   let child: ChildProcess | undefined;
-  await withManager(
-    async (processes) => {
-      await processes.start("web");
-      await assert.rejects(processes.stop("web"), /still running/);
-      assert.notEqual(processes.statusOf("web"), "stopped");
-      assert.match(processes.lastError("web") ?? "", /still running/);
-    },
-    {
-      runtime: runtime("ok", {
-        spawn: (args, options) => {
-          child = spawnMode("ok")(args, options);
-          return child;
-        },
-        kill: async () => undefined,
-        gracefulWaitMs: 60,
-        forceWaitMs: 60,
-      }),
-    },
-  );
+  try {
+    await withManager(
+      async (processes) => {
+        await processes.start("web");
+        await assert.rejects(processes.stop("web"), /still running/);
+        assert.notEqual(processes.statusOf("web"), "stopped");
+        assert.match(processes.lastError("web") ?? "", /still running/);
+      },
+      {
+        runtime: runtime("ok", {
+          spawn: (args, options) => {
+            const fixture = spawnMode("ok")(args, options);
+            child = fixture;
+            t.mock.method(fixture, "kill", () => {
+              queueMicrotask(() => fixture.emit("error", new Error("fixture kill refused")));
+              return false;
+            });
+            return fixture;
+          },
+          kill: (pid) => tryKillFixtureByPid(liveChildren, pid),
+          gracefulWaitMs: 60,
+          forceWaitMs: 60,
+        }),
+      },
+    );
+  } finally {
+    t.mock.restoreAll();
+  }
   assert.ok(child);
   await killFixtureChild(child);
   assert.ok(child.exitCode !== null || child.signalCode !== null);
@@ -514,7 +523,7 @@ test("stop tries a graceful terminate before a forced kill", async () => {
       runtime: runtime("ok", {
         kill: async (pid, kind) => {
           kinds.push(kind);
-          if (kind === "kill") await killFixtureByPid(liveChildren, pid);
+          if (kind === "kill") await tryKillFixtureByPid(liveChildren, pid);
         },
         gracefulWaitMs: 80,
         forceWaitMs: 1_000,
@@ -1003,7 +1012,7 @@ test("an unresponsive cooperative stop terminates the owned tree and records the
     runtime: runtime("ok", {
       kill: async (pid, kind) => {
         kills.push(kind);
-        if (kind === "kill") await killFixtureByPid(liveChildren, pid);
+        if (kind === "kill") await tryKillFixtureByPid(liveChildren, pid);
       },
       gracefulWaitMs: 30,
       forceWaitMs: 1_000,

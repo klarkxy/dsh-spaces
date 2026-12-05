@@ -7,10 +7,10 @@ export async function killFixtureChild(child: ChildProcess): Promise<void> {
   await once(child, "exit", { signal: AbortSignal.timeout(5_000) });
 }
 
-export async function killFixtureByPid(children: Iterable<ChildProcess>, pid: number): Promise<void> {
+export async function tryKillFixtureByPid(children: Iterable<ChildProcess>, pid: number): Promise<void> {
   for (const child of children) {
     if (child.pid === pid) {
-      await killFixtureChild(child);
+      await killFixtureChild(child).catch(() => undefined);
       return;
     }
   }
