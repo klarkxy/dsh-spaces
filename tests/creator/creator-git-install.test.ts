@@ -38,6 +38,11 @@ function gitBuildKey(commit?: string, repoId = REPO_ID): string {
   return `${PACKAGE}@git+https://github.com/${repoId}.git${commit ? `#${commit}` : ""}`;
 }
 
+function rejectsKeyFormat(result: { status: number | null; output: string }, key: string): boolean {
+  return result.status !== null && result.status !== 0
+    && INVALID_VERSION_UNION.test(result.output) && result.output.includes(`Found: "${key}"`);
+}
+
 const temps: string[] = [];
 
 function git(args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): string {
@@ -199,9 +204,8 @@ test("Git-root prepare is denied by default", { timeout: 300_000 }, async (t) =>
   const commit = git(["rev-parse", "HEAD"], repo, env);
   git(["commit", "--allow-empty", "-qm", "other revision"], repo, env);
   const otherCommit = git(["rev-parse", "HEAD"], repo, env);
-  const spec = `github:${REPO_ID}#${commit}`;
 
-  function addWithApproval(profile: string, key?: string) {
+  function addWithApproval(profile: string, key?: string, pin = commit) {
     const attempt = join(root, profile);
     mkdirSync(attempt);
     const sentinel = join(attempt, "prepared.marker");
@@ -215,7 +219,7 @@ test("Git-root prepare is denied by default", { timeout: 300_000 }, async (t) =>
     if (key !== undefined) {
       writeBuildPolicy(join(home, "profiles", profile), [key]);
     }
-    const added = pluginAdd(profile, spec, childEnv);
+    const added = pluginAdd(profile, `github:${REPO_ID}#${pin}`, childEnv);
     assert.ifError(added.error);
     assert.notEqual(added.status, null, `plugin add was terminated by ${added.signal}`);
     return {
@@ -240,21 +244,30 @@ test("Git-root prepare is denied by default", { timeout: 300_000 }, async (t) =>
   assertDenied(addWithApproval("unapproved"), PREPARE_NOT_ALLOWED);
   assertDenied(addWithApproval("other-package", "dsh-other-package"), PREPARE_NOT_ALLOWED);
 
-  const exact = addWithApproval("exact", gitBuildKey(commit));
-  const exactKeyUnsupported = exact.status !== 0 && INVALID_VERSION_UNION.test(exact.output);
+  const exactKey = gitBuildKey(commit);
+  const exact = addWithApproval("exact", exactKey);
+  const exactKeyUnsupported = rejectsKeyFormat(exact, exactKey);
 
   const bare = addWithApproval("bare-name", PACKAGE);
-  const wrong = addWithApproval("wrong-commit", gitBuildKey(otherCommit));
+  const wrongKey = gitBuildKey(otherCommit);
+  const wrong = addWithApproval("wrong-commit", wrongKey);
   if (exactKeyUnsupported) assertPrepared(bare);
   else assertDenied(bare, PREPARE_NOT_ALLOWED);
   assertDenied(wrong, exactKeyUnsupported ? INVALID_VERSION_UNION : PREPARE_NOT_ALLOWED);
+  if (exactKeyUnsupported) assert.ok(rejectsKeyFormat(wrong, wrongKey), wrong.output);
   if (!exactKeyUnsupported) {
     assertDenied(addWithApproval("wrong-repo", gitBuildKey(commit, `${REPO_ID}-other`)), PREPARE_NOT_ALLOWED);
-    assertPrepared(addWithApproval("repo-wide", gitBuildKey()));
-    const lockfile = readFileSync(join(home, "profiles", "repo-wide", "pnpm-lock.yaml"), "utf8");
-    assert.match(lockfile, new RegExp(`commit: ['"]?${commit}`));
-    assert.ok(!lockfile.includes(otherCommit), "the key without a commit must not change the pinned install");
-    t.diagnostic("allowBuilds: pnpm denied the wrong repository; the key without a commit built the original pin");
+    const repoWideKey = gitBuildKey();
+    for (const [profile, pin, otherPin] of [
+      ["repo-wide", commit, otherCommit],
+      ["repo-wide-other", otherCommit, commit],
+    ] as const) {
+      assertPrepared(addWithApproval(profile, repoWideKey, pin));
+      const lockfile = readFileSync(join(home, "profiles", profile, "pnpm-lock.yaml"), "utf8");
+      assert.match(lockfile, new RegExp(`commit: ['"]?${pin}`));
+      assert.ok(!lockfile.includes(otherPin), "the key without a commit must not change the pinned install");
+    }
+    t.diagnostic("allowBuilds: pnpm denied the wrong repository; the same key without a commit built both pins");
   }
   t.diagnostic(exactKeyUnsupported
     ? "allowBuilds: pnpm allowed the bare name and reported INVALID_VERSION_UNION for both Git keys"
@@ -347,15 +360,20 @@ test("one CLI Git-root add can authorize prepare without a preconfigured profile
     assert.equal(existsSync(result.installed), false, result.output);
   }
 
-  const exact = addWithFlag("exact", gitBuildKey(commit));
-  const exactKeyUnsupported = exact.status !== 0 && INVALID_VERSION_UNION.test(exact.output);
-  const wrongCommit = addWithFlag("wrong-commit", gitBuildKey(otherCommit));
+  const exactKey = gitBuildKey(commit);
+  const exact = addWithFlag("exact", exactKey);
+  const exactKeyUnsupported = rejectsKeyFormat(exact, exactKey);
+  const wrongKey = gitBuildKey(otherCommit);
+  const wrongCommit = addWithFlag("wrong-commit", wrongKey);
   assertDenied(wrongCommit, exactKeyUnsupported ? INVALID_VERSION_UNION : PREPARE_NOT_ALLOWED);
   let approved = exact;
   if (exactKeyUnsupported) {
+    assert.ok(rejectsKeyFormat(wrongCommit, wrongKey), wrongCommit.output);
     assertDenied(exact, INVALID_VERSION_UNION);
     assertDenied(addWithFlag("other-package", "dsh-other-package"), PREPARE_NOT_ALLOWED);
     approved = addWithFlag("bare-name", PACKAGE);
+  } else {
+    assertDenied(addWithFlag("bare-name", PACKAGE), PREPARE_NOT_ALLOWED);
   }
   assert.equal(approved.status, 0, approved.output);
   assert.equal(readFileSync(approved.sentinel, "utf8"), "built");
@@ -363,7 +381,7 @@ test("one CLI Git-root add can authorize prepare without a preconfigured profile
   assert.equal(existsSync(join(approved.installed, "build.cjs")), false);
   t.diagnostic(exactKeyUnsupported
     ? "--allow-build: pnpm allowed the bare name and reported INVALID_VERSION_UNION for both Git keys"
-    : "--allow-build: pnpm allowed the matching Git key and denied prepare for the mismatched commit");
+    : "--allow-build: pnpm allowed the matching Git key and denied prepare for the bare name and mismatched commit");
 });
 
 test("production pluginAdd installs a github subdirectory source through the real CLI", { timeout: 300_000 }, async () => {

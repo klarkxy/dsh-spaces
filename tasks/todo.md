@@ -140,7 +140,7 @@
 
 ## 已跟踪问题
 
-- [x] [#44](https://github.com/klarkxy/dsh-spaces/issues/44)：DSH 0.2.2-rc.5 的 Git 根包验收保持默认拒绝。原生 pnpm 12.21.0 的 `allowBuilds` 与 `--allow-build` 均通过匹配的 Git 键放行并拒绝错误提交；`allowBuilds` 中省略提交号时仍仅安装原固定提交。npm 发布的 pnpm 10.29.2 在两个入口均通过包名放行，并在比较提交前拒绝 Git 键格式。
+- [x] [#44](https://github.com/klarkxy/dsh-spaces/issues/44)：DSH 0.2.2-rc.5 的 Git 根包验收保持默认拒绝。原生 pnpm 12.21.0 的 `allowBuilds` 与 `--allow-build` 均通过匹配的 Git 键放行并拒绝裸包名和错误提交；`allowBuilds` 中省略提交号的同一仓库键可放行两个不同的固定提交。npm 发布的 pnpm 10.29.2 在两个入口均通过包名放行，并在比较提交前拒绝 Git 键格式。
 
 - [x] [#39](https://github.com/klarkxy/dsh-spaces/issues/39)：插件缓存删除回归测试使用当前平台的相对归档路径，保留产品的保守删除保护。
 
