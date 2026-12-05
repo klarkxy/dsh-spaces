@@ -9,6 +9,8 @@ on:
       - 'src/adapters/node/supervisor/**'
       - 'src/adapters/node/maintenance/**'
       - 'src/shared/space-host.ts'
+      - 'src/shared/workbench-events.ts'
+      - 'src/shared/workbench.ts'
       - 'tests/native/portable-host*'
       - 'tests/ui/portable-host-dom*'
       - 'tests/ui/workbench-ui*'
