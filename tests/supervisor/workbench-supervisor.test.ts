@@ -3125,9 +3125,7 @@ test("supervisor startup becomes ready before auto-resume spaces finish starting
       readyTimeoutMs: 5_000,
       fetchTimeoutMs: 1_000,
       pollMs: 40,
-      kill: async (pid, signal) => {
-        try { process.kill(pid, signal === "kill" ? "SIGKILL" : "SIGTERM"); } catch { /* already exited */ }
-      },
+      kill: stopFixture,
     },
   });
   await waitUntil(async () => spawned.includes(alpha), "alpha spawned in background");
