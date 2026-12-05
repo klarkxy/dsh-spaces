@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, test } from "node:test";
 import { listProfilePlugins, pluginAdd as productionPluginAdd } from "../../src/adapters/node/products/plugin-ops.ts";
-import { installSpecFor } from "../../src/adapters/node/products/plugin-exact-source.ts";
+import { installSpecFor, writeBuildPolicy } from "../../src/adapters/node/products/plugin-exact-source.ts";
 import { resetDshBinCache, setSelectedDshResolver } from "../../src/adapters/node/runtime/dsh-cli.ts";
 
 /**
@@ -32,8 +32,8 @@ const SUBDIR = "plugins/dsh-git-fixture";
 const PACKAGE = "dsh-git-fixture";
 const FIXTURE_MARK = "dsh-creator-git-fixture-marker-4b7e9d";
 
-function gitBuildKey(commit: string): string {
-  return `${PACKAGE}@git+https://github.com/${REPO_ID}.git#${commit}`;
+function gitBuildKey(commit?: string, repoId = REPO_ID): string {
+  return `${PACKAGE}@git+https://github.com/${repoId}.git${commit ? `#${commit}` : ""}`;
 }
 
 const temps: string[] = [];
@@ -211,10 +211,7 @@ test("Git-root prepare is denied by default", { timeout: 300_000 }, async (t) =>
     };
     writeProfile(home, profile);
     if (key !== undefined) {
-      writeFileSync(
-        join(home, "profiles", profile, "pnpm-workspace.yaml"),
-        `allowBuilds:\n  "${key}": true\n`,
-      );
+      writeBuildPolicy(join(home, "profiles", profile), [key]);
     }
     const added = pluginAdd(profile, spec, childEnv);
     assert.ifError(added.error);
@@ -250,6 +247,11 @@ test("Git-root prepare is denied by default", { timeout: 300_000 }, async (t) =>
   if (exactKeyUnsupported) assertPrepared(bare);
   else assertDenied(bare, prepareNotAllowed);
   assertDenied(wrong, exactKeyUnsupported ? undefined : prepareNotAllowed);
+  if (!exactKeyUnsupported) {
+    assertDenied(addWithApproval("wrong-repo", gitBuildKey(commit, `${REPO_ID}-other`)), prepareNotAllowed);
+    assertPrepared(addWithApproval("repo-wide", gitBuildKey()));
+    t.diagnostic("pnpm rejected the wrong repository key and treated a key without a commit as repository-wide approval");
+  }
   t.diagnostic(exactKeyUnsupported
     ? "pnpm allowed the bare-name key and rejected the wrong-commit key"
     : "pnpm rejected both the bare-name and wrong-commit keys");
@@ -292,14 +294,13 @@ test("the CLI accepts github:owner/repo#commit for a root package", { timeout: 3
   assert.ok(!installedSource.includes("UNPINNED"), "installed index.js came from HEAD, not the pinned commit");
 });
 
-test("one CLI Git-root add supports an exact Git build approval without a preconfigured profile", { timeout: 300_000 }, (t) => {
+test("one CLI Git-root add can authorize prepare without a preconfigured profile", { timeout: 300_000 }, (t) => {
   const root = mkdtempSync(join(tmpdir(), "dsh-spaces-git-root-build-"));
   temps.push(root);
   const home = join(root, "home"), repo = join(root, "repo");
   mkdirSync(home); mkdirSync(repo);
   writeFixturePackage(repo);
   const manifestPath = join(repo, "package.json");
-  const sentinel = join(root, "prepared.marker");
   const pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
   pkg.main = "lib/index.js";
   pkg.files = ["lib", "cordis.patch.yml"];
@@ -312,25 +313,47 @@ test("one CLI Git-root add supports an exact Git build approval without a precon
   git(["add", "-A"], repo, env);
   git(["commit", "-qm", "root-prepare"], repo, env);
   const commit = git(["rev-parse", "HEAD"], repo, env);
-  const profile = "space-root-build";
-  writeProfile(home, profile);
   assert.equal(existsSync(join(repo, "lib/index.js")), false);
-  assert.equal(existsSync(join(home, "profiles", profile, "pnpm-workspace.yaml")), false);
-  const childEnv = { ...childGitEnv(home, repo, root), PREPARE_SENTINEL: sentinel };
-  const added = pluginAdd(profile, `github:${REPO_ID}#${commit}`, childEnv, [`--allow-build=${gitBuildKey(commit)}`]);
-  const installed = join(home, "profiles", profile, "node_modules", PACKAGE);
-  const output = `${added.stderr}\n${added.stdout}`;
-  if (added.status === 1 && output.includes("ERR_PNPM_INVALID_VERSION_UNION")
-    && output.includes(`Found: "${gitBuildKey(commit)}"`)) {
-    assert.equal(existsSync(sentinel), false, `prepare ran before pnpm rejected the approval:\n${output}`);
-    assert.equal(existsSync(installed), false, output);
-    t.skip("pnpm rejects the exact Git source as an invalid version in --allow-build");
-    return;
+
+  function addWithFlag(profile: string, key: string) {
+    const attempt = join(root, profile);
+    mkdirSync(attempt);
+    const sentinel = join(attempt, "prepared.marker");
+    const childEnv = { ...childGitEnv(home, repo, attempt), PREPARE_SENTINEL: sentinel };
+    writeProfile(home, profile);
+    const profileDir = join(home, "profiles", profile);
+    assert.equal(existsSync(join(profileDir, "pnpm-workspace.yaml")), false);
+    const added = pluginAdd(profile, `github:${REPO_ID}#${commit}`, childEnv, [`--allow-build=${key}`]);
+    assert.ifError(added.error);
+    assert.notEqual(added.status, null, `plugin add was terminated by ${added.signal}`);
+    return {
+      status: added.status,
+      output: `${added.stderr}\n${added.stdout}`,
+      installed: join(profileDir, "node_modules", PACKAGE),
+      sentinel,
+    };
   }
-  assert.equal(added.status, 0, output);
-  assert.equal(readFileSync(sentinel, "utf8"), "built");
-  assert.ok(readFileSync(join(installed, "lib/index.js"), "utf8").includes(FIXTURE_MARK));
-  assert.equal(existsSync(join(installed, "build.cjs")), false);
+
+  const exactKey = gitBuildKey(commit);
+  const exact = addWithFlag("exact", exactKey);
+  let approved = exact;
+  if (exact.status !== 0 && exact.output.includes("ERR_PNPM_INVALID_VERSION_UNION")
+    && exact.output.includes(`Found: "${exactKey}"`)) {
+    assert.equal(existsSync(exact.sentinel), false, `prepare ran before pnpm rejected the approval:\n${exact.output}`);
+    assert.equal(existsSync(exact.installed), false, exact.output);
+
+    const wrong = addWithFlag("other-package", "dsh-other-package");
+    assert.equal(existsSync(wrong.sentinel), false, `prepare ran with an unrelated package approval:\n${wrong.output}`);
+    assert.notEqual(wrong.status, 0, wrong.output);
+    assert.match(wrong.output, /ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED/);
+
+    approved = addWithFlag("bare-name", PACKAGE);
+    t.diagnostic("pnpm rejected the exact Git key in --allow-build; verifying package-name approval");
+  }
+  assert.equal(approved.status, 0, approved.output);
+  assert.equal(readFileSync(approved.sentinel, "utf8"), "built");
+  assert.ok(readFileSync(join(approved.installed, "lib/index.js"), "utf8").includes(FIXTURE_MARK));
+  assert.equal(existsSync(join(approved.installed, "build.cjs")), false);
 });
 
 test("production pluginAdd installs a github subdirectory source through the real CLI", { timeout: 300_000 }, async () => {
