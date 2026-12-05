@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, test } from "node:test";
 import {
@@ -585,7 +585,7 @@ test("unused exact cache version can be removed while an older exact version sta
     dir,
     "spaces-hub",
     [pkg],
-    { [pkg]: "file:..\\..\\hub\\plugins\\dsh-spaces-plugin.tgz" },
+    { [pkg]: `file:${relative(join(dir, "profiles", "spaces-hub"), oldHubTar)}` },
     { [pkg]: "0.3.0" },
   );
   writeProfile(
