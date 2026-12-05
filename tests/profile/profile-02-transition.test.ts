@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -215,8 +215,11 @@ test("a disabled ordinary group does not admit its inactive incompatible child",
   assert.deepEqual(f.calls, ["view-bridge"]);
 });
 
-const officialBin = process.env.DSH_PROFILE_TRANSITION_OFFICIAL_BIN ?? join(homedir(), "AppData", "Roaming", "npm", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js");
-test("actual official 0.2 web profile dynamic defaults admit current managed bridge bytes", { skip: !existsSync(officialBin) }, async () => {
+const officialBin = process.env.DSH_TEST_CLI_BIN;
+test("actual official 0.2 web profile dynamic defaults admit current managed bridge bytes", {
+  skip: !officialBin && "Set DSH_TEST_CLI_BIN to run the optional official CLI integration test",
+}, async () => {
+  assert.ok(officialBin && statSync(officialBin, { throwIfNoEntry: false })?.isFile(), `DSH_TEST_CLI_BIN must point to the official CLI file: ${officialBin}`);
   const f = fixture(); const anchor = join(dirname(dirname(officialBin)), "package.json");
   const boundBoot = await import(pathToFileURL(createRequire(officialBin).resolve("@deepseek-ai/dsh-app-boot")).href) as OfficialBoot;
   assert.equal(JSON.parse(readFileSync(anchor, "utf8")).version, boundBoot.getDshRuntimeVersion());

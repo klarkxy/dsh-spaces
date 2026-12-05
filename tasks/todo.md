@@ -8,6 +8,10 @@
 
 - [x] #43：将共享 SSE 帧解码器与工作台协议纳入 Linux 便携宿主检查的 PR 路径过滤。
 
+## 官方 CLI 验收
+
+- [x] #40：固定版本官方 CLI 验收显式运行托管 View Bridge 动态默认值回归；未运行或 CLI 路径错误时失败。
+
 ## 2026-12-02 首次打开空间 35 秒超时与启动阻塞修复
 
 - [x] 修复工作台在隐藏宿主容器内（`document.hidden === true`）被 `observeState()` 拦截首帧 `/api/workbench/events` 握手导致的 35 秒 `view-ready-timeout` 死锁；对齐门户语义，允许在隐藏态完成首帧快照后再关闭流、重新可见时重开。
