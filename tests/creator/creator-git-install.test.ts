@@ -32,6 +32,10 @@ const SUBDIR = "plugins/dsh-git-fixture";
 const PACKAGE = "dsh-git-fixture";
 const FIXTURE_MARK = "dsh-creator-git-fixture-marker-4b7e9d";
 
+function gitBuildKey(commit: string): string {
+  return `${PACKAGE}@git+https://github.com/${REPO_ID}.git#${commit}`;
+}
+
 const temps: string[] = [];
 
 function git(args: string[], cwd: string, env: NodeJS.ProcessEnv = {}): string {
@@ -69,6 +73,8 @@ function childGitEnv(home: string, repo: string, root: string): NodeJS.ProcessEn
   return {
     ...process.env,
     DSH_HOME: home,
+    npm_config_store_dir: join(root, "pnpm-store"),
+    pnpm_config_store_dir: join(root, "pnpm-store"),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: globalFile,
     // No credential prompt can ever block the controlled transport.
@@ -167,7 +173,7 @@ test("the CLI accepts github:owner/repo#commit&path:/sub and records the pinned 
   assert.ok(installed, "listProfilePlugins did not read back the installed bundle");
 });
 
-test("git prepare is deny-by-default and runs only under the exact allowBuilds key", { timeout: 300_000 }, () => {
+test("Git-root prepare is denied by default", { timeout: 300_000 }, async (t) => {
   assert.ok(existsSync(TEST_BIN), `dsh CLI bin missing at ${TEST_BIN}`);
   const root = mkdtempSync(join(tmpdir(), "dsh-spaces-creator-git-prepare-"));
   temps.push(root);
@@ -191,8 +197,8 @@ test("git prepare is deny-by-default and runs only under the exact allowBuilds k
   git(["add", "-A"], repo, env);
   git(["commit", "-qm", "fixture"], repo, env);
   const commit = git(["rev-parse", "HEAD"], repo, env);
-  const profile = "space-git-prepare";
-  writeProfile(home, profile);
+  git(["commit", "--allow-empty", "-qm", "other revision"], repo, env);
+  const otherCommit = git(["rev-parse", "HEAD"], repo, env);
   const childEnv = {
     ...childGitEnv(home, repo, root),
     PREPARE_SENTINEL: sentinel,
@@ -200,56 +206,53 @@ test("git prepare is deny-by-default and runs only under the exact allowBuilds k
   };
   const spec = `github:${REPO_ID}#${commit}`;
 
-  // Phase A: no approval. Either the CLI refuses outright or it reports the
-  // build ignored; the prepare must never execute.
-  const denied = pluginAdd(profile, spec, childEnv);
-  const deniedOut = `${denied.stderr}\n${denied.stdout}`;
-  assert.equal(
-    existsSync(mark) || existsSync(sentinel),
-    false,
-    `prepare ran without an approval (status ${denied.status}):\n${deniedOut}`,
-  );
-  const refused = denied.status !== 0;
-  if (!refused) {
-    assert.match(
-      deniedOut,
-      /Ignored build scripts|GIT_DEP_PREPARE|ignored/i,
-      `status 0 without approval must still report the build was ignored:\n${deniedOut}`,
+  function assertDenied(profile: string, key?: string): string {
+    writeProfile(home, profile);
+    if (key !== undefined) {
+      writeFileSync(
+        join(home, "profiles", profile, "pnpm-workspace.yaml"),
+        `allowBuilds:\n  "${key}": true\n`,
+      );
+    }
+    const denied = pluginAdd(profile, spec, childEnv);
+    const deniedOut = `${denied.stderr}\n${denied.stdout}`;
+    assert.equal(
+      existsSync(mark) || existsSync(sentinel),
+      false,
+      `prepare ran under ${profile} (status ${denied.status}):\n${deniedOut}`,
     );
+    assert.notEqual(denied.status, 0, `prepare was not rejected under ${profile}:\n${deniedOut}`);
+    assert.match(deniedOut, /ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED/);
+    return deniedOut;
   }
 
-  // Phase B: a different exact key still cannot run it.
-  writeFileSync(
-    join(home, "profiles", profile, "pnpm-workspace.yaml"),
-    `allowBuilds:\n  dsh-other-package: true\n`,
-  );
-  const wrongKey = pluginAdd(profile, spec, childEnv);
-  const wrongOut = `${wrongKey.stderr}\n${wrongKey.stdout}`;
-  assert.equal(
-    existsSync(mark) || existsSync(sentinel),
-    false,
-    `prepare ran under a mismatched key (status ${wrongKey.status}):\n${wrongOut}`,
-  );
-  assert.notEqual(wrongKey.status, 0, `a mismatched key must not satisfy the prepare gate:\n${wrongOut}`);
+  const unapprovedOut = assertDenied("space-git-unapproved");
+  assertDenied("space-git-other-package", "dsh-other-package");
+  await t.test("only the exact Git source and commit in allowBuilds authorizes prepare", {
+    skip: unapprovedOut.includes('"onlyBuiltDependencies" allowlist') && "pnpm reports package-name approval, not Git-source approval",
+  }, () => {
+    assertDenied("space-git-bare-name", PACKAGE);
+    assertDenied("space-git-other-commit", gitBuildKey(otherCommit));
 
-  // Phase C: the exact package name in allowBuilds is the approval the CLI
-  // honors; the prepare must actually run, proving the gate is real.
-  writeFileSync(
-    join(home, "profiles", profile, "pnpm-workspace.yaml"),
-    `allowBuilds:\n  ${PACKAGE}: true\n`,
-  );
-  const approved = pluginAdd(profile, spec, childEnv);
-  const approvedOut = `${approved.stderr}\n${approved.stdout}`;
-  assert.equal(
-    approved.status,
-    0,
-    `dsh plugin add with approved build exited ${approved.status}:\n${approvedOut}`,
-  );
-  assert.equal(
-    existsSync(sentinel),
-    true,
-    `the approved prepare did not run (status ${approved.status}):\n${approvedOut}`,
-  );
+    const profile = "space-git-approved";
+    writeProfile(home, profile);
+    writeFileSync(
+      join(home, "profiles", profile, "pnpm-workspace.yaml"),
+      `allowBuilds:\n  "${gitBuildKey(commit)}": true\n`,
+    );
+    const approved = pluginAdd(profile, spec, childEnv);
+    const approvedOut = `${approved.stderr}\n${approved.stdout}`;
+    assert.equal(
+      approved.status,
+      0,
+      `dsh plugin add with approved build exited ${approved.status}:\n${approvedOut}`,
+    );
+    assert.equal(
+      existsSync(sentinel),
+      true,
+      `the approved prepare did not run (status ${approved.status}):\n${approvedOut}`,
+    );
+  });
 });
 
 test("the CLI accepts github:owner/repo#commit for a root package", { timeout: 300_000 }, () => {
@@ -282,7 +285,7 @@ test("the CLI accepts github:owner/repo#commit for a root package", { timeout: 3
   assert.ok(!installedSource.includes("UNPINNED"), "installed index.js came from HEAD, not the pinned commit");
 });
 
-test("one CLI Git-root add can explicitly authorize prepare without a preconfigured profile", { timeout: 300_000 }, () => {
+test("one CLI Git-root add supports an exact Git build approval without a preconfigured profile", { timeout: 300_000 }, (t) => {
   const root = mkdtempSync(join(tmpdir(), "dsh-spaces-git-root-build-"));
   temps.push(root);
   const home = join(root, "home"), repo = join(root, "repo");
@@ -305,9 +308,16 @@ test("one CLI Git-root add can explicitly authorize prepare without a preconfigu
   writeProfile(home, profile);
   assert.equal(existsSync(join(repo, "lib/index.js")), false);
   assert.equal(existsSync(join(home, "profiles", profile, "pnpm-workspace.yaml")), false);
-  const added = pluginAdd(profile, `github:${REPO_ID}#${commit}`, childGitEnv(home, repo, root), [`--allow-build=${PACKAGE}`]);
-  assert.equal(added.status, 0, `${added.stderr}\n${added.stdout}`);
+  const added = pluginAdd(profile, `github:${REPO_ID}#${commit}`, childGitEnv(home, repo, root), [`--allow-build=${gitBuildKey(commit)}`]);
   const installed = join(home, "profiles", profile, "node_modules", PACKAGE);
+  const output = `${added.stderr}\n${added.stdout}`;
+  if (added.status === 1 && output.includes("ERR_PNPM_INVALID_VERSION_UNION")
+    && output.includes(`Found: "${gitBuildKey(commit)}"`)) {
+    assert.equal(existsSync(installed), false, output);
+    t.skip("pnpm rejects the exact Git source as an invalid version in --allow-build");
+    return;
+  }
+  assert.equal(added.status, 0, output);
   assert.ok(readFileSync(join(installed, "lib/index.js"), "utf8").includes(FIXTURE_MARK));
   assert.equal(existsSync(join(installed, "build.cjs")), false);
 });

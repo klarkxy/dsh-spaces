@@ -140,6 +140,8 @@
 
 ## 已跟踪问题
 
+- [x] [#44](https://github.com/klarkxy/dsh-spaces/issues/44)：DSH 0.2.2-rc.5 的 Git 根包验收保持默认拒绝；原生 pnpm 12.21.0 验证来源与提交绑定的 `allowBuilds` 和 `--allow-build`，npm 发布的 pnpm 10.29.2 不支持该键，仍验证无批准和无关包名的拒绝。
+
 - [ ] 并发 lease 回收用例曾在 `reclaim` 路径竞争期间触发 `assertMissingEntry` 安全拒绝，后续完整检查通过；未修改锁策略，仍需单独评估该计时敏感用例。见 [改名验证记录](archive/package-name-20261114.md)。
 
 - [ ] 官方 Desktop 的本机认证 Cookie 累积可使欢迎页请求返回 HTTP 431，却显示 `Web authentication failed`。2026-11-10 已备份并定向清理 71 个无监听端口的旧 Cookie；隔离同目录 431→200 对照通过，真实 `.dsh` 未写、日常启动未代验，官方累积机制未改。见 [诊断与处置记录](archive/desktop-auth-cookie-20261110.md)。
