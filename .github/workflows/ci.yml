@@ -58,7 +58,7 @@ jobs:
           $output = node --import tsx --test --test-reporter=tap --test-name-pattern="$testName" tests/profile/profile-02-transition.test.ts
           $output | Write-Output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not ($output -cmatch "^ok \d+ - $([regex]::Escape($testName))$")) {
+          if (-not ($output -cmatch "^\s*ok \d+ - $([regex]::Escape($testName))$")) {
             throw "The official CLI View Bridge regression did not run: $testName"
           }
           node --import tsx --test tests/products/compatible-dsh-cli.test.ts
