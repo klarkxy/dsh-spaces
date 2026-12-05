@@ -7,6 +7,16 @@ export async function killFixtureChild(child: ChildProcess): Promise<void> {
   await once(child, "exit", { signal: AbortSignal.timeout(5_000) });
 }
 
+export function cleanupFixtureChildren(children: Set<ChildProcess>): Promise<PromiseSettledResult<void>[]> {
+  return Promise.allSettled([...children].map(async (child) => {
+    try {
+      await killFixtureChild(child);
+    } finally {
+      children.delete(child);
+    }
+  }));
+}
+
 export async function tryKillFixtureByPid(children: Iterable<ChildProcess>, pid: number): Promise<void> {
   for (const child of children) {
     if (child.pid === pid) {

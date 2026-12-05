@@ -14,7 +14,7 @@ import {
   type ProcessRuntime,
 } from "../../src/adapters/node/runtime/process-manager.ts";
 import { StartFailureError } from "../../src/adapters/node/runtime/start-failure.ts";
-import { killFixtureChild, tryKillFixtureByPid } from "../helpers/fixture-process.ts";
+import { cleanupFixtureChildren, killFixtureChild, tryKillFixtureByPid } from "../helpers/fixture-process.ts";
 
 applyAppLocale("en");
 
@@ -89,7 +89,9 @@ function spawnMode(mode: string) {
 }
 
 afterEach(async () => {
-  await Promise.all([...liveChildren].map(killFixtureChild));
+  for (const result of await cleanupFixtureChildren(liveChildren)) {
+    if (result.status === "rejected") throw result.reason;
+  }
 });
 
 function runtime(mode = "ok", extra: Partial<ProcessRuntime> = {}): Partial<ProcessRuntime> {
@@ -508,6 +510,23 @@ test("cleanup failure keeps the error and does not report stopped", async (t) =>
   assert.ok(child);
   await killFixtureChild(child);
   assert.ok(child.exitCode !== null || child.signalCode !== null);
+});
+
+test("fixture cleanup reports a timeout only once", async (t) => {
+  const child = track(spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }));
+  const fixtures = new Set([child]);
+  const kill = t.mock.method(child, "kill", () => true);
+  t.mock.method(AbortSignal, "timeout", () => AbortSignal.abort());
+  try {
+    const [result] = await cleanupFixtureChildren(fixtures);
+    assert.equal(result?.status, "rejected");
+    assert.equal(result.reason.name, "AbortError");
+    assert.deepEqual(await cleanupFixtureChildren(fixtures), []);
+    assert.equal(kill.mock.callCount(), 1);
+  } finally {
+    t.mock.restoreAll();
+    await killFixtureChild(child);
+  }
 });
 
 test("stop tries a graceful terminate before a forced kill", async () => {

@@ -52,7 +52,7 @@ import {
   provisionSpace,
   type SpaceProvisionerPorts,
 } from "../../src/adapters/node/supervisor/space-provisioner.ts";
-import { killFixtureChild, tryKillFixtureByPid } from "../helpers/fixture-process.ts";
+import { cleanupFixtureChildren, tryKillFixtureByPid } from "../helpers/fixture-process.ts";
 
 const temps: string[] = [];
 const live = new Set<ChildProcess>();
@@ -332,7 +332,7 @@ afterEach(async () => {
     await new Promise<void>((resolveClose) => handle.server.close(() => resolveClose()));
   }
   try {
-    const results = await Promise.allSettled([...live].map(killFixtureChild));
+    const results = await cleanupFixtureChildren(live);
     const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
     if (failures.length) throw new AggregateError(failures, "Failed to stop Supervisor test fixtures");
   } finally {
