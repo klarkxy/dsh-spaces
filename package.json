@@ -104,6 +104,7 @@
     "pack:plugin": "node scripts/build-spaces.mjs --distribution && node scripts/pack-spaces-plugin.mjs",
     "check:plugin-package": "node scripts/pack-spaces-plugin.mjs --preflight",
     "check:test-lists": "node scripts/check-test-lists.mjs",
+    "check:docs": "node scripts/check-docs.mjs",
     "check:all": "node scripts/check-all.mjs",
     "validate:plugin-install": "node --import tsx scripts/verify-plugin-standard-install.mjs",
     "validate:plugin-write-scope": "node --import tsx scripts/verify-plugin-install-write-scope.mjs",

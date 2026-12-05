@@ -4,7 +4,7 @@
 
 **DSH Spaces** is a multi-space plugin for compatible **DeepSeek Harness (DSH)** Web and Desktop hosts. Switch isolated DSH workspaces from a space rail like Discord servers—no standalone client required.
 
-[中文说明](#dsh-spaces中文) · [Architecture](docs/architecture.md) · [Workbench Guide](docs/workbench.md) · [Install Guide](docs/plugin-standard-install.md) · [Changelog](CHANGELOG.md)
+[中文说明](#dsh-spaces-zh) · [Architecture](docs/architecture.md) · [Workbench Guide](docs/workbench.md) · [Install Guide](docs/plugin-standard-install.md) · [Changelog](CHANGELOG.md)
 
 ## Features
 
@@ -19,14 +19,12 @@
 Requires **Node.js >= 24.9.0** and **DSH `0.2.2-rc.5`** (minimum space runtime `0.2.0-rc.2`).
 
 ```powershell
-# From npm
-dsh plugin --profile web add dsh-spaces@0.5.0
-dsh web
-
-# Or from Git
+# Recommended: install from Git (or download a tarball from GitHub Releases)
 dsh plugin --profile web add github:klarkxy/dsh-spaces --allow-build=dsh-spaces
 dsh web
 ```
+
+> **Note on npm:** `dsh-spaces@0.5.0` is not yet published to the public npm registry (only the staging placeholder `0.0.0-stage` exists on npm). Until npm publishing completes, install from Git above or from [GitHub Releases](https://github.com/klarkxy/dsh-spaces/releases).
 
 In DSH Web, open **Workbench / 工作台** and choose **Initialize Spaces / 初始化 Spaces**. See [Standard Installation](docs/plugin-standard-install.md) for upgrades, removal, and migration.
 
@@ -39,7 +37,7 @@ pnpm install
 node scripts/setup-sandbox.mjs
 pnpm run build
 pnpm test
-node scripts/check-docs.mjs
+pnpm run check:docs
 pnpm run dev:web
 ```
 
@@ -55,7 +53,7 @@ pnpm run check:all
 - [Management Contract](tasks/merge-contract-v2.md) · [Workbench API Surface](docs/workbench-api-surface.md) · [Host Embedding](docs/host/embedding.md) · [Space Control](docs/space-control-design.md)
 - [Community Plugin Catalog](catalog/README.md) · [npm Publishing](docs/npm-publishing.md) · [Contributing](CONTRIBUTING.md)
 
----
+<a id="dsh-spaces-zh"></a>
 
 ## DSH Spaces（中文）
 
