@@ -14,6 +14,7 @@ import {
   type ProcessRuntime,
 } from "../../src/adapters/node/runtime/process-manager.ts";
 import { StartFailureError } from "../../src/adapters/node/runtime/start-failure.ts";
+import { cleanupFixtureChildren, killFixtureChild, tryKillFixtureByPid } from "../helpers/fixture-process.ts";
 
 applyAppLocale("en");
 
@@ -87,23 +88,10 @@ function spawnMode(mode: string) {
   };
 }
 
-async function killPid(pid: number): Promise<void> {
-  await new Promise<void>((resolveKill) => {
-    const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    killer.on("exit", () => resolveKill());
-    killer.on("error", () => resolveKill());
-  });
-}
-
 afterEach(async () => {
-  await Promise.all(
-    [...liveChildren].map(async (child) => {
-      if (child.pid) await killPid(child.pid);
-    }),
-  );
+  for (const result of await cleanupFixtureChildren(liveChildren)) {
+    if (result.status === "rejected") throw result.reason;
+  }
 });
 
 function runtime(mode = "ok", extra: Partial<ProcessRuntime> = {}): Partial<ProcessRuntime> {
@@ -489,28 +477,56 @@ test("stop reports stopped only after the owned process exits", async () => {
   );
 });
 
-test("cleanup failure keeps the error and does not report stopped", async () => {
+test("cleanup failure keeps the error and does not report stopped", async (t) => {
   let child: ChildProcess | undefined;
-  await withManager(
-    async (processes) => {
-      await processes.start("web");
-      await assert.rejects(processes.stop("web"), /still running/);
-      assert.notEqual(processes.statusOf("web"), "stopped");
-      assert.match(processes.lastError("web") ?? "", /still running/);
-    },
-    {
-      runtime: runtime("ok", {
-        spawn: (args, options) => {
-          child = spawnMode("ok")(args, options);
-          return child;
-        },
-        kill: async () => undefined,
-        gracefulWaitMs: 60,
-        forceWaitMs: 60,
-      }),
-    },
-  );
-  if (child?.pid) await killPid(child.pid);
+  try {
+    await withManager(
+      async (processes) => {
+        await processes.start("web");
+        await assert.rejects(processes.stop("web"), /still running/);
+        assert.notEqual(processes.statusOf("web"), "stopped");
+        assert.match(processes.lastError("web") ?? "", /still running/);
+      },
+      {
+        runtime: runtime("ok", {
+          spawn: (args, options) => {
+            const fixture = spawnMode("ok")(args, options);
+            child = fixture;
+            t.mock.method(fixture, "kill", () => {
+              queueMicrotask(() => fixture.emit("error", new Error("fixture kill refused")));
+              return false;
+            });
+            return fixture;
+          },
+          kill: (pid) => tryKillFixtureByPid(liveChildren, pid),
+          gracefulWaitMs: 60,
+          forceWaitMs: 60,
+        }),
+      },
+    );
+  } finally {
+    t.mock.restoreAll();
+  }
+  assert.ok(child);
+  await killFixtureChild(child);
+  assert.ok(child.exitCode !== null || child.signalCode !== null);
+});
+
+test("fixture cleanup reports a timeout only once", async (t) => {
+  const child = track(spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }));
+  const fixtures = new Set([child]);
+  const kill = t.mock.method(child, "kill", () => true);
+  t.mock.method(AbortSignal, "timeout", () => AbortSignal.abort());
+  try {
+    const [result] = await cleanupFixtureChildren(fixtures);
+    assert.equal(result?.status, "rejected");
+    assert.equal(result.reason.name, "AbortError");
+    assert.deepEqual(await cleanupFixtureChildren(fixtures), []);
+    assert.equal(kill.mock.callCount(), 1);
+  } finally {
+    t.mock.restoreAll();
+    await killFixtureChild(child);
+  }
 });
 
 test("stop tries a graceful terminate before a forced kill", async () => {
@@ -526,16 +542,7 @@ test("stop tries a graceful terminate before a forced kill", async () => {
       runtime: runtime("ok", {
         kill: async (pid, kind) => {
           kinds.push(kind);
-          if (kind === "kill") {
-            await new Promise<void>((resolveKill) => {
-              const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-                stdio: "ignore",
-                windowsHide: true,
-              });
-              killer.on("exit", () => resolveKill());
-              killer.on("error", () => resolveKill());
-            });
-          }
+          if (kind === "kill") await tryKillFixtureByPid(liveChildren, pid);
         },
         gracefulWaitMs: 80,
         forceWaitMs: 1_000,
@@ -1024,7 +1031,7 @@ test("an unresponsive cooperative stop terminates the owned tree and records the
     runtime: runtime("ok", {
       kill: async (pid, kind) => {
         kills.push(kind);
-        if (kind === "kill") await killPid(pid);
+        if (kind === "kill") await tryKillFixtureByPid(liveChildren, pid);
       },
       gracefulWaitMs: 30,
       forceWaitMs: 1_000,

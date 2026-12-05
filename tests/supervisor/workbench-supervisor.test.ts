@@ -52,9 +52,10 @@ import {
   provisionSpace,
   type SpaceProvisionerPorts,
 } from "../../src/adapters/node/supervisor/space-provisioner.ts";
+import { cleanupFixtureChildren, tryKillFixtureByPid } from "../helpers/fixture-process.ts";
 
 const temps: string[] = [];
-const live: ChildProcess[] = [];
+const live = new Set<ChildProcess>();
 const handles: WorkbenchSupervisorHandle[] = [];
 
 test("space provisioner uses one strict creation order without plugins or start", async () => {
@@ -330,12 +331,15 @@ afterEach(async () => {
     }
     await new Promise<void>((resolveClose) => handle.server.close(() => resolveClose()));
   }
-  for (const child of live.splice(0)) {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-  }
-  for (const dir of temps.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(join(dirname(dir), `${basename(dir)}-snapshots`), { recursive: true, force: true });
+  try {
+    const results = await cleanupFixtureChildren(live);
+    const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+    if (failures.length) throw new AggregateError(failures, "Failed to stop Supervisor test fixtures");
+  } finally {
+    for (const dir of temps.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(join(dirname(dir), `${basename(dir)}-snapshots`), { recursive: true, force: true });
+    }
   }
 });
 
@@ -507,6 +511,12 @@ else {
 }
 `;
 
+function trackFixture(child: ChildProcess): ChildProcess {
+  live.add(child);
+  child.once("exit", () => live.delete(child));
+  return child;
+}
+
 function spawnFixture(mode = "ok"): ProcessRuntime["spawn"] {
   return (args: string[], options: SpawnOptions = {}): ChildProcess => {
     const port = args[args.indexOf("--port") + 1];
@@ -520,12 +530,7 @@ function spawnFixture(mode = "ok"): ProcessRuntime["spawn"] {
         DSH_TEST_COOKIE_NAME: expectedAuthCookieName(`127.0.0.1:${port}`),
       },
     });
-    live.push(child);
-    child.once("exit", () => {
-      const at = live.indexOf(child);
-      if (at >= 0) live.splice(at, 1);
-    });
-    return child;
+    return trackFixture(child);
   };
 }
 
@@ -559,6 +564,10 @@ function fakeMaintenance(): WorkbenchMaintenance {
   };
 }
 
+const stopFixture: ProcessRuntime["kill"] = async (pid, kind) => {
+  if (kind === "term") await tryKillFixtureByPid(live, pid);
+};
+
 async function startSupervisor(
   home: string,
   extra: Partial<Parameters<typeof createWorkbenchSupervisor>[0]> = {},
@@ -578,17 +587,7 @@ async function startSupervisor(
       readyTimeoutMs: 8_000,
       fetchTimeoutMs: 2_000,
       pollMs: 40,
-      kill: async (pid, kind) => {
-        if (kind === "kill") return;
-        await new Promise<void>((resolveKill) => {
-          const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-            stdio: "ignore",
-            windowsHide: true,
-          });
-          killer.once("exit", () => resolveKill());
-          killer.once("error", () => resolveKill());
-        });
-      },
+      kill: stopFixture,
     },
     runCli: async (args) => {
       const profile = args[args.indexOf("--profile") + 1] ?? "web";
@@ -1970,17 +1969,7 @@ function alignProcessRuntime(spawned: string[]): Partial<ProcessRuntime> {
     readyTimeoutMs: 8_000,
     fetchTimeoutMs: 2_000,
     pollMs: 40,
-    kill: async (pid, kind) => {
-      if (kind === "kill") return;
-      await new Promise<void>((resolveKill) => {
-        const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
-          stdio: "ignore",
-          windowsHide: true,
-        });
-        killer.once("exit", () => resolveKill());
-        killer.once("error", () => resolveKill());
-      });
-    },
+    kill: stopFixture,
   };
 }
 
@@ -2627,8 +2616,7 @@ test("each space starts with Desktop only when its own setting is enabled", asyn
         if (profile === failing) {
           failingStarts += 1;
           const child = spawn(process.execPath, ["-e", "setTimeout(() => process.exit(1), 20)"], options);
-          live.push(child);
-          return child;
+          return trackFixture(child);
         }
         return spawnFixture("ok")(args, options);
       },
@@ -2840,8 +2828,7 @@ test("running-and-policy dedupes startup targets in registry order and records o
         if (profile === failing) {
           failingStarts += 1;
           const child = spawn(process.execPath, ["-e", "setTimeout(() => process.exit(1), 20)"], options);
-          live.push(child);
-          return child;
+          return trackFixture(child);
         }
         return spawnFixture("ok")(args, options);
       },
@@ -3128,12 +3115,7 @@ test("supervisor startup becomes ready before auto-resume spaces finish starting
               DSH_TEST_GATE_FILE: gateFile,
             },
           });
-          live.push(child);
-          child.once("exit", () => {
-            const at = live.indexOf(child);
-            if (at >= 0) live.splice(at, 1);
-          });
-          return child;
+          return trackFixture(child);
         }
         return spawnFixture("ok")(args, options);
       },
@@ -3143,9 +3125,7 @@ test("supervisor startup becomes ready before auto-resume spaces finish starting
       readyTimeoutMs: 5_000,
       fetchTimeoutMs: 1_000,
       pollMs: 40,
-      kill: async (pid, signal) => {
-        try { process.kill(pid, signal === "kill" ? "SIGKILL" : "SIGTERM"); } catch { /* already exited */ }
-      },
+      kill: stopFixture,
     },
   });
   await waitUntil(async () => spawned.includes(alpha), "alpha spawned in background");
