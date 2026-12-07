@@ -3,7 +3,6 @@ import { runBatch } from "../../../../shared/batch";
 import { ControlPublicError, type ControlErrorCode } from "../../../../shared/control";
 import { publicPendingBuildKeys } from "../../../../shared/plugin-source";
 import { formatWorkbenchFailure, type WorkbenchJobResult, type WorkbenchJobStep } from "../../../../shared/workbench";
-import { applyXpEmbedCompatibility, XP_PACKAGE_NAME, XP_SUPPORTED_VERSION } from "../../diagnostics/xp-compatibility";
 import { installSpecFor, pendingBuildKeys, writeBuildPolicy } from "../../products/plugin-exact-source";
 import { sanitizeJobText, WorkbenchJobAbortError, WorkbenchJobError, type WorkbenchJobContext, type WorkbenchJobErrorCode } from "../workbench-jobs";
 import type { MaintenanceLivePluginInput } from "../workbench-maintenance-ports";
@@ -80,9 +79,6 @@ export class MaintenancePluginBatch {
           ctx.message(`Installing ${command.packageName}@${command.version}.`);
           const batch = await runBatch(offlineIds, async (spaceId) => {
             await this.ctx.pluginAddImpl(this.ctx.ports.home, spaceId, spec);
-            if (command.packageName === XP_PACKAGE_NAME && command.version === XP_SUPPORTED_VERSION) {
-              applyXpEmbedCompatibility(this.ctx.ports.home, spaceId);
-            }
           });
           if (batch.failed) {
             throw new PluginBatchItemError(
@@ -156,9 +152,6 @@ export class MaintenancePluginBatch {
               throw new PendingPluginBuildsError(summary, keys, reason);
             }
             throw error;
-          }
-          if (plugin.kind === "npm" && plugin.packageName === XP_PACKAGE_NAME && plugin.version === XP_SUPPORTED_VERSION) {
-            applyXpEmbedCompatibility(this.ctx.ports.home, command.spaceId);
           }
         },
       );

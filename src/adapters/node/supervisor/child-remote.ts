@@ -45,7 +45,6 @@ import { parsePluginSource, PluginSourceError, type ExactPluginSource } from "..
 import { PROTECTED_PLUGIN_PACKAGES } from "../../../shared/types";
 import { FULL_SPACES_PACKAGE, isFullSpacesManagerSpec } from "../../../shared/plugin-spec";
 import { installSpecFor } from "../products/plugin-exact-source";
-import { applyXpEmbedCompatibility, XP_PACKAGE_NAME, XP_SUPPORTED_VERSION } from "../diagnostics/xp-compatibility";
 import { dshSessionCookie } from "../runtime/dsh-endpoint";
 import { redactCredentials, redactPublicReason } from "../../../shared/public-reason";
 import { sanitizeLogText } from "../diagnostics/diagnostics";
@@ -552,13 +551,12 @@ function normalizePluginApplication(application: string | undefined): "applied" 
 
 /**
  * Execute and verify a change through the running child's plugin manager.
- * Control only changes the child; Workbench maintenance also applies host-side
- * XP compatibility. Its onWriteDispatched hook lets maintenance latch Home
- * protection if settlement or read-back fails after a write.
+ * Its onWriteDispatched hook lets maintenance latch Home protection if
+ * settlement or read-back fails after a write.
  */
 export async function runLivePlugin(
   client: ChildRemoteClient,
-  home: string,
+  _home: string,
   request: LivePlanRequest | MaintenanceLivePluginInput,
   ctx: WorkbenchJobContext,
   options?: MaintenanceLivePluginOptions,
@@ -747,9 +745,6 @@ export async function runLivePlugin(
     if (!bundles.some(item => item.name.toLowerCase() === packageName.toLowerCase() && item.installed === true)) {
       throw fail(`Plugin ${packageName} was not read back as installed after enabling.`);
     }
-  }
-  if (!control && packageName === XP_PACKAGE_NAME && version === XP_SUPPORTED_VERSION) {
-    if (applyXpEmbedCompatibility(home, spaceId).applied) application = "restart-required";
   }
   steps.push({ step: "verify", status: "done", packageName });
   const reported = control ? application : normalizePluginApplication(application);
