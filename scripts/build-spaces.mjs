@@ -140,8 +140,6 @@ for (const file of ['package.json', 'cordis.patch.yml', 'LICENSE']) {
 }
 await writeSpacesComponentPayload();
 await copyFile(at('packages/plugin/lib/supervisor/manifest.json'), at('packages/supervisor/lib/manifest.json'));
-await buildNodeCli('packages/doctor/src/index.ts', 'packages/doctor/lib/index.js');
-await copyFile(at('LICENSE'), at('packages/doctor/LICENSE'));
 
 async function writeSpacesComponentPayload() {
   const scratch = await mkdtemp(join(tmpdir(), 'dsh-spaces-component-payload-'));

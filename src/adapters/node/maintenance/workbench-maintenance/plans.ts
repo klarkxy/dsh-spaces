@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { XP_EMBED_COMPATIBILITY_NOTE, XP_PACKAGE_NAME, XP_SUPPORTED_VERSION } from "../../diagnostics/xp-compatibility";
 import type { ExactPluginSource } from "../../../../shared/plugin-source";
 import { parsePluginSource, PluginSourceError } from "../../../../shared/plugin-source";
 import { pinDetailFor } from "../../products/plugin-exact-source";
@@ -79,7 +78,6 @@ export class MaintenancePlanBuilder {
       runningSpaceIds.length
         ? "If a plugin requires a restart to take full effect, you decide when to restart."
         : "Stopped workspaces stay stopped after the plugin change.",
-      ...(packageName === XP_PACKAGE_NAME && version === XP_SUPPORTED_VERSION ? [XP_EMBED_COMPATIBILITY_NOTE] : []),
     ];
     return this.planStore.storeable(id, createdAt, expiresAt, command, {
       kind: "plugin.install",
@@ -140,9 +138,6 @@ export class MaintenancePlanBuilder {
       runningSpaceIds.length
         ? "If the plugin requires a restart to take full effect, you decide when to restart."
         : "Stopped workspace stays stopped after the plugin change.",
-      ...(plugin.kind === "npm" && plugin.packageName === XP_PACKAGE_NAME && plugin.version === XP_SUPPORTED_VERSION
-        ? [XP_EMBED_COMPATIBILITY_NOTE]
-        : []),
     ];
     return this.planStore.storeable(id, createdAt, expiresAt, command, {
       kind: "plugin.install.spec",
