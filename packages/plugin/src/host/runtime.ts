@@ -186,7 +186,7 @@ export class WorkbenchHostRuntime {
   }
 
   /**
-   * Confirmed main host that may expose Creator tools: the operator's own
+   * Confirmed trusted main host: the operator's own
    * web/desktop profile, never a child space and never the manager profile.
    * Child spaces are also role "workspace", so the profile id itself must be
    * the trusted host identity, not the role.
@@ -677,6 +677,7 @@ export class WorkbenchHostRuntime {
       allowColdStart,
       startDesktopSpaces: launchOptions.startDesktopSpaces === true,
       resumeMode: launchOptions.resumeMode,
+      ...(this.isTrustedMainHost && this.identity.profileId ? { mainProfile: this.identity.profileId } : {}),
       exitWithHost:
         this.identity.confirmed &&
         !this.identity.recoveryRequired &&
@@ -826,8 +827,7 @@ export class WorkbenchHostRuntime {
   /**
    * A remounted plugin instance joins the shared record instead of launching
    * again: when the record settles ready and this instance has no endpoint,
-   * attach so its listeners (the main registration) are delivered. Attach
-   * only — never a second launch, never replaceLaunch.
+   * attach only — never a second launch, never replaceLaunch.
    */
   private async attachJoinedLaunch(record: DesktopLaunchRecord): Promise<void> {
     await record.done;

@@ -22,7 +22,7 @@ import {
   runLivePlugin,
   type ChildRemotePorts,
 } from "../../src/adapters/node/supervisor/child-remote.ts";
-import { ControlPublicError, parseControlPlanInput } from "../../src/shared/control.ts";
+import { ControlPublicError } from "../../src/shared/control.ts";
 import { publicPendingBuildKeys } from "../../src/shared/plugin-source.ts";
 import { WorkbenchJobStore, type WorkbenchJobContext } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
 import type { LivePlanRequest } from "../../src/adapters/node/supervisor/child-remote.ts";
@@ -742,16 +742,10 @@ test("runLivePlugin handles install, updatable upgrade, exact github spec, toggl
     );
     assert.equal(gitInstalled.application, "applied");
     assert.equal(writes, 1);
-    const plan = parseControlPlanInput({
-      op: "plugin.live.install",
-      spaceId: "space-alpha",
-      params: { source: { github: { owner: "org", repo: "repo", commit, path: "plugins/dsh-git-b", packageName: "dsh-git-b" } } },
-    });
-    assert.ok(plan.op === "plugin.live.install");
     const controlInstalled = await runLivePlugin(client, home, {
-      kind: plan.op,
-      spaceId: plan.spaceId,
-      source: plan.params.source,
+      kind: "plugin.live.install",
+      spaceId: "space-alpha",
+      source: { github: { owner: "org", repo: "repo", commit, path: "plugins/dsh-git-b", packageName: "dsh-git-b" } },
     }, jobContext());
     assert.deepEqual(controlInstalled, gitInstalled);
     const installs = fake.calls.filter(row => row.url.endsWith("/pluginManager/installBundle")).slice(-2);

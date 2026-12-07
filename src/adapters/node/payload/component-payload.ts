@@ -65,7 +65,6 @@ export const COMPONENT_PAYLOAD_REQUIRED_FILES: Record<ComponentPayloadName, read
     "lib/typert.remote-client.js",
     "lib/client.js",
     "lib/client.host.js",
-    "lib/space-control.js",
     "lib/view-bridge.tgz",
     ...PLUGIN_ASSET_FILES,
   ],

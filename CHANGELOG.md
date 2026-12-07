@@ -4,6 +4,10 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 
 ## [Unreleased]
 
+### Removed
+
+- The main-space AI Creator and space-control tool planes were retired: the `spaces_context` / `spaces_create_*` / `spaces_job` tools, the `dsh-spaces/space-control` subpath bundle, their loopback registration channels and the Creator acceptance harness are removed. Workbench-driven space creation, lifecycle, plugin, template/share and model-sync operations remain the supported control surface.
+
 ### Changed
 
 - The main host plugin now requires DSH `>=0.2.2-rc.5`; new spaces, the build SDK and CI default to `0.2.2-rc.5`. Existing spaces keep their pinned runtime, with `0.2.0-rc.2` still the minimum for child spaces. Host routes declare explicit `auth: "required"` under the rc.2 route admission rules.

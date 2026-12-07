@@ -1946,7 +1946,6 @@ function writePayload(pluginRoot: string, marker = "payload"): ValidatedComponen
     ["lib/view-bridge/lib/client.js", "export {};\n"],
     ["lib/view-bridge/lib/settings.js", "export {};\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
-    ["lib/space-control.js", "export {};\n"],
   ];
   for (const [rel, content] of files) {
     const abs = join(pluginRoot, rel);

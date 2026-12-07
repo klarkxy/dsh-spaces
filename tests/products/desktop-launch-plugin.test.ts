@@ -17,7 +17,6 @@ import {
 } from "../../src/adapters/node/home/home-lease.ts";
 import { COMPATIBLE_DSH_CLI_VERSION } from "../../src/adapters/node/products/spaces-service.ts";
 import { deriveServiceEpoch, digestHomeIdentity } from "../../src/adapters/node/server/workbench-protocol.ts";
-import { CREATOR_CHANNEL_PREFIX } from "../../src/shared/creator.ts";
 import { createWorkbenchGuideRemote } from "../../packages/plugin/src/client/workbench-remote.ts";
 import { SpacesPlugin } from "../../packages/plugin/src/host/plugin.ts";
 import { WorkbenchHostRuntime, type WorkbenchHostRuntimeOptions } from "../../packages/plugin/src/host/runtime.ts";
@@ -217,7 +216,7 @@ test("guide launch methods are no-arg and share one strict result shape", async 
   ]);
 });
 
-test("confirmed Desktop schedules one background launch and stays connecting until Main registers", async () => {
+test("confirmed Desktop schedules one background launch and becomes ready without a main registration", async () => {
   const home = freshHome("desktop-");
   const registrations: string[] = [];
   const fetches: string[] = [];
@@ -278,23 +277,15 @@ test("confirmed Desktop schedules one background launch and stays connecting unt
     assert.equal(registrations.length, 0);
     assert.equal(fetches.some((url) => url.includes("handoff") || url.includes("portal") || url.includes("/internal/bootstrap")), false);
     release();
-    const connecting = await untilPhase(runtime, "connecting");
-    assert.equal(connecting.operationId, preparing.operationId);
-    await delay(40);
-    // The Creator registration is in flight: the launch waits for it.
-    assert.equal((await plugin.guide.desktopLaunchState!()).phase, "connecting");
-    assert.equal(registrations.length, 1);
-    assert.equal(registrations[0]?.includes(CREATOR_CHANNEL_PREFIX), true);
-    assert.equal(runtime.begins, 1);
-    releaseIssue();
     const ready = await untilPhase(runtime, "ready");
     assert.equal(ready.operationId, preparing.operationId);
-    assert.equal(registrations.length, 1);
+    assert.equal(registrations.length, 0);
+    assert.equal(runtime.begins, 1);
     assert.equal(bootstraps, 1);
     assert.equal((await plugin.guide.beginDesktopLaunch!()).operationId, ready.operationId);
     assert.equal(runtime.begins, 2);
     assert.equal(bootstraps, 1);
-    assert.equal(registrations.length, 1);
+    assert.equal(registrations.length, 0);
     let late = 0;
     runtime.onSupervisorAttached(async () => { late += 1; });
     await delay(40);
@@ -307,9 +298,8 @@ test("confirmed Desktop schedules one background launch and stays connecting unt
     const remounted = new CountingRuntime(options);
     try {
       new SpacesPlugin(again, {}, remounted);
-      for (let attempt = 0; attempt < 100 && registrations.length < 2; attempt++) await delay(20);
       assert.equal(remounted.begins, 1);
-      assert.equal(registrations.length, 2);
+      assert.equal(registrations.length, 0);
       assert.equal(bootstraps, 1);
       assert.equal((await remounted.desktopLaunchState()).operationId, ready.operationId);
       assert.equal((await remounted.desktopLaunchState()).phase, "ready");
@@ -319,59 +309,6 @@ test("confirmed Desktop schedules one background launch and stays connecting unt
   } finally {
     release();
     releaseIssue();
-    await ctx.fiber.dispose();
-    const current = lease as HomeControlHandle | undefined;
-    current?.release();
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-});
-
-test("rejected Main registration is a terminal Desktop launch and is not replayed", async () => {
-  const home = freshHome("refused-");
-  const registrations: string[] = [];
-  let lease: HomeControlHandle | undefined;
-  let endpoint: { origin: string; bearer: string; protocolVersion: 2; homeId: string; serviceEpoch: string } | undefined;
-  const server = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.from(chunk));
-    if (req.url?.endsWith("/issue")) registrations.push(Buffer.concat(chunks).toString());
-    res.writeHead(403, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: false, error: { code: "creator/forbidden", message: "Main registration refused." } }));
-  });
-  const port = await listen(server);
-  let bootstraps = 0;
-  const runtime = new CountingRuntime(runtimeOptions(home, "desktop", {
-    connect: () => ({ state: async () => managerState(endpoint!.serviceEpoch) }) as never,
-    bootstrap: async () => {
-      bootstraps += 1;
-      lease = new HomeLease(home, { allowRealHome: false }).acquire("web", `http://127.0.0.1:${port}/`);
-      endpoint = {
-        origin: `http://127.0.0.1:${port}`,
-        bearer: "d".repeat(64),
-        protocolVersion: 2,
-        homeId: digestHomeIdentity(canonicalHome(home, { allowRealHome: false })),
-        serviceEpoch: deriveServiceEpoch(lease.owner.nonce),
-      };
-      writeEndpointFile(join(home, HOME_CONTROL_DIR_NAME, SUPERVISOR_ENDPOINT_FILE), endpoint);
-      return { connected: true, origin: endpoint.origin, endpoint, payloadDir: home, toolsDir: home };
-    },
-  }));
-  const ctx = new Context();
-  provideMain(ctx, home);
-  try {
-    new SpacesPlugin(ctx, {}, runtime);
-    const failed = await untilPhase(runtime, "failed");
-    assert.match(failed.reasons.join(" "), /Main registration refused/);
-    assert.equal(registrations.length, 1);
-    assert.equal(bootstraps, 1);
-    await delay(50);
-    assert.equal((await runtime.beginDesktopLaunch()).operationId, failed.operationId);
-    assert.equal((await runtime.desktopLaunchState()).phase, "failed");
-    assert.equal(registrations.length, 1);
-    assert.equal(bootstraps, 1);
-    assert.equal(runtime.begins, 2);
-  } finally {
     await ctx.fiber.dispose();
     const current = lease as HomeControlHandle | undefined;
     current?.release();
@@ -416,9 +353,9 @@ test("disposal keeps the launch record and does not schedule another begin", asy
     assert.equal(runtime.begins, 1);
     await ctx.fiber.dispose();
     release();
-    const failed = await untilPhase(runtime, "failed");
-    assert.equal(failed.operationId, preparing.operationId);
-    assert.match(failed.reasons.join(" "), /MAIN_CLOSED/);
+    const ready = await untilPhase(runtime, "ready");
+    assert.equal(ready.operationId, preparing.operationId);
+    assert.deepEqual(ready.reasons, []);
     assert.equal(runtime.begins, 1);
     assert.equal(bootstraps, 1);
     assert.equal((await runtime.desktopLaunchState()).operationId, preparing.operationId);
@@ -506,7 +443,7 @@ test("a rejected background begin is recorded as a safe reason and does not open
   }
 });
 
-test("a hot-reloaded plugin instance re-registers main on the same supervisor epoch", async () => {
+test("a hot-reloaded plugin instance rejoins the same supervisor epoch without registration", async () => {
   const home = freshHome("rejoin-");
   const issues: string[] = [];
   const unregisters: string[] = [];
@@ -549,21 +486,19 @@ test("a hot-reloaded plugin instance re-registers main on the same supervisor ep
   try {
     new SpacesPlugin(ctx, {}, first);
     const ready = await untilPhase(first, "ready");
-    assert.equal(issues.length, 1);
+    assert.equal(issues.length, 0);
     assert.equal(bootstraps, 1);
-    // The reload disposes the old instance first: its registration is retired.
     await ctx.fiber.dispose();
-    assert.equal(unregisters.length, 1);
+    assert.equal(unregisters.length, 0);
 
     const again = new Context();
     provideMain(again, home);
     const second = new CountingRuntime(options);
     try {
       new SpacesPlugin(again, {}, second);
-      for (let attempt = 0; attempt < 100 && issues.length < 2; attempt++) await delay(20);
       assert.equal(second.begins, 1);
       assert.equal(bootstraps, 1);
-      assert.equal(issues.length, 2, "the remounted main never re-registered with the running supervisor");
+      assert.equal(issues.length, 0);
       const state = await second.desktopLaunchState();
       assert.equal(state.operationId, ready.operationId);
       assert.equal(state.phase, "ready");

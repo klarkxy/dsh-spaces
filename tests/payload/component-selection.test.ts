@@ -65,7 +65,6 @@ function dummyPayload(): { root: string; lib: string } {
     ["lib/view-bridge/lib/client.js", "export const viewClient = 1;\n"],
     ["lib/view-bridge/lib/settings.js", "export const viewSettings = 1;\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
-    ["lib/space-control.js", "export const control = 1;\n"],
   ];
   for (const [rel, content] of files) writeRel(root, rel, content);
   writeViewBridgeArchive(join(root, "lib"));
@@ -113,7 +112,6 @@ test("stage reads a validated payload from profiles/web inside the target Home",
     ["lib/view-bridge/lib/client.js", "export const viewClient = 1;\n"],
     ["lib/view-bridge/lib/settings.js", "export const viewSettings = 1;\n"],
     ["lib/view-bridge/lib/typert.host.js", "export {};\n"],
-    ["lib/space-control.js", "export const control = 1;\n"],
   ];
   for (const [rel, content] of files) writeRel(pluginRoot, rel, content);
   const lib = join(pluginRoot, "lib");

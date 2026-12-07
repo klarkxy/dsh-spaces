@@ -1,6 +1,6 @@
 /**
- * Closed exact plugin source used by the Creator channel, the Control
- * channel's plugin.install op and the maintenance `plugin.install.spec`
+ * Closed exact plugin source used by space creation and the maintenance
+ * `plugin.install.spec`
  * plan. Exactly one of `npm` (package name + exact published version) or
  * `github` (owner/repo pinned to a full commit sha, optional subdirectory).
  * Protected packages and the Spaces manager package can never be installed

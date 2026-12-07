@@ -29,9 +29,6 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { Context } from "@deepseek-ai/cordis";
-import { applyEntryPatches } from "@deepseek-ai/cordis-plugin-include";
-import { Group, Loader } from "@deepseek-ai/cordis-plugin-loader";
 import { build } from "esbuild";
 import { load } from "js-yaml";
 
@@ -70,7 +67,6 @@ const PLUGIN_REQUIRED = [
   "lib/view-bridge/lib/client.js",
   "lib/view-bridge/lib/settings.js",
   "lib/view-bridge/lib/typert.host.js",
-  "lib/space-control.js",
   "lib/view-bridge.tgz",
   ...STATIC_ASSET_FILES.map((file) => `lib/assets/${file}`),
   ...STATIC_ASSET_FILES.map((file) => `lib/supervisor/assets/${file}`),
@@ -361,49 +357,6 @@ function printAddCommand(pluginTgz) {
   return command;
 }
 
-async function assertSpaceControlPatch(patch) {
-  const file = "packages/plugin/cordis.patch.yml";
-  const id = "dsh-space-control";
-  const name = "dsh-spaces/space-control";
-  if (!Array.isArray(patch)) throw new Error(`${file} must contain an array of patch operations`);
-  const isMapping = value => {
-    if (!value || typeof value !== "object") return false;
-    const prototype = Object.getPrototypeOf(value);
-    return prototype === Object.prototype || prototype === null;
-  };
-  const assertInsertedRows = (rows) => {
-    for (const row of rows) {
-      if (!isMapping(row)) throw new Error(`${file} inserted entries must be mappings`);
-      if (row.group && Array.isArray(row.config)) assertInsertedRows(row.config);
-    }
-  };
-  for (const [index, operation] of patch.entries()) {
-    if (!isMapping(operation)) throw new Error(`${file} patch operation ${index + 1} must be a mapping`);
-    if (!Object.hasOwn(operation, "insert")) continue;
-    if (!Array.isArray(operation.insert)) {
-      throw new Error(`${file} insert must be an array`);
-    }
-    assertInsertedRows(operation.insert);
-  }
-  const ctx = new Context();
-  try {
-    await ctx.plugin(Loader);
-    const loader = ctx.loader;
-    const noopPlugin = () => {};
-    // Mount Cordis groups, but never import host plugins while checking entry resolution.
-    loader.import = specifier => specifier === "cordis:group" || specifier === "@deepseek-ai/cordis-plugin-group" ? Group : noopPlugin;
-    await loader.root.update(applyEntryPatches([], patch, () => {}));
-    await loader.await();
-    const control = [...loader.entries()].find(entry => entry.id === id);
-    if (control?.options.name !== name) {
-      throw new Error(`${file} must name ${id} ${name}, got ${control?.options.name ?? "(row missing)"}`);
-    }
-    if (control.disabled || control.options.disabled) throw new Error(`${file} must not disable ${id}`);
-  } finally {
-    await ctx.fiber.dispose();
-  }
-}
-
 async function preflightOnDisk() {
   const pluginPkg = readPkg(PLUGIN_DIR);
   const viewPkg = readPkg(VIEW_DIR);
@@ -418,19 +371,11 @@ async function preflightOnDisk() {
     directory: "packages/view-bridge",
     keywords: ["dsh-plugin", "deepseek-harness"],
   });
-  // space-control ships as a subpath entry inside the plugin package, never
-  // as a dependency: a file:/link:/workspace: spec inside the tarball would
-  // resolve against the installing profile and fail the whole install (the
-  // ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND defect this guard exists to catch).
   for (const [dep, spec] of Object.entries(pluginPkg.dependencies ?? {})) {
     if (typeof spec !== "string" || /^(?:file|link|workspace|portal):/.test(spec) || dep === pluginPkg.name || dep.startsWith("@dsh-spaces/")) {
       throw new Error(`packages/plugin dependency ${dep}@${String(spec)} is not installable from the tarball`);
     }
   }
-  if (pluginPkg.exports?.["./space-control"] !== "./lib/space-control.js") {
-    throw new Error(`packages/plugin must export ./space-control as ./lib/space-control.js, got ${String(pluginPkg.exports?.["./space-control"])}`);
-  }
-  await assertSpaceControlPatch(load(readFileSync(join(PLUGIN_DIR, "cordis.patch.yml"), "utf8")));
   if (supervisorPkg.private !== true) {
     throw new Error("@dsh-spaces/supervisor must stay private; the plugin tarball is the distribution unit");
   }
@@ -581,7 +526,6 @@ export {
   VIEW_REQUIRED,
   defaultPackDest,
   assertNoSpaces,
-  assertSpaceControlPatch,
   listTarEntries,
   normalizePacked,
   printAddCommand,

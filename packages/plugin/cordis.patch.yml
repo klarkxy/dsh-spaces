@@ -13,12 +13,3 @@
 - insert:
     - id: dsh-dev-index
       name: '@klarkxy/dsh-dev-index'
-# Bundled main-space control tools: a subpath entry inside this same package
-# so no separate dependency is
-# installed and the row resolves wherever dsh-spaces does. The module
-# injects spacesMainChannel, provided only by the trusted main host; manager
-# (spaces-hub) and Browser-space profile patches must override this row with
-# `disabled: true`.
-- insert:
-    - id: dsh-space-control
-      name: 'dsh-spaces/space-control'

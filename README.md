@@ -11,7 +11,6 @@
 - **Isolated workspaces:** Each ordinary space runs in its own DSH process (`profiles/space-<name>`, data under `hub/space-<name>`), while keeping the original `web` profile untouched.
 - **Single-writer Supervisor:** One Supervisor per Home owns management writes with protocol 2 epoch/revision guards; closing a tab does not stop running spaces.
 - **Per-space model config:** Copy main-space model routes on creation or sync later without exposing credentials in confirmation previews.
-- **Creator & space-control tools:** Expose authenticated space management tools in the main space’s `cordis` preset with explicit approval for mutations.
 - **Let-it-crash fault policy:** Failures are recorded transparently with their real stage and cause—no silent retries, rollbacks, or auto-repairs ([fault policy](docs/let-it-crash.md)).
 
 ## Install
@@ -50,7 +49,7 @@ pnpm run check:all
 ## Documentation
 
 - [Architecture](docs/architecture.md) · [Workbench Guide](docs/workbench.md) · [Fault Policy](docs/let-it-crash.md)
-- [Management Contract](tasks/merge-contract-v2.md) · [Workbench API Surface](docs/workbench-api-surface.md) · [Host Embedding](docs/host/embedding.md) · [Space Control](docs/space-control-design.md)
+- [Management Contract](tasks/merge-contract-v2.md) · [Workbench API Surface](docs/workbench-api-surface.md) · [Host Embedding](docs/host/embedding.md)
 - [Community Plugin Catalog](catalog/README.md) · [npm Publishing](docs/npm-publishing.md) · [Contributing](CONTRIBUTING.md)
 
 <a id="dsh-spaces-zh"></a>

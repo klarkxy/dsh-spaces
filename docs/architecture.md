@@ -14,28 +14,15 @@ DSH Spaces 是安装进兼容 DSH Web 或 Desktop 的多空间插件，没有独
 
 | 角色 | 职责 | 明确不负责 |
 | --- | --- | --- |
-| 主应用宿主 | 展示原应用、承载 Spaces 入口；主空间的模型配置是一次性同步的来源，并在 Creator preset 下持有受权创建/总控工具 | 不因此获得普通空间的管理写权 |
+| 主应用宿主 | 展示原应用、承载 Spaces 入口；主空间的模型配置是一次性同步的来源 | 不因此获得普通空间的管理写权 |
 | Supervisor | 每个 Home 一个；持有 Spaces 管理写权、监督子进程、执行任务、提供稳定管理入口和受权路由 | 不收养外部进程，不自动恢复失败环境 |
 | 管理工作台 | Supervisor 在自己的回环 HTTP 服务上直接托管的工作台页面（身份仍记为 `spaces-hub` 等 manager id） | 不是 DSH 进程或 profile，不是主空间，不复制一套后台 |
 | 普通空间 | 独立 DSH 进程、插件组合、会话和工作数据 | 不暴露管理 Remote，不启动第二个 Supervisor |
 | view bridge | 视图握手和受权的空间间消息能力 | 不承担管理或模型配置职责 |
-| Creator channel | 身份确认主空间经受权工具发起一次空间创建 | 不开放任意管理命令、任意现有空间目标或模型数据面 |
 
 主应用、管理工作台和普通注册空间是不同角色。普通空间成员资格只认 Spaces 注册项；不能仅凭目录存在或名称相似把其他 profile 当作普通空间。
 
 自 2026-11-28 起（issue #27）Supervisor 不再创建、对齐或启动 `spaces-hub` DSH profile：工作台前端是 Supervisor 随包分发的独立浏览器 bundle，以同源 `/api/workbench/*` 和 HttpOnly 会话 Cookie 调用管理接口。未打开子空间时只有主宿主与 Supervisor 两个进程。旧版本留下的 `profiles/spaces-hub*` 目录原样保留，不再使用；旧的 `manager-bootstrap.json` 移入 `.dsh-spaces-control/failures/` 并报告。
-
-### 2.1 Creator 空间创建
-
-主空间（web/desktop profile）在 Creator（`cordis` preset）下获得四个宿主工具：`spaces_context`、`spaces_create_preview`、`spaces_create_execute`、`spaces_job`。它们只通过 Supervisor 的独立 Creator scope 调用，不走管理 Remote，也不依赖 LLM 服务；scope 只对 `context`/`createPreview`/`createExecute`/`job` 有效，不进会话、日志或端点记录。
-
-同一 Home 同时只服务一个主宿主。另一个 web/desktop 宿主接入时以 `creator/conflict` 失败，错误指明占用 Home 的宿主 profile；只有旧宿主身份端点拒绝连接或身份证明失败时才回收注册。不支持多个主宿主共用同一 Home。
-
-创建语义是单个不可取消的组合作业：prepare（含运行时安装）→ create → view-bridge → models-sync（仅 `main` 模型源：从主空间复制一次模型配置）→ 逐项插件安装并读回校验 → 可选 start。预览把输入冻结成一次性计划，绑定服务纪元、状态版本和过期时间；执行在独立 `approveEscalation` 闸门后按 requestId 串行。首个失败即停止：已完成步骤保留为真实结果，未运行步骤保持 `not-run`，不重试、不回滚、不续跑。插件来源只允许 npm 精确版本或 GitHub 完整 commit（可带安全子目录），install script 只在审批明确列出的 `allowBuilds` 键下运行。
-
-### 2.2 主空间空间总控
-
-主空间在同一 `cordis` preset 下另有空间总控工具组：`spaces_overview`、`spaces_inspect`、`spaces_logs`、`spaces_templates`、`spaces_import_preview` 只读；`spaces_plan` / `spaces_execute` / `spaces_control_job` 走两阶段生命周期、插件、运行时和模型同步。它们经独立 control scope 调用，不进入管理 Remote；运行中插件操作由子空间自己的 `pluginManager` 执行，执行前重新核对服务纪元、运行代次、状态版本和计划指纹。首处失败即停止，不重试、不回滚、不续跑。
 
 ## 3. 控制面与展示面
 
@@ -110,9 +97,9 @@ Spaces 不扫描并收养其他 profile。直接创建、普通模板和 `.dshsp
 “使用主空间模型”是一次复制，只在两个时刻发生：
 
 - 创建空间时选择主空间模型源，创建作业在 `models-sync` 步骤复制一次；
-- 用户在工作台空间详情的“常规”页点击“从主空间同步模型”，或主空间经 `spaces_plan` 提交 `models.sync`。两个入口共用同一作业：读取并校验主空间配置 → 按目标状态选择写入路径 → 写入并读回校验。运行中目标通过子空间自身的 `settings` / `credentials` Remote 接口写入，保持运行，下一次模型请求使用新配置；`stopped` / `crashed` 目标直接写配置文件；`starting` / `stopping` 目标在写入前拒绝。
+- 用户在工作台空间详情的“常规”页点击“从主空间同步模型”。两个入口共用同一作业：读取并校验主空间配置 → 按目标状态选择写入路径 → 写入并读回校验。运行中目标通过子空间自身的 `settings` / `credentials` Remote 接口写入，保持运行，下一次模型请求使用新配置；`stopped` / `crashed` 目标直接写配置文件；`starting` / `stopping` 目标在写入前拒绝。
 
-Supervisor 用主空间绑定的 CLI 执行 `dsh --profile <main> --dump-config` 读取组合配置，主空间身份取自 Creator 注册。复制内容：
+Supervisor 用主空间绑定的 CLI 执行 `dsh --profile <main> --dump-config` 读取组合配置；主空间身份来自启动本服务纪元的可信 web/desktop 宿主。复制内容：
 
 - `llm-pi-ai` 的供应商路由，同名路由以主空间为准；首次同步不按名称删除空间的历史路由或 Key，空间自己添加的配置保留；
 - `llm-deepseek` 的原生配置；
@@ -121,7 +108,7 @@ Supervisor 用主空间绑定的 CLI 执行 `dsh --profile <main> --dump-config`
 
 每次同步成功后在目标自己的 `hub/<id>/model-sync-provenance.json` 原子写入并严格读回一份来源账本。账本严格限制 schema、条目数和普通文件/非符号链接路径，只记录路由名、默认模型/DeepSeek 字段名、refs/records 键和逐项带随机盐的比较摘要；不含秘密明文、配置原值或未加盐配置摘要，不进入预览、日志或分享归档。损坏账本原样保留并使后续同步在任何目标写入前失败。只有上次账本证明由同步写入、这次主空间已删除且目标当前仍保持该同步状态的项才精确清理：路由和默认模型/DeepSeek 字段按逐项加盐比较摘要核对当前值，停机 refs/records 也同样核对；仍被其它配置引用、被用户修改/接管或无法证明的项保留并给出原因。停机文件路径可按账本删除结构化 records；官方运行中 Remote 没有 provider-record 写入/删除接口，这类同步在运行中预览即拒绝。运行中旧 ref 无法通过 Remote 读取旧秘密值，也没有可证明旧值未变的条件删除能力，因此同步只报告保留，不猜删。
 
-预览先展示路由名、默认模型、Key 名称与数量、跳过项及缺失 Key 名称；有账本时还展示计划精确删除的旧同步项、保留原因和运行中不支持项。执行时重新读取主空间并与预览摘要直接深比较；运行中目标还重新只读读取 Remote 设置，并以已批准预览核对清理计划。摘要变化、主空间未连接或配置读取失败均在任何写入之前拒绝。运行中目标的 `snapshot.records` 非空或计划步数超过 64 时，Workbench 与 `models.sync` 都在预览阶段明确拒绝；Creator 创建时的 models sync 走 stopped 文件路径，不套用该 Remote 上限。摘要与错误不含 Key 的值。运行中调用绑定目标的空间、generation 与 serviceEpoch，凭据值只进入内存和本机回环请求体；读回只核对名称、配置项与是否已设置。首处写入或读回失败即停，保留真实现场，并逐项记录已写入、失败和未执行项。同步完成后两份配置各自独立，主空间之后的修改要再同步一次才会进入该空间。
+预览先展示路由名、默认模型、Key 名称与数量、跳过项及缺失 Key 名称；有账本时还展示计划精确删除的旧同步项、保留原因和运行中不支持项。执行时重新读取主空间并与预览摘要直接深比较；运行中目标还重新只读读取 Remote 设置，并以已批准预览核对清理计划。摘要变化、主空间未连接或配置读取失败均在任何写入之前拒绝。运行中目标的 `snapshot.records` 非空或计划步数超过 64 时，Workbench 预览阶段明确拒绝；创建时的 models sync 走 stopped 文件路径，不套用该 Remote 上限。摘要与错误不含 Key 的值。运行中调用绑定目标的空间、generation 与 serviceEpoch，凭据值只进入内存和本机回环请求体；读回只核对名称、配置项与是否已设置。首处写入或读回失败即停，保留真实现场，并逐项记录已写入、失败和未执行项。同步完成后两份配置各自独立，主空间之后的修改要再同步一次才会进入该空间。
 
 登录授权型（OAuth/grant）路由和使用表达式（`!!js`）的路由按原样跳过，并在预览与作业结果里逐项列出。详情页的模型卡片只读取目标空间自己的配置与凭据引用，持续显示“已配置 / 配置不完整 / 未配置”、默认模型和路由数量；它表示配置文件的保存状态，不探测模型连通性。停机修改类确认框在正文显示任务中断、先停止和完成后恢复启动的影响，不把这些信息只放在折叠详情中。
 
@@ -140,8 +127,6 @@ Supervisor 用主空间绑定的 CLI 执行 `dsh --profile <main> --dump-config`
 | 管理 RPC | 状态、任务、计划和产品 | 认证、封闭方法、管理 Origin、epoch/revision |
 | 视图门户 | 宿主、工作台与空间视图展示 | 单次入口、精确来源、展示与管理分权 |
 | 空间消息总线 | 普通空间之间的单结果请求/响应 | 私有 IPC、目标白名单、有界内存、无重放 |
-| Creator channel | 主空间创建空间的 scope 调用与身份挑战 | loopback-only、无 Cookie/Origin、单注册（旧主宿主身份端点拒绝连接或 nonce 证明失败时才可回收）、一次性计划 |
-| 空间总控通道 | 主空间 lifecycle/plugin/runtime/models.sync 工具 | 独立 control scope、原生请求、计划指纹、运行代次校验 |
 | 空间注意通道 | 子空间 view bridge 向 Supervisor 推送注意力状态 | 私有 IPC、身份绑定、单调修订、只读布尔级投影、无凭据无会话内容 |
 
 通用能力平台、持久消息、广播、跨机器传输和任意 `ctx.*` 远程调用不是现行能力。

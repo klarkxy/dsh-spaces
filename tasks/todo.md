@@ -2,6 +2,10 @@
 
 > 只列当前仍需跟踪的事项。完整日期日志和已关闭条目在 [tasks/archive](archive/README.md)，不要在这里追加长日志。
 
+## AI Creator / Space Control 退役
+
+- [ ] PR1：退役主空间 AI Creator 与 space-control 双轨控制面；工作台产品能力保留，验证与 Draft PR 进行中。
+
 - [x] #38：进程管理和 Supervisor 测试共用跨平台的子进程清理，有界等待所属夹具退出，不改产品停机策略。
 - [x] #45：拆分工作台脱敏日志复制浏览器用例，验证诊断数据、剪贴板调用和成功／失败反馈，不依赖系统剪贴板。
 
@@ -129,7 +133,6 @@
 - [ ] 最终 0.5.0 制品验收：真实 Desktop 加载后的删除/新建验收；失败空间与作业保留，不自动补配置或重放。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 新空间无模型与自定义图标同屏报插件路径错误。
 - [ ] 主空间模型配置一次性同步（删除 `@dsh-spaces/llm-bridge` 与实时 LLM 委派）：原有一次性同步已完成隔离 `dsh web` 验收；批次 1 的运行中免停机同步、下一次请求生效和摘要预览仍需在真实 Desktop 与隔离实例实测，旧空间首次启动卸载退役包同样待验。
 - [ ] 空间注意光晕：三种空间栏按 `dsh-spaces:space-attention` 通道投影待审批/待提问状态；已有空间的 view-bridge 需按新组件组重新对齐才会上报（此前为 `unknown`、无光晕），真实 Desktop 尚未实测。
-- [ ] 真实 Desktop EXE 与 `cordis` 会话内的 `spaces_plan` / `spaces_execute` 审批端到端尚未实测。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 主空间空间总控插件设计。
 - [ ] `plugin.live.*` 对真实子 DSH 进程（真实 cookie 交换 + 真实 `pluginManager`）的端到端冒烟尚未执行。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 主空间空间总控插件设计。
 
 ## 2026-11-10 文案与文档维护态收敛
@@ -160,7 +163,6 @@
 - [ ] 官方 Desktop 的本机认证 Cookie 累积可使欢迎页请求返回 HTTP 431，却显示 `Web authentication failed`。2026-11-10 已备份并定向清理 71 个无监听端口的旧 Cookie；隔离同目录 431→200 对照通过，真实 `.dsh` 未写、日常启动未代验，官方累积机制未改。见 [诊断与处置记录](archive/desktop-auth-cookie-20261110.md)。
 - [ ] 首次管理页导航/35 秒就绪超时根因未确认；不将后续成功样本视为修复。见 [归档记录](archive/todo-2026-11.md) 2026-11-02 首次导航诊断、2026-11-02 前一轮首次管理页超时、2026-11-02 Desktop 后台启动条目。
 - [ ] `MAIN_REGISTRATION_REFUSED:400` 原始根因未确定；补丁加载后的实际拒绝码仍待确认。见 [归档记录](archive/todo-2026-11.md) 2026-11-08 Desktop 主空间注册 400 诊断。
-- [ ] `attachReady` 监听器失败后本纪元控制工具不可用，`workbench/unavailable` 无法区分“未接入”和“不可用”。见 [归档记录](archive/todo-2026-11.md) 2026-11-09 主空间空间总控插件设计。
 - [ ] 长时间 UI 探针中的浏览器侧 DNS 停顿、`read.deadline`、`portal/transport-failed` 仍未归因。见 [归档记录](archive/todo-2026-11.md) 旧阶段仍未关闭的条目（2026-10-15、2026-10-14）。
 - [ ] 负载下的计时敏感用例（launch token、端口分配、`workbench-plugin` portal startup observation “unavailable” 变体）仍可能偶发失败，根因未查；`dashboard-supervisor` 测试已不存在，blueprint `native.test.mjs` 现先等待 `listening` 再读端口，未做负载复测。见 [归档记录](archive/todo-2026-11.md) 2026-10-12 清理与结构拆分、2026-10-09 精简 MVP。
 - [ ] Web 拒绝嵌入提示不完整：实际页面主要为浏览器破损图标和通用预览文案。见 [归档记录](archive/todo-2026-11.md) 旧阶段仍未关闭的条目（2026-10-09）。

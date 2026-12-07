@@ -5,7 +5,6 @@ import { assertSupportedNode } from "../../shared/node-version";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import { atomicWrite } from "./atomic";
 import { SpaceMessageRouter } from "./message-bus/router";
 import { CooperativeChildren, COOPERATIVE_STOP_WAIT_MS } from "./runtime/cooperative-children";
@@ -55,7 +54,6 @@ import type {
 import { parseWorkbenchProductCommand, parseWorkbenchProductRequest } from "../../shared/workbench-product-schemas";
 import { WORKBENCH_PROTOCOL_VERSION, digestHomeIdentity, parseMutationContext } from "./server/workbench-protocol";
 import { parseHomeSettingsFile, readSettingsRecord, WorkbenchProductService } from "./products/workbench-products";
-import { listSpaceTemplates } from "./products/space-templates";
 import { isCompatibleDshCliVersion } from "./products/spaces-service";
 import type { NodeSpacesService } from "./products/spaces-service";
 import {
@@ -93,8 +91,6 @@ import { SupervisorLifecycle } from "./supervisor/lifecycle";
 import { SupervisorStartup } from "./supervisor/startup";
 import { SupervisorAttention } from "./supervisor/attention";
 import { SupervisorLlm } from "./supervisor/llm";
-import { SupervisorControl } from "./supervisor/control";
-import { SupervisorCreator } from "./supervisor/creator";
 import { ChildRemoteClient, runLivePlugin } from "./supervisor/child-remote";
 import { SupervisorMaintenanceGate } from "./supervisor/maintenance";
 import {
@@ -206,8 +202,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
   private readonly instances: SupervisorInstanceRecords;
   private readonly llmOps: SupervisorLlm;
   private readonly spaceAttention: SupervisorAttention;
-  private readonly creator: SupervisorCreator;
-  private readonly control: SupervisorControl;
   private readonly spaceInventory: SupervisorSpaces;
   private readonly spaceLifecycle: SupervisorSpaceLifecycle;
   private readonly bases: SpaceBaseCreation;
@@ -442,97 +436,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       publicStatus: (id) => this.spaceInventory.publicStatus(id),
       currentServiceEpoch: () => this.stateModel.currentServiceEpoch(),
     });
-    this.creator = new SupervisorCreator({
-      diagnosticLog: this.diagnosticLog,
-      home: this.home,
-      origin: () => this.origin,
-      now: this.now,
-      fetch: this.fetchImpl,
-      lifecycle: this.lifecycle,
-      lock: this.lock,
-      registry: this.registry,
-      runs: this.runs,
-      jobs: () => this.jobs,
-      managerId: () => this.managerId,
-      cli: () => this.cli,
-      spaces: () => this.spaces,
-      bases: this.bases,
-      hostBearerEquals: value => this.hostBearerEquals(value),
-      assertOwner: () => {
-        this.lifecycle.assertWritable();
-        const current = this.lease.inspect(), expected = this.lifecycle.handle?.owner;
-        if (!expected || !current.held || !("owner" in current) || current.handoff || current.liveness !== "alive" ||
-            current.owner.nonce !== expected.nonce || current.owner.pid !== expected.pid || current.owner.startedAt !== expected.startedAt || this.lifecycle.closed || this.lifecycle.blocked) {
-          throw new WorkbenchPublicError("workbench/read-only");
-        }
-      },
-      currentServiceEpoch: () => this.stateModel.currentServiceEpoch(),
-      stateRevision: () => this.stateModel.stateRevision(),
-      registeredSpaceIds: () => this.spaceInventory.listSpaces().map(row => row.id),
-      maintenance: () => this.lifecycle.maintenanceFlag,
-      hasComponent: component => this.toolchain.hasComponent(component),
-      ensureViewBridge: profileId => this.toolchain.ensureViewBridge(profileId),
-      syncMainModels: spaceId => this.syncMainModels(spaceId),
-      installedRuntimeBin: version => this.runtimeStore?.installedBin(version),
-      startSpace: (spaceId, ctx) => this.spaceLifecycle.startSpace(spaceId, ctx),
-      pluginAdd: (home, profile, spec) => {
-        const add = this.options.pluginAdd ?? pluginAdd;
-        return add(home, profile, spec);
-      },
-      observeChildWork: action => this.observeChildWork(action),
-      setActiveJob: id => { this.lifecycle.activeJobId = id; },
-      onRegistrationRetired: () => {
-        this.control?.retireRegistration();
-      },
-    });
-    this.control = new SupervisorControl({
-      creator: this.creator,
-      origin: () => this.origin,
-      now: this.now,
-      hostBearerEquals: value => this.hostBearerEquals(value),
-      currentServiceEpoch: () => this.stateModel.currentServiceEpoch(),
-      stateRevision: () => this.stateModel.stateRevision(),
-      writable: () => Boolean(this.lifecycle.handle),
-      maintenance: () => this.lifecycle.maintenanceFlag,
-      dshVersion: () => this.cli?.version ?? null,
-      jobs: () => this.jobs,
-      maintenanceService: () => this.maintenance,
-      managerId: () => this.managerId,
-      listSpaces: () => this.spaceInventory.listSpaces(),
-      requireSpace: spaceId => this.spaceInventory.requireSpace(spaceId),
-      unmanaged: id => this.runs.unmanaged.has(id),
-      detail: id => this.detail(id),
-      diagnostics: spaceId => this.maintenanceGate.productDiagnostics(spaceId),
-      observeTaskActivity: spaceId => this.llmOps.observeTaskActivity(spaceId),
-      admitSubmission: () => this.lifecycle.admitSubmission(),
-      assertWritable: () => this.lifecycle.assertWritable(),
-      assertLiveContext: context => this.stateModel.assertLiveContext(context),
-      previewPlan: request => this.previewPlan(request),
-      previewLocalPlan: request => this.supervisorPlans.previewLocal(request),
-      executePlan: (planId, ctx) => this.supervisorPlans.executePlan(planId, ctx),
-      startSpace: (spaceId, ctx) => this.spaceLifecycle.startSpace(spaceId, ctx),
-      childRemote: (spaceId, generation, serviceEpoch) => this.childRemoteClient(spaceId, generation, serviceEpoch),
-      observeChildWork: action => this.observeChildWork(action),
-      setActiveJob: id => { this.lifecycle.activeJobId = id; },
-      templates: () => listSpaceTemplates(this.home),
-      stagedImport: (importId) => {
-        if (!this.products) throw new WorkbenchPublicError("workbench/read-only");
-        return this.products.peekImport(importId);
-      },
-      sharePreview: async (archiveBase64) => {
-        if (!this.products) throw new WorkbenchPublicError("workbench/read-only");
-        const result = await this.products.read({ method: "share.previewImport", archiveBase64 });
-        if (result.method !== "share.previewImport") throw new WorkbenchPublicError("workbench/unavailable");
-        return { importId: result.importId, expiresAt: result.expiresAt, preview: result.preview };
-      },
-      runProductCommand: (command, ctx) => this.runProductCommand(command, ctx),
-      afterPlanJobSettled: jobId => {
-        const jobs = this.jobs;
-        if (jobs) void jobs.whenIdle()
-          .then(() => this.supervisorPlans.afterPlanJobSettled(jobId))
-          .catch((error: unknown) => this.diagnosticLog.error("plan.settle-failed", "The settled-plan hook failed.", error, { job: jobId }));
-      },
-    });
   }
 
   cookieName(): string {
@@ -570,10 +473,10 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     this.bootstrap.set(randomBytes(24).toString("base64url"), this.now().getTime() + 600_000);
   }
 
-  /** The verified main profile of this service epoch, from the main-channel registration. */
+  /** The verified main profile that launched this service epoch. */
   private mainProfile(): string {
-    const profile = this.creator.registrationView()?.profile;
-    if (!profile) {
+    const profile = this.options.mainProfile;
+    if (profile !== "web" && profile !== "desktop") {
       throw new WorkbenchPublicError("workbench/unavailable", "The main space is not connected to this Spaces service, so its models cannot be read.");
     }
     return profile;
@@ -610,14 +513,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     const summary = await syncMainModels(this.modelSyncInput(spaceId));
     this.workbenchLog().append({ level: "info", area: "models", event: "sync", message: `${spaceId}: ${describeModelSync(summary)}` });
     return summary;
-  }
-
-  handleCreatorRequest(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-    return this.creator.handle(req, res);
-  }
-
-  handleControlRequest(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-    return this.control.handle(req, res);
   }
 
   bootstrapUrl(): string {
@@ -707,8 +602,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     let cleanStopIds: string[] = [];
     let terminated: string[] = [];
     try {
-      await this.creator.close();
-      await this.control.close();
       if (this.autoResumeTask) await this.autoResumeTask;
       if (this.jobs) await this.jobs.whenIdle();
       cleanStopIds = this.captureCleanStopSpaces();
@@ -915,9 +808,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
 
   async submit(command: WorkbenchCommand, requestId: string, context: WorkbenchMutationContext): Promise<WorkbenchJob> {
     const parsedContext = parseMutationContext(context);
-    if (command?.kind === "creator.create" || command?.kind === "control.execute") {
-      throw new WorkbenchPublicError("workbench/unsupported");
-    }
     if (command?.kind === 'space.create') {
       const input = command.input as { browser?: unknown; base?: unknown };
       if (input.browser === true || input.base === 'browser') throw new WorkbenchPublicError('workbench/unsupported');
@@ -1606,8 +1496,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     this.workbenchSurfaceReady = false;
     this.lifecycle.handle?.release(() => this.removeEndpointFile());
     this.lifecycle.handle = undefined;
-    this.creator.retireRegistration();
-    this.control.retireRegistration();
     this.jobs = undefined;
     this.processes = undefined;
     this.spaces = undefined;

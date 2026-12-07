@@ -69,13 +69,6 @@ function writeCheckoutDevIndex(root: string, version = DEV_INDEX_VERSION): strin
   return dir;
 }
 
-/** The built space-control entry inside the plugin: a subpath module now. */
-function writeCheckoutSpaceControl(root: string): string {
-  const file = join(root, "packages", "plugin", "lib", "space-control.js");
-  writeRel(join(root, "packages", "plugin"), "lib/space-control.js", "export {};\n");
-  return file;
-}
-
 function writeProfile(home: string, profileId: string, dependencies: Record<string, string> = {}, base?: "browser"): string {
   const profile = join(home, "profiles", profileId);
   mkdirSync(profile, { recursive: true });
@@ -174,7 +167,6 @@ test("dev view-bridge ensure links the checkout's dev-index copy once, at the de
   const home = tempDir("dsh-devidx-home-");
   const checkout = writeCheckout(tempDir("dsh-devidx-co-"));
   const devIndexDir = writeCheckoutDevIndex(checkout);
-  writeCheckoutSpaceControl(checkout);
   const added: AddedSpec[] = [];
   const hooks = installHooks(added);
   const profile = writeProfile(home, "spaces-hub", {});
@@ -205,7 +197,6 @@ test("a linked subspace resolves dev-index through the components-align ensure, 
   const home = tempDir("dsh-devidx-sub-home-");
   const checkout = writeCheckout(tempDir("dsh-devidx-sub-co-"));
   writeCheckoutDevIndex(checkout);
-  writeCheckoutSpaceControl(checkout);
   const added: AddedSpec[] = [];
   const hooks = installHooks(added);
   const profile = writeProfile(home, "space-child", {});
@@ -232,7 +223,6 @@ test("a profile's own dev-index choice is never rewritten", async () => {
   const home = tempDir("dsh-devidx-own-home-");
   const checkout = writeCheckout(tempDir("dsh-devidx-own-co-"));
   writeCheckoutDevIndex(checkout);
-  writeCheckoutSpaceControl(checkout);
   const added: AddedSpec[] = [];
   const hooks = installHooks(added);
   writeProfile(home, "spaces-hub", { [DEV_INDEX]: "0.1.0" });
@@ -253,7 +243,6 @@ test("a declared-but-missing dev-index fails clearly instead of being repaired",
   const home = tempDir("dsh-devidx-miss-home-");
   const checkout = writeCheckout(tempDir("dsh-devidx-miss-co-"));
   writeCheckoutDevIndex(checkout);
-  writeCheckoutSpaceControl(checkout);
   const added: AddedSpec[] = [];
   const hooks = installHooks(added);
   writeProfile(home, "spaces-hub", { [DEV_INDEX]: "0.2.8" });
@@ -275,7 +264,6 @@ test("a checkout without the declared dev-index copy fails instead of fetching",
   const home = tempDir("dsh-devidx-abs-home-");
   const checkout = writeCheckout(tempDir("dsh-devidx-abs-co-"));
   // No writeCheckoutDevIndex: the checkout cannot supply the declared version.
-  writeCheckoutSpaceControl(checkout);
   const added: AddedSpec[] = [];
   const hooks = installHooks(added);
   writeProfile(home, "spaces-hub", {});
@@ -297,7 +285,6 @@ test("a corrupt linked component manifest fails the ensure itself, before any wr
   const home = tempDir("dsh-devidx-badcm-home-");
   const checkout = writeCheckout(tempDir("dsh-devidx-badcm-co-"));
   writeCheckoutDevIndex(checkout);
-  writeCheckoutSpaceControl(checkout);
   const added: AddedSpec[] = [];
   const hooks = installHooks(added);
   writeProfile(home, "spaces-hub", {});
@@ -320,7 +307,6 @@ test("a profile manifest that cannot be inspected rejects before any write", asy
   const home = tempDir("dsh-devidx-badpf-home-");
   const checkout = writeCheckout(tempDir("dsh-devidx-badpf-co-"));
   writeCheckoutDevIndex(checkout);
-  writeCheckoutSpaceControl(checkout);
   const added: AddedSpec[] = [];
   const hooks = installHooks(added);
   const profile = writeProfile(home, "spaces-hub", {});
@@ -341,7 +327,6 @@ test("a non-exact bundled dependency spec is rejected", async () => {
   const home = tempDir("dsh-ctlwild-home-");
   const checkout = writeCheckout(tempDir("dsh-ctlwild-co-"));
   writeCheckoutDevIndex(checkout);
-  writeCheckoutSpaceControl(checkout);
   const added: AddedSpec[] = [];
   const hooks = installHooks(added);
   writeProfile(home, "space-main", {});

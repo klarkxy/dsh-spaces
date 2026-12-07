@@ -68,7 +68,6 @@ async function buildStandaloneWorkbench(outfile) {
 const sdkExternal = ['@deepseek-ai/*'];
 await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire }, external: sdkExternal, entryPoints: {
   index: 'packages/plugin/src/index.ts',
-  'space-control': 'packages/plugin/src/space-control/index.ts',
   'typert.host': 'packages/plugin/src/typert.host.ts',
   'typert.remote-client': 'packages/plugin/src/typert.remote-client.ts',
 }, outdir: 'packages/plugin/lib' });

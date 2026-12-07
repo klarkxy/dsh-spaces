@@ -48,6 +48,7 @@ export const SUPERVISOR_CLI_FLAGS = {
   runtimeInstallWorker: "--runtime-install-worker",
   exitWithHost: "--exit-with-host",
   resumeMode: "--resume-mode",
+  mainProfile: "--main-profile",
 } as const;
 
 /** Literal argv flag until primary SUPERVISOR_CLI_FLAGS / parseSupervisorArgs integration. */
@@ -94,6 +95,7 @@ export interface SupervisorBootstrapOptions {
   exitWithHost?: boolean;
   startDesktopSpaces?: boolean;
   resumeMode?: ResumeSpacesMode;
+  mainProfile?: string;
   timeoutMs?: number;
   pollMs?: number;
   fetch?: WorkbenchHttpFetch;
@@ -312,6 +314,7 @@ export async function bootstrapSupervisor(
         selected.payloadRootLib,
       ];
       if (options.resumeMode) childArgv.push(SUPERVISOR_CLI_FLAGS.resumeMode, options.resumeMode);
+      if (options.mainProfile) childArgv.push(SUPERVISOR_CLI_FLAGS.mainProfile, options.mainProfile);
 
       const observation: { failure?: string; diagnosticFile: string } = { diagnosticFile };
       let spawned: ChildProcess | void;

@@ -120,7 +120,7 @@ dsh plugin --profile web add github:klarkxy/dsh-spaces --allow-build=dsh-spaces
 
 普通空间误装的旧包仍可通过既有“清理管理插件”确认操作移除。每项操作失败即停止，不重试、不自动回滚。
 
-若自己在配置中写过模块名，还需将 `@dsh-spaces/plugin` 和 `@dsh-spaces/plugin/space-control` 分别改为 `dsh-spaces` 和 `dsh-spaces/space-control`，保留原有行 ID 与配置值。官方 bundle 自带的模块名由新包提供。
+若自己在配置中写过模块名，还需将 `@dsh-spaces/plugin` 改为 `dsh-spaces`，保留原有行 ID 与配置值。官方 bundle 自带的模块名由新包提供。
 
 已有本地开发 Home 也遵循同样步骤，宿主 profile 换成 `spaces-dev`，新宿主包使用仓库根目录链接。`dev:web` / `dev:link` 遇到旧包会先拒绝，不自动添加第二个主包，也不清空开发数据。
 

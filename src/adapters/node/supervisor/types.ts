@@ -51,6 +51,8 @@ export interface WorkbenchSupervisorOptions {
   startDesktopSpaces?: boolean;
   /** Explicit one-shot resume selection; absent means the Home setting decides ledger use. */
   resumeMode?: ResumeSpacesMode;
+  /** Trusted main profile that launched this service epoch (`web` or `desktop`). */
+  mainProfile?: string;
   portStart?: number;
   portEnd?: number;
   now?: () => Date;
