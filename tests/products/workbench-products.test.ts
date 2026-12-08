@@ -4,23 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { HomeOperationLock } from "../../src/adapters/node/home/home-operation-lock.ts";
-import { WorkbenchProductService, type WorkbenchProductCreateInput, type WorkbenchProductPorts } from "../../src/adapters/node/products/workbench-products.ts";
+import { WorkbenchProductService, type WorkbenchProductPorts } from "../../src/adapters/node/products/workbench-products.ts";
 import type { WorkbenchJobContext } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
 import { archiveRelPath, upsertLibraryEntry } from "../../src/adapters/node/products/plugin-library.ts";
 import { CATALOG_CACHE_FILE } from "../../src/adapters/node/products/plugin-catalog.ts";
-import { packSpaceShare, pluginToShare } from "../../src/adapters/node/products/space-share.ts";
-import { packZip } from "../../src/adapters/node/products/space-share-zip.ts";
-import { SPACE_TEMPLATES_FILE } from "../../src/adapters/node/products/space-templates.ts";
 import {
   parseWorkbenchProductRequest,
   parseWorkbenchProductResult,
 } from "../../src/shared/workbench-product-schemas.ts";
 import type { WorkbenchSpace } from "../../src/shared/workbench.ts";
 import {
-  MAX_WORKBENCH_SHARE_BYTES,
   type WorkbenchHomeSettings,
   type WorkbenchProductObservation,
-  type WorkbenchProductOutcome,
 } from "../../src/shared/workbench-product.ts";
 import { DEFAULT_HUB_SETTINGS } from "../../src/shared/types.ts";
 import { writeTestCatalog } from "../fixtures/plugin-catalog.ts";
@@ -148,37 +143,6 @@ function createService(
   return new WorkbenchProductService(ports);
 }
 
-function shareArchive(plugins = [
-  {
-    name: "dsh-outline",
-    requestedSpec: "1.2.3",
-    resolvedVersion: "1.2.3",
-    version: "1.2.3",
-    protected: false as const,
-  },
-  {
-    name: "bad-plugin",
-    requestedSpec: "1.0.0",
-    resolvedVersion: "1.0.0",
-    version: "1.0.0",
-    protected: false as const,
-  },
-]) {
-  const share = {
-    displayName: "Imported Lab",
-    plugins: plugins.map((plugin) => pluginToShare(plugin)!),
-  };
-  return packSpaceShare({
-    manifest: {
-      formatVersion: 1,
-      kind: "dsh-space",
-      exportedAt: "2026-09-15T00:00:00.000Z",
-      source: { dshVersion: null },
-      space: { displayName: share.displayName },
-    },
-    plugins: share.plugins,
-  });
-}
 
 test("settings read returns client defaults and update preserves locale, theme, and unknown fields", async () => {
   const dir = home();
@@ -605,219 +569,6 @@ test("library remove deletes an unused exact candidate while an older exact inst
   );
 });
 
-test("share export returns a secret-free archive and a safe filename", async () => {
-  const dir = home();
-  writeProfile(
-    dir,
-    "coding",
-    ["@deepseek-ai/dsh-base", "dsh-outline"],
-    { "@deepseek-ai/dsh-base": "0.1.5-rc.2", "dsh-outline": "1.2.3" },
-    { "dsh-outline": "1.2.3" },
-  );
-  const service = createService(dir, {
-    spaces: [space("coding", { displayName: "My Coding" })],
-  });
-  const result = await service.read({ method: "share.export", spaceId: "coding" });
-  assert.equal(result.method, "share.export");
-  if (result.method !== "share.export") return;
-  assert.equal(result.fileName, "My-Coding.dshspace");
-  assert.equal(result.fileName.includes("/") || result.fileName.includes("\\"), false);
-  const raw = Buffer.from(result.archiveBase64, "base64").toString("utf8");
-  assert.equal(raw.includes("apiKey"), false);
-  assert.equal(raw.includes("SPACES_LLM_"), false);
-  assert.ok(result.preview.plugins.some((row) => row.packageName === "dsh-outline"));
-});
-
-test("import preview rejects oversized, unsafe zip paths, and unknown schemas", async () => {
-  const dir = home();
-  const service = createService(dir);
-  await assert.rejects(
-    service.read({ method: "share.previewImport", archiveBase64: "%%%%" }),
-    /base64/i,
-  );
-  const slip = packZip([{ name: "../hub/settings.json", data: Buffer.from("x") }]);
-  await assert.rejects(
-    service.read({ method: "share.previewImport", archiveBase64: slip.toString("base64") }),
-    /unsafe path/i,
-  );
-  const unknown = packZip([
-    {
-      name: "manifest.json",
-      data: Buffer.from(
-        JSON.stringify({
-          formatVersion: 99,
-          kind: "dsh-space",
-          exportedAt: "2026-09-15T00:00:00.000Z",
-          source: {},
-          space: { displayName: "X" },
-        }),
-      ),
-    },
-    { name: "plugins.json", data: Buffer.from("[]") },
-  ]);
-  await assert.rejects(
-    service.read({ method: "share.previewImport", archiveBase64: unknown.toString("base64") }),
-    /Unsupported space share format/,
-  );
-  const huge = Buffer.alloc(MAX_WORKBENCH_SHARE_BYTES + 1, 1);
-  await assert.rejects(
-    service.read({ method: "share.previewImport", archiveBase64: huge.toString("base64") }),
-    /too large/i,
-  );
-});
-
-test("space.import consumes once, binds epoch and TTL, and keeps a partial failure", async () => {
-  const dir = home();
-  const created: string[] = [];
-  const installed: string[] = [];
-  let currentEpoch = "epoch-1";
-  let now = new Date("2026-09-20T00:00:00.000Z");
-  const archive = shareArchive();
-  const service = createService(dir, {
-    created,
-    installed,
-    spaces: [space("coding")],
-    observation: () => observation(currentEpoch),
-    now: () => now,
-    installPlugin: async (_spaceId, spec) => {
-      if (spec.includes("bad-plugin")) throw new Error("incompatible");
-      installed.push(spec);
-    },
-    createSpace: async (input) => {
-      created.push(input.name);
-    },
-  });
-  const preview = await service.read({ method: "share.previewImport", archiveBase64: archive.toString("base64") });
-  assert.equal(preview.method, "share.previewImport");
-  if (preview.method !== "share.previewImport") return;
-  const importId = preview.importId;
-  const { ctx, recorded } = jobCtx();
-  await assert.rejects(
-    service.execute({ kind: "space.import", importId, name: "lab", displayName: "Lab" }, ctx),
-    /incompatible/,
-  );
-  assert.deepEqual(created, ["lab"]);
-  assert.deepEqual(installed, ["dsh-outline@1.2.3"]);
-  const payload = recorded[0] as { spaceId?: string; product?: WorkbenchProductOutcome };
-  assert.equal(payload.spaceId, "space-lab");
-  assert.equal(payload.product?.kind, "space.import");
-  if (payload.product?.kind !== "space.import") return;
-  assert.equal(payload.product.import.definition, "imported");
-  assert.equal(payload.product.import.plugins, "failed");
-  assert.equal(payload.product.import.start, "not-run");
-  const dumped = JSON.stringify(recorded);
-  assert.equal(dumped.includes(archive.toString("base64")), false);
-  assert.equal(dumped.includes("archive"), false);
-  const { ctx: again } = jobCtx();
-  await assert.rejects(
-    service.execute({ kind: "space.import", importId, name: "lab-2" }, again),
-    /already used/,
-  );
-  const preview2 = await service.read({ method: "share.previewImport", archiveBase64: archive.toString("base64") });
-  if (preview2.method !== "share.previewImport") return;
-  currentEpoch = "epoch-2";
-  const { ctx: stale } = jobCtx();
-  await assert.rejects(
-    service.execute({ kind: "space.import", importId: preview2.importId, name: "other" }, stale),
-    /previous service run/,
-  );
-  const preview3 = await service.read({ method: "share.previewImport", archiveBase64: archive.toString("base64") });
-  if (preview3.method !== "share.previewImport") return;
-  currentEpoch = "epoch-1";
-  now = new Date("2026-09-20T00:06:00.000Z");
-  const { ctx: expired } = jobCtx();
-  await assert.rejects(
-    service.execute({ kind: "space.import", importId: preview3.importId, name: "later" }, expired),
-    /expired/,
-  );
-});
-
-test("recipe creation delegates only the narrow provision input and never starts the import", async () => {
-  const dir = home();
-  const inputs: WorkbenchProductCreateInput[] = [];
-  const installed: string[] = [];
-  const service = createService(dir, {
-    createSpace: async (input) => { inputs.push(input); },
-    installPlugin: async (_spaceId, spec) => { installed.push(spec); },
-  });
-  const archive = shareArchive([{
-    name: "from-git",
-    requestedSpec: "github:example/from-git",
-    resolvedVersion: "1.0.0",
-    version: "1.0.0",
-    protected: false as const,
-  }]);
-  const preview = await service.read({ method: "share.previewImport", archiveBase64: archive.toString("base64") });
-  assert.equal(preview.method, "share.previewImport");
-  if (preview.method !== "share.previewImport") return;
-  const { ctx } = jobCtx();
-  const outcome = await service.execute(
-    { kind: "space.import", importId: preview.importId, name: "bounded", displayName: "Bounded" },
-    ctx,
-  );
-  assert.equal(outcome.kind, "space.import");
-  if (outcome.kind !== "space.import") return;
-  assert.equal(outcome.import.definition, "imported");
-  assert.equal(outcome.import.plugins, "pending-manual");
-  assert.equal(outcome.import.start, "not-run");
-  assert.deepEqual(inputs, [{
-    name: "bounded",
-    displayName: "Bounded",
-    icon: undefined,
-    modelSource: "local",
-  }]);
-  assert.deepEqual(installed, [], "a Git recipe source stays pendingManual and gains no arbitrary install capability");
-});
-
-test("template save and create reuse the recipe pipeline", async () => {
-  const dir = home();
-  writeProfile(
-    dir,
-    "coding",
-    ["@deepseek-ai/dsh-base", "dsh-outline"],
-    { "@deepseek-ai/dsh-base": "0.1.5-rc.2", "dsh-outline": "1.2.3" },
-    { "dsh-outline": "1.2.3" },
-  );
-  const created: string[] = [];
-  const installed: string[] = [];
-  const service = createService(dir, {
-    spaces: [space("coding")],
-    created,
-    installed,
-  });
-  const { ctx } = jobCtx();
-  const saved = await service.execute({ kind: "template.save", spaceId: "coding", name: "Dev" }, ctx);
-  assert.equal(saved.kind, "template.save");
-  const listed = await service.read({ method: "templates" });
-  assert.equal(listed.method, "templates");
-  if (listed.method !== "templates") return;
-  assert.equal(listed.templates[0]?.recipe?.schemaVersion, 1);
-  assert.equal(listed.templates[0]?.recipe?.patch, undefined);
-  const { ctx: createCtx } = jobCtx();
-  const createdResult = await service.execute(
-    { kind: "template.create", templateId: listed.templates[0]!.id, name: "lab", displayName: "Lab" },
-    createCtx,
-  );
-  assert.equal(createdResult.kind, "template.create");
-  if (createdResult.kind !== "template.create") return;
-  assert.equal(createdResult.import.definition, "imported");
-  assert.deepEqual(created, ["lab"]);
-  assert.ok(installed.includes("dsh-outline@1.2.3"));
-
-  const { ctx: deleteCtx } = jobCtx();
-  const deletedResult = await service.execute(
-    { kind: "template.delete", templateId: listed.templates[0]!.id },
-    deleteCtx,
-  );
-  assert.equal(deletedResult.kind, "template.delete");
-  if (deletedResult.kind !== "template.delete") return;
-  assert.equal(deletedResult.templateId, listed.templates[0]!.id);
-  const afterDelete = await service.read({ method: "templates" });
-  assert.equal(afterDelete.method, "templates");
-  if (afterDelete.method !== "templates") return;
-  assert.equal(afterDelete.templates.length, 0);
-});
-
 test("pure product reads do not write settings, catalog, library, or templates", async () => {
   const dir = home();
   writeProfile(dir, "coding", ["dsh-outline"], { "dsh-outline": "1" }, { "dsh-outline": "1.0.0" });
@@ -829,7 +580,6 @@ test("pure product reads do not write settings, catalog, library, or templates",
     settings: stamp(settingsPath),
     catalog: existsSync(join(dir, "hub", CATALOG_CACHE_FILE)),
     library: existsSync(join(dir, "hub", "plugin-library.json")),
-    templates: existsSync(join(dir, "hub", SPACE_TEMPLATES_FILE)),
   };
   await service.read({ method: "settings" });
   await service.read({ method: "catalog" });
@@ -839,25 +589,6 @@ test("pure product reads do not write settings, catalog, library, or templates",
   assert.equal(stamp(settingsPath), before.settings);
   assert.equal(existsSync(join(dir, "hub", CATALOG_CACHE_FILE)), before.catalog);
   assert.equal(existsSync(join(dir, "hub", "plugin-library.json")), before.library);
-  assert.equal(existsSync(join(dir, "hub", SPACE_TEMPLATES_FILE)), before.templates);
-});
-
-test("web and manager spaces cannot be exported or imported onto", async () => {
-  const dir = home();
-  const service = createService(dir, {
-    spaces: [space("web"), space("manager")],
-    managerId: () => "manager",
-  });
-  await assert.rejects(service.read({ method: "share.export", spaceId: "web" }), /web|cannot be changed/i);
-  await assert.rejects(service.read({ method: "share.export", spaceId: "manager" }), /manager|cannot be changed/i);
-  const archive = shareArchive([]);
-  const preview = await service.read({ method: "share.previewImport", archiveBase64: archive.toString("base64") });
-  if (preview.method !== "share.previewImport") return;
-  const { ctx } = jobCtx();
-  await assert.rejects(
-    service.execute({ kind: "space.import", importId: preview.importId, name: "web" }, ctx),
-    /web|not allowed|cannot be changed/i,
-  );
 });
 
 test("http catalog URLs are rejected instead of being coerced empty", async () => {
@@ -1012,21 +743,4 @@ test("duplicate library ids are rejected and bytes stay", async () => {
   const service = createService(dir);
   await assert.rejects(service.read({ method: "library" }), /duplicate|unchanged/i);
   assert.equal(readFileSync(path, "utf8"), original);
-});
-
-test("template.save rejects secret config and does not write it", async () => {
-  const dir = home();
-  writeProfile(dir, "coding", ["dsh-outline"], { "dsh-outline": "1.2.3" }, { "dsh-outline": "1.2.3" });
-  writeFileSync(join(dir, "profiles", "coding", "cordis.patch.yml"), "apiKey: fake-test-secret-123\n");
-  const templatesPath = join(dir, "hub", SPACE_TEMPLATES_FILE);
-  const original = `${JSON.stringify({ templates: [] })}\n`;
-  writeFileSync(templatesPath, original);
-  const service = createService(dir, { spaces: [space("coding")] });
-  const { ctx } = jobCtx();
-  await assert.rejects(
-    service.execute({ kind: "template.save", spaceId: "coding", name: "example", includeConfig: true }, ctx),
-    /secret|credential|apiKey/i,
-  );
-  assert.equal(readFileSync(templatesPath, "utf8"), original);
-  assert.equal(readFileSync(templatesPath, "utf8").includes("fake-test-secret-123"), false);
 });

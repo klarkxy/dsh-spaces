@@ -1,7 +1,6 @@
 import type { SpaceBase, SpaceBaseVersions, SpaceBaseSelection } from '../../../shared/space-base';
-import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
 import type { WorkbenchJobContext } from "../maintenance/workbench-jobs";
 import { atomicWrite } from "../atomic";
 import { assertNotRealHome } from "../home/home-guard";
@@ -23,30 +22,13 @@ import {
   type GitPacker,
   type PluginFetcher,
 } from "./plugin-ops";
-import {
-  assertSafeShareArchive,
-  exportSpaceArchive,
-  parseSpaceShare,
-  previewSpaceShare,
-} from "./space-share";
-import { deleteSpaceTemplate, listSpaceTemplates, saveSpaceTemplate } from "./space-templates";
-import {
-  applySpaceRecipe,
-  assertMutableRecipeSpaceId,
-  assertMutableRecipeSpaceName,
-  publicSpaceTemplate,
-  recipeFromShareParts,
-  recipeFromTemplate,
-} from "../../../core/application/space-recipe";
 import { isUnresolvedPluginAlias } from "../../../shared/plugin-spec";
 import { t } from "../../../shared/i18n";
 import { isBareNpmPackageName, isGitSpec, isSafeSpec, matchesPluginQuery } from "../../../shared/plugin";
 import { isExactRuntimeVersion } from "../../../shared/runtime";
-import type { SpaceImportResult, SpaceSharePreview } from "../../../shared/space-share";
 import { assertShareSecretFree } from "../../../shared/share-secret-scan";
 import {
   DEFAULT_HUB_SETTINGS,
-  spaceIdFromName,
   type LocalePreference,
   type PackageSource,
   type PluginCatalogEntry,
@@ -56,9 +38,6 @@ import {
 } from "../../../shared/types";
 import type { WorkbenchSpace } from "../../../shared/workbench";
 import {
-  MAX_WORKBENCH_SHARE_BASE64,
-  MAX_WORKBENCH_SHARE_BYTES,
-  WORKBENCH_IMPORT_TTL_MS,
   type WorkbenchHomeSettings,
   type WorkbenchLibraryItem,
   type WorkbenchPluginVersions,
@@ -71,8 +50,6 @@ import {
 } from "../../../shared/workbench-product";
 import type { SpaceProvisionInput } from "../supervisor/space-provisioner";
 import { WorkbenchPublicError } from "../supervisor/errors";
-
-const MAX_PENDING_IMPORTS = 16;
 const PLUGIN_LIBRARY_SCHEMA_VERSION = 1;
 const PACKAGE_SOURCES = new Set<PackageSource>(["china", "official"]);
 const LOCALES = new Set<LocalePreference>(["system", "en", "zh"]);
@@ -107,15 +84,6 @@ export interface WorkbenchProductPorts {
   spacesVersion?(): string | null;
 }
 
-interface StagedImport {
-  id: string;
-  epoch: string;
-  archive: Buffer;
-  preview: SpaceSharePreview;
-  expiresAt: number;
-  consumed: boolean;
-}
-
 /**
  * Independent product service. The Supervisor later wires the same Home lock
  * and job queue; this module must not create its own queue.
@@ -125,7 +93,6 @@ interface StagedImport {
  */
 export class WorkbenchProductService {
   private readonly ports: WorkbenchProductPorts;
-  private readonly imports = new Map<string, StagedImport>();
 
   constructor(ports: WorkbenchProductPorts) {
     assertNotRealHome(ports.home);
@@ -173,15 +140,10 @@ export class WorkbenchProductService {
         });
         return { method: "logs", ...this.readLogs(), observation };
       case "templates":
-        return {
-          method: "templates",
-          templates: listSpaceTemplates(this.ports.home).map(publicSpaceTemplate),
-          observation,
-        };
+        return { method: "templates", templates: [], observation };
       case "share.export":
-        return { method: "share.export", ...(await this.exportShare(request.spaceId, request.includeConfig === true)), observation };
       case "share.previewImport":
-        return { method: "share.previewImport", ...this.previewImport(request.archiveBase64, observation), observation };
+        throw new WorkbenchPublicError("workbench/unsupported");
       default: {
         const method = (request as { method: string }).method;
         throw new Error(`Unsupported product request ${method}.`);
@@ -207,13 +169,10 @@ export class WorkbenchProductService {
       case "plugin.library.remove":
         return this.removeLibrary(command.libraryId, ctx);
       case "template.save":
-        return this.saveTemplate(command, ctx);
       case "template.create":
-        return this.createFromTemplate(command, ctx);
       case "template.delete":
-        return this.deleteTemplate(command, ctx);
       case "space.import":
-        return this.importSpace(command, ctx);
+        throw new WorkbenchPublicError("workbench/unsupported");
       default: {
         const kind = (command as { kind: string }).kind;
         throw new Error(`Unsupported product command ${kind}.`);
@@ -312,55 +271,6 @@ export class WorkbenchProductService {
     };
   }
 
-  private async exportShare(spaceId: string, includeConfig: boolean): Promise<{
-    fileName: string;
-    archiveBase64: string;
-    preview: SpaceSharePreview;
-  }> {
-    this.assertMutableSpace(spaceId, { mustExist: true });
-    const space = this.ports.listSpaces().find((row) => row.id === spaceId);
-    const archive = exportSpaceArchive(this.ports.home, spaceId, {
-      displayName: space?.displayName || spaceId,
-      icon: space?.icon,
-      includeConfig,
-    });
-    if (archive.length > MAX_WORKBENCH_SHARE_BYTES) {
-      throw new Error("The space share archive is too large.");
-    }
-    assertSafeShareArchive(archive);
-    const preview = previewSpaceShare(archive);
-    return {
-      fileName: safeShareFileName(space?.displayName || spaceId),
-      archiveBase64: archive.toString("base64"),
-      preview,
-    };
-  }
-
-  private previewImport(
-    archiveBase64: string,
-    observation: WorkbenchProductObservation,
-  ): { importId: string; expiresAt: string; preview: SpaceSharePreview } {
-    const archive = decodeShareBase64(archiveBase64);
-    assertSafeShareArchive(archive);
-    const preview = previewSpaceShare(archive);
-    const now = this.nowMs();
-    this.pruneImports(now);
-    if (this.imports.size >= MAX_PENDING_IMPORTS) {
-      throw new Error("Too many pending space imports.");
-    }
-    const id = randomUUID();
-    const expiresAt = now + WORKBENCH_IMPORT_TTL_MS;
-    this.imports.set(id, {
-      id,
-      epoch: observation.serviceEpoch,
-      archive,
-      preview,
-      expiresAt,
-      consumed: false,
-    });
-    return { importId: id, expiresAt: new Date(expiresAt).toISOString(), preview };
-  }
-
   private async updateSettings(
     settings: WorkbenchHomeSettings,
     ctx: WorkbenchJobContext,
@@ -421,165 +331,12 @@ export class WorkbenchProductService {
     return outcome;
   }
 
-  private async saveTemplate(
-    command: Extract<WorkbenchProductCommand, { kind: "template.save" }>,
-    ctx: WorkbenchJobContext,
-  ): Promise<WorkbenchProductOutcome> {
-    this.assertMutableSpace(command.spaceId, { mustExist: true });
-    if (!command.name.trim()) throw new Error("A template name is required.");
-    const template = saveSpaceTemplate(this.ports.home, command.spaceId, command.name, {
-      displayName: command.name,
-      now: this.ports.now?.(),
-      includeConfig: command.includeConfig === true,
-    });
-    const outcome: WorkbenchProductOutcome = { kind: "template.save", templateId: template.id };
-    recordProductResult(ctx, outcome);
-    return outcome;
-  }
-
-  private async deleteTemplate(
-    command: Extract<WorkbenchProductCommand, { kind: "template.delete" }>,
-    ctx: WorkbenchJobContext,
-  ): Promise<WorkbenchProductOutcome> {
-    if (!command.templateId.trim()) throw new Error("A template id is required.");
-    deleteSpaceTemplate(this.ports.home, command.templateId);
-    const outcome: WorkbenchProductOutcome = { kind: "template.delete", templateId: command.templateId };
-    recordProductResult(ctx, outcome);
-    return outcome;
-  }
-
-  private async createFromTemplate(
-    command: Extract<WorkbenchProductCommand, { kind: "template.create" }>,
-    ctx: WorkbenchJobContext,
-  ): Promise<WorkbenchProductOutcome> {
-    const template = listSpaceTemplates(this.ports.home).find((row) => row.id === command.templateId);
-    if (!template) throw new Error("That template was not found.");
-    this.assertNewSpaceName(command.name);
-    const imported = await applySpaceRecipe(recipeFromTemplate(template), this.recipePorts(ctx), {
-      name: command.name,
-      displayName: command.displayName || template.displayName,
-    });
-    return this.finishImport("template.create", imported, ctx);
-  }
-
-  private async importSpace(
-    command: Extract<WorkbenchProductCommand, { kind: "space.import" }>,
-    ctx: WorkbenchJobContext,
-  ): Promise<WorkbenchProductOutcome> {
-    const staged = this.takeImport(command.importId);
-    this.assertNewSpaceName(command.name);
-    const parsed = parseSpaceShare(staged.archive);
-    const imported = await applySpaceRecipe(
-      recipeFromShareParts({
-        displayName: command.displayName || parsed.manifest.space.displayName,
-        icon: parsed.manifest.space.icon,
-        plugins: parsed.plugins,
-        patch: parsed.patch,
-        source: parsed.manifest.source,
-      }),
-      this.recipePorts(ctx),
-      { name: command.name, displayName: command.displayName || parsed.manifest.space.displayName },
-    );
-    return this.finishImport("space.import", imported, ctx);
-  }
-
-  private finishImport(
-    kind: "template.create" | "space.import",
-    imported: SpaceImportResult,
-    ctx: WorkbenchJobContext,
-  ): WorkbenchProductOutcome {
-    const outcome: WorkbenchProductOutcome = { kind, import: imported };
-    if (imported.spaceId) recordProductResult(ctx, outcome, imported.spaceId);
-    if (imported.definition !== "imported" || imported.plugins === "failed" || imported.plugins === "not-run") {
-      throw new Error(publicImportError(imported));
-    }
-    if (!imported.spaceId) recordProductResult(ctx, outcome);
-    return outcome;
-  }
-
-  private takeImport(importId: string): StagedImport {
-    const now = this.nowMs();
-    const staged = this.imports.get(importId);
-    this.pruneImports(now);
-    if (!staged) throw new Error("That import is not available.");
-    if (staged.consumed) throw new Error("That import was already used.");
-    if (staged.expiresAt <= now) {
-      this.imports.delete(importId);
-      throw new Error("That import has expired.");
-    }
-    const epoch = this.ports.observation().serviceEpoch;
-    if (staged.epoch !== epoch) throw new Error("That import belongs to a previous service run.");
-    staged.consumed = true;
-    return staged;
-  }
-
-  /**
-   * Read one staged import without consuming it — the control channel's
-   * plan stage uses it to freeze the preview and to refuse ids that are
-   * expired, consumed, foreign-epoch or unknown. Same checks as takeImport,
-   * minus consumption.
-   */
-  peekImport(importId: string): { expiresAt: string; preview: SpaceSharePreview } {
-    const now = this.nowMs();
-    const staged = this.imports.get(importId);
-    this.pruneImports(now);
-    if (!staged) throw new Error("That import is not available.");
-    if (staged.consumed) throw new Error("That import was already used.");
-    if (staged.expiresAt <= now) {
-      this.imports.delete(importId);
-      throw new Error("That import has expired.");
-    }
-    const epoch = this.ports.observation().serviceEpoch;
-    if (staged.epoch !== epoch) throw new Error("That import belongs to a previous service run.");
-    return { expiresAt: new Date(staged.expiresAt).toISOString(), preview: staged.preview };
-  }
-
-  private pruneImports(now: number): void {
-    for (const [id, row] of this.imports) {
-      if (row.expiresAt <= now) this.imports.delete(id);
-    }
-  }
-
-  private recipePorts(ctx: WorkbenchJobContext) {
-    return {
-      createSpace: async (input: { name: string; displayName: string; icon?: string } & SpaceBaseSelection) => {
-        await this.ports.createSpace({ ...input, modelSource: 'local' }, ctx);
-      },
-      installPlugin: (spaceId: string, spec: string) => this.ports.installPlugin(spaceId, spec),
-      writePatch: this.ports.writePatch ?? ((spaceId: string, patch: string) => {
-        atomicWrite(join(this.ports.home, "profiles", spaceId, "cordis.patch.yml"), patch);
-      }),
-    };
-  }
-
   private publicItem(entry: PluginLibraryEntry): WorkbenchLibraryItem {
     const spaceIds = this.ports.listSpaces().map((space) => space.id);
     const installed = listAllProfilePlugins(this.ports.home, spaceIds);
     return publicLibraryItem(entry, spacesUsingPlugin(this.ports.home, installed, entry));
   }
 
-  private assertMutableSpace(spaceId: string, options: { mustExist?: boolean } = {}): void {
-    assertMutableRecipeSpaceId(spaceId, this.protectedIds());
-    if (options.mustExist && !this.ports.listSpaces().some((row) => row.id === spaceId)) {
-      throw new Error("That space was not found.");
-    }
-  }
-
-  private assertNewSpaceName(name: string): void {
-    assertMutableRecipeSpaceName(name);
-    if (this.ports.listSpaces().some((row) => row.id === spaceIdFromName(name))) {
-      throw new Error("A space with that name already exists.");
-    }
-  }
-
-  private protectedIds(): string[] {
-    const managerId = this.ports.managerId();
-    return managerId ? [managerId] : [];
-  }
-
-  private nowMs(): number {
-    return (this.ports.now?.() ?? new Date()).getTime();
-  }
 }
 
 function recordProductResult(
@@ -588,12 +345,6 @@ function recordProductResult(
   spaceId?: string,
 ): void {
   ctx.result(spaceId ? { spaceId, product: outcome } : { product: outcome });
-}
-
-function publicImportError(imported: SpaceImportResult): string {
-  const detail = imported.errors.find((row) => row.trim()) || "The space import did not complete.";
-  if (detail.length > 800) return `${detail.slice(0, 800)}…`;
-  return detail;
 }
 
 function publicLibraryItem(entry: PluginLibraryEntry, installedIn: string[]): WorkbenchLibraryItem {
@@ -877,37 +628,4 @@ function assertSafeDownloadSpec(spec: string): void {
   if (!isSafeSpec(trimmed) || (!isBareNpmPackageName(trimmed) && !parseNpmNameAndVersion(trimmed))) {
     throw new Error("That plugin spec is not allowed.");
   }
-}
-
-function decodeShareBase64(value: string): Buffer {
-  if (typeof value !== "string" || !value.trim()) {
-    throw new Error("The space share archive is not valid base64.");
-  }
-  const cleaned = value.replace(/\s/g, "");
-  if (cleaned.length > MAX_WORKBENCH_SHARE_BASE64) {
-    throw new Error("The space share archive is too large.");
-  }
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned) || cleaned.length % 4 !== 0) {
-    throw new Error("The space share archive is not valid base64.");
-  }
-  const archive = Buffer.from(cleaned, "base64");
-  const roundTrip = archive.toString("base64").replace(/=+$/, "");
-  if (roundTrip !== cleaned.replace(/=+$/, "")) {
-    throw new Error("The space share archive is not valid base64.");
-  }
-  if (archive.length > MAX_WORKBENCH_SHARE_BYTES) {
-    throw new Error("The space share archive is too large.");
-  }
-  return archive;
-}
-
-function safeShareFileName(displayName: string): string {
-  const slug =
-    displayName
-      .normalize("NFKC")
-      .replace(/[^A-Za-z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 64) || "space";
-  if (slug.includes("..") || slug.includes("/") || slug.includes("\\")) return "space.dshspace";
-  return `${slug}.dshspace`;
 }
