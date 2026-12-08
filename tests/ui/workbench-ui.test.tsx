@@ -92,8 +92,8 @@ test("view-session validates loopback origins and authorized entry paths", () =>
 });
 
 test("icons, persistence, error localization, and poll backoff stay within bounds", () => {
-  assert.equal(validateWorkbenchIcon("box"), null);
-  assert.ok(validateWorkbenchIcon("javascript:alert(1)"));
+  assert.deepEqual(validateWorkbenchIcon("code"), { ok: true, icon: "code" });
+  assert.equal(validateWorkbenchIcon("javascript:alert(1)").ok, false);
   const storage = memoryStorage();
   const data = { selectedId: null, locale: "zh" as const, theme: "dark" as const };
   assert.equal(persistLooksSafe(JSON.stringify(data)), true);
@@ -108,6 +108,9 @@ test("WorkbenchController boots from state stream and WorkbenchView renders spac
   const initial = minimalState();
   const api: WorkbenchClientApi = {
     state: async () => initial,
+    startupStatus: async () => {
+      throw Object.assign(new Error("unused"), { code: "workbench/unavailable" });
+    },
     stateEvents: stateEventsFromState(async () => initial),
     detail: async () => {
       throw Object.assign(new Error("unused"), { code: "workbench/unavailable" });
