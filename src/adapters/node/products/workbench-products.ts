@@ -1,46 +1,21 @@
 import type { SpaceBase, SpaceBaseVersions, SpaceBaseSelection } from '../../../shared/space-base';
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
 import type { WorkbenchJobContext } from "../maintenance/workbench-jobs";
 import { atomicWrite } from "../atomic";
 import { assertNotRealHome } from "../home/home-guard";
 import { WorkbenchLog } from "../maintenance/workbench-log";
 import { settingsPath } from "../home/hub-settings";
-import {
-  loadPluginCatalog,
-  lookupCatalogEntry,
-  readLocalPluginCatalog,
-  type CatalogFetcher,
-} from "./plugin-catalog";
-import { pluginLibraryPath, spacesUsingPlugin } from "./plugin-library";
-import {
-  downloadPlugin,
-  listAllProfilePlugins,
-  listNpmPackageVersions,
-  parseNpmNameAndVersion,
-  removeDownloadedPlugin,
-  type GitPacker,
-  type PluginFetcher,
-} from "./plugin-ops";
-import { isUnresolvedPluginAlias } from "../../../shared/plugin-spec";
+import type { GitPacker, PluginFetcher } from "./plugin-ops";
 import { t } from "../../../shared/i18n";
-import { isBareNpmPackageName, isGitSpec, isSafeSpec, matchesPluginQuery } from "../../../shared/plugin";
-import { isExactRuntimeVersion } from "../../../shared/runtime";
-import { assertShareSecretFree } from "../../../shared/share-secret-scan";
 import {
   DEFAULT_HUB_SETTINGS,
   type LocalePreference,
   type PackageSource,
-  type PluginCatalogEntry,
-  type PluginLibraryEntry,
-  type PluginLibrarySource,
   type ThemePreference,
 } from "../../../shared/types";
 import type { WorkbenchSpace } from "../../../shared/workbench";
 import {
   type WorkbenchHomeSettings,
-  type WorkbenchLibraryItem,
-  type WorkbenchPluginVersions,
   type WorkbenchProductCommand,
   type WorkbenchProductObservation,
   type WorkbenchProductOutcome,
@@ -50,13 +25,12 @@ import {
 } from "../../../shared/workbench-product";
 import type { SpaceProvisionInput } from "../supervisor/space-provisioner";
 import { WorkbenchPublicError } from "../supervisor/errors";
-const PLUGIN_LIBRARY_SCHEMA_VERSION = 1;
+
 const PACKAGE_SOURCES = new Set<PackageSource>(["china", "official"]);
 const LOCALES = new Set<LocalePreference>(["system", "en", "zh"]);
 const THEMES = new Set<ThemePreference>(["system", "light", "dark"]);
-const LIBRARY_SOURCES = new Set<PluginLibrarySource>(["catalog", "manual", "installed"]);
 
-export type WorkbenchProductFetcher = CatalogFetcher & PluginFetcher;
+export type WorkbenchProductFetcher = PluginFetcher;
 
 export type WorkbenchProductCreateInput = Omit<SpaceProvisionInput, 'base'> & {
   base?: SpaceBaseSelection['base'];
@@ -84,13 +58,6 @@ export interface WorkbenchProductPorts {
   spacesVersion?(): string | null;
 }
 
-/**
- * Independent product service. The Supervisor later wires the same Home lock
- * and job queue; this module must not create its own queue.
- *
- * Partial failures call `ctx.result({ product, spaceId })` then throw. JobStore
- * preserves that validated public subset on both successful and failed jobs.
- */
 export class WorkbenchProductService {
   private readonly ports: WorkbenchProductPorts;
 
@@ -114,15 +81,18 @@ export class WorkbenchProductService {
           observation: this.ports.settingsObservation?.() ?? observation,
         };
       case "catalog":
-        return { method: "catalog", catalog: this.readCatalog(request.query), observation };
-      case "library":
-        return { method: "library", items: this.readLibrary(), observation };
-      case "plugin.versions":
         return {
-          method: "plugin.versions",
-          ...(await this.readPluginVersions(request.catalogId)),
+          method: "catalog",
+          catalog: {
+            source: "seed",
+            url: "",
+            entries: [],
+            meta: { schemaVersion: 1, generatedAt: new Date(0).toISOString(), count: 0, contentHash: "" },
+          },
           observation,
         };
+      case "library":
+        return { method: "library", items: [], observation };
       case "diagnostics":
         return {
           method: "diagnostics",
@@ -141,6 +111,7 @@ export class WorkbenchProductService {
         return { method: "logs", ...this.readLogs(), observation };
       case "templates":
         return { method: "templates", templates: [], observation };
+      case "plugin.versions":
       case "share.export":
       case "share.previewImport":
         throw new WorkbenchPublicError("workbench/unsupported");
@@ -163,11 +134,8 @@ export class WorkbenchProductService {
       case "settings.update":
         return this.updateSettings(command.settings, ctx);
       case "catalog.refresh":
-        return this.refreshCatalog(command.url, ctx);
       case "plugin.download":
-        return this.download(command, ctx);
       case "plugin.library.remove":
-        return this.removeLibrary(command.libraryId, ctx);
       case "template.save":
       case "template.create":
       case "template.delete":
@@ -210,67 +178,6 @@ export class WorkbenchProductService {
     return this.requireLog().read();
   }
 
-  private readCatalog(query?: string) {
-    const { settings } = this.readSettings();
-    const snapshot = readLocalPluginCatalog(this.ports.home, { url: settings.catalogUrl });
-    const q = query?.trim() ?? "";
-    const entries = q ? snapshot.entries.filter((entry) => matchesPluginQuery(entry, q)) : snapshot.entries;
-    return {
-      ...snapshot,
-      entries,
-      meta: { ...snapshot.meta, count: entries.length },
-    };
-  }
-
-  private readLibrary(): WorkbenchLibraryItem[] {
-    const entries = readLibraryOrThrow(this.ports.home);
-    const spaceIds = this.ports.listSpaces().map((space) => space.id);
-    const installed = listAllProfilePlugins(this.ports.home, spaceIds);
-    return entries.map((entry) => publicLibraryItem(entry, spacesUsingPlugin(this.ports.home, installed, entry)));
-  }
-
-  /** A catalog entry is addressed by its catalog id or by its npm package name. */
-  private findCatalogEntry(catalogId: string): PluginCatalogEntry | undefined {
-    const key = catalogId.trim().toLowerCase();
-    if (!key) return undefined;
-    const direct = lookupCatalogEntry(this.ports.home, key);
-    if (direct) return direct;
-    return this.readCatalog().entries.find(
-      (entry) => entry.id.toLowerCase() === key || (entry.packageName ?? "").toLowerCase() === key,
-    );
-  }
-
-  /**
-   * The published versions of one catalog entry.
-   *
-   * Only npm entries have a version list. A git or manual entry is reported as
-   * unsupported instead of guessing a version for it.
-   */
-  private async readPluginVersions(catalogId: string): Promise<WorkbenchPluginVersions> {
-    const entry = this.findCatalogEntry(catalogId);
-    if (entry && (entry.installMethod !== "npm" || isGitSpec(entry.installSpec ?? ""))) {
-      throw new WorkbenchPublicError(
-        "workbench/unsupported",
-        `${entry.id} is not an npm package, so it has no published version list.`,
-      );
-    }
-    // An explicit package lookup is read-only and does not enroll it in the
-    // community directory. Installation still uses an exact previewed version.
-    const packageName = entry ? entry.packageName || entry.installSpec : catalogId;
-    if (!packageName || !isBareNpmPackageName(packageName)) {
-      throw new WorkbenchPublicError(
-        "workbench/invalid-input",
-        `Use an npm package name without a URL or version: ${catalogId}.`,
-      );
-    }
-    const published = await listNpmPackageVersions(packageName, { fetchImpl: this.ports.fetchImpl });
-    return {
-      versions: published.versions,
-      latest: published.latest,
-      packageName: published.packageName,
-    };
-  }
-
   private async updateSettings(
     settings: WorkbenchHomeSettings,
     ctx: WorkbenchJobContext,
@@ -290,53 +197,6 @@ export class WorkbenchProductService {
     recordProductResult(ctx, outcome);
     return outcome;
   }
-
-  private async refreshCatalog(url: string | undefined, ctx: WorkbenchJobContext): Promise<WorkbenchProductOutcome> {
-    const { settings } = this.readSettings();
-    const target = url === undefined ? settings.catalogUrl : requireCatalogUrl(url);
-    const snapshot = await loadPluginCatalog(this.ports.home, {
-      url: target || undefined,
-      refresh: true,
-      fetchImpl: this.ports.fetchImpl,
-    });
-    const outcome: WorkbenchProductOutcome = { kind: "catalog.refresh", count: snapshot.entries.length };
-    recordProductResult(ctx, outcome);
-    return outcome;
-  }
-
-  private async download(
-    command: Extract<WorkbenchProductCommand, { kind: "plugin.download" }>,
-    ctx: WorkbenchJobContext,
-  ): Promise<WorkbenchProductOutcome> {
-    assertSafeDownloadRequest(command);
-    readLibraryOrThrow(this.ports.home);
-    const entry = await downloadPlugin(
-      this.ports.home,
-      { catalogId: command.catalogId, spec: command.spec, version: command.version },
-      { fetchImpl: this.ports.fetchImpl, packGit: this.ports.packGit, signal: ctx.signal },
-    );
-    const item = this.publicItem(entry);
-    const outcome: WorkbenchProductOutcome = { kind: "plugin.download", item };
-    recordProductResult(ctx, outcome);
-    return outcome;
-  }
-
-  private async removeLibrary(libraryId: string, ctx: WorkbenchJobContext): Promise<WorkbenchProductOutcome> {
-    if (!libraryId.trim()) throw new Error("A library id is required.");
-    readLibraryOrThrow(this.ports.home);
-    const spaceIds = this.ports.listSpaces().map((space) => space.id);
-    await removeDownloadedPlugin(this.ports.home, libraryId, spaceIds);
-    const outcome: WorkbenchProductOutcome = { kind: "plugin.library.remove", libraryId };
-    recordProductResult(ctx, outcome);
-    return outcome;
-  }
-
-  private publicItem(entry: PluginLibraryEntry): WorkbenchLibraryItem {
-    const spaceIds = this.ports.listSpaces().map((space) => space.id);
-    const installed = listAllProfilePlugins(this.ports.home, spaceIds);
-    return publicLibraryItem(entry, spacesUsingPlugin(this.ports.home, installed, entry));
-  }
-
 }
 
 function recordProductResult(
@@ -345,133 +205,6 @@ function recordProductResult(
   spaceId?: string,
 ): void {
   ctx.result(spaceId ? { spaceId, product: outcome } : { product: outcome });
-}
-
-function publicLibraryItem(entry: PluginLibraryEntry, installedIn: string[]): WorkbenchLibraryItem {
-  return {
-    id: entry.id,
-    packageName: entry.packageName,
-    title: entry.title,
-    version: parseNpmNameAndVersion(entry.spec)?.version ?? null,
-    source: entry.source,
-    downloadedAt: entry.downloadedAt,
-    installedIn,
-  };
-}
-
-export function readLibraryOrThrow(home: string): PluginLibraryEntry[] {
-  const path = pluginLibraryPath(home);
-  if (!existsSync(path)) return [];
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (error) {
-    throw new Error(
-      `Plugin library could not be read. Original bytes were left unchanged: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new Error("Plugin library JSON is invalid. Original bytes were left unchanged.");
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Plugin library JSON is invalid. Original bytes were left unchanged.");
-  }
-  const row = parsed as { schemaVersion?: unknown; plugins?: unknown };
-  if (row.schemaVersion !== undefined && row.schemaVersion !== PLUGIN_LIBRARY_SCHEMA_VERSION) {
-    throw new Error(
-      `Unsupported plugin library schema ${String(row.schemaVersion)}. Original bytes were left unchanged.`,
-    );
-  }
-  if (!Array.isArray(row.plugins)) {
-    throw new Error("Plugin library JSON is invalid. Original bytes were left unchanged.");
-  }
-  const unique = new Map<string, PluginLibraryEntry>();
-  row.plugins.forEach((item, index) => {
-    const entry = parseLibraryEntryOrThrow(item, index);
-    if (unique.has(entry.id)) {
-      throw new Error(`Plugin library has a duplicate id ${entry.id}. Original bytes were left unchanged.`);
-    }
-    unique.set(entry.id, entry);
-  });
-  return [...unique.values()];
-}
-
-function parseLibraryEntryOrThrow(value: unknown, index: number): PluginLibraryEntry {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`Plugin library entry ${index} is invalid. Original bytes were left unchanged.`);
-  }
-  const row = value as Record<string, unknown>;
-  const id = requireLibraryString(row, "id", index).toLowerCase();
-  const spec = requireLibraryString(row, "spec", index);
-  const packageName = requireLibraryString(row, "packageName", index);
-  const title = optionalLibraryString(row, "title", index) || packageName;
-  const catalogId = optionalLibraryString(row, "catalogId", index)?.toLowerCase();
-  const tarball = optionalLibraryString(row, "tarball", index)?.replaceAll("\\", "/");
-  const downloadedAt = optionalLibraryString(row, "downloadedAt", index) || new Date(0).toISOString();
-  let source: PluginLibrarySource = "manual";
-  if (Object.prototype.hasOwnProperty.call(row, "source") && row.source !== undefined) {
-    if (typeof row.source !== "string" || !LIBRARY_SOURCES.has(row.source as PluginLibrarySource)) {
-      throw new Error(`Plugin library entry ${index} has an invalid source. Original bytes were left unchanged.`);
-    }
-    source = row.source as PluginLibrarySource;
-  }
-  assertLibraryPublicField(id, "id", index);
-  assertLibraryPublicField(spec, "spec", index);
-  assertLibraryPublicField(packageName, "packageName", index);
-  assertLibraryPublicField(title, "title", index);
-  if (tarball) assertLibraryTarball(tarball, index);
-  return {
-    id,
-    spec,
-    packageName,
-    title,
-    catalogId,
-    tarball,
-    source,
-    downloadedAt,
-  };
-}
-
-function requireLibraryString(row: Record<string, unknown>, field: string, index: number): string {
-  const value = row[field];
-  if (typeof value !== "string" || !value.trim()) {
-    throw new Error(`Plugin library entry ${index} is missing ${field}. Original bytes were left unchanged.`);
-  }
-  return value.trim();
-}
-
-function optionalLibraryString(row: Record<string, unknown>, field: string, index: number): string | undefined {
-  if (!Object.prototype.hasOwnProperty.call(row, field) || row[field] === undefined) return undefined;
-  if (typeof row[field] !== "string" || !(row[field] as string).trim()) {
-    throw new Error(`Plugin library entry ${index} has an invalid ${field}. Original bytes were left unchanged.`);
-  }
-  return (row[field] as string).trim();
-}
-
-function assertLibraryPublicField(value: string, field: string, index: number): void {
-  if (
-    /:\/\//.test(value) ||
-    /\/\/[^/\s]*@/.test(value) ||
-    value.startsWith("file:") ||
-    value.startsWith("/") ||
-    /^[A-Za-z]:/.test(value) ||
-    value.includes("\\")
-  ) {
-    throw new Error(`Plugin library entry ${index} ${field} is not allowed. Original bytes were left unchanged.`);
-  }
-  assertShareSecretFree([{ name: `plugin-library.${field}`, data: value }]);
-}
-
-function assertLibraryTarball(tarball: string, index: number): void {
-  if (tarball.includes("..") || tarball.startsWith("/") || /^[A-Za-z]:/.test(tarball) || /:\/\//.test(tarball)) {
-    throw new Error(`Plugin library entry ${index} tarball is not allowed. Original bytes were left unchanged.`);
-  }
-  assertShareSecretFree([{ name: "plugin-library.tarball", data: tarball }]);
 }
 
 export function readSettingsRecord(home: string): { raw: Record<string, unknown>; missing: boolean } {
@@ -592,40 +325,4 @@ function requireCatalogUrl(value: unknown, _field = "catalogUrl"): string {
   }
   if (parsed.protocol !== "https:") throw new Error("Catalog URL must be https.");
   return trimmed;
-}
-
-function assertSafeDownloadRequest(command: Extract<WorkbenchProductCommand, { kind: "plugin.download" }>): void {
-  if (!command.catalogId && !command.spec) {
-    throw new Error("A catalog id or plugin spec is required.");
-  }
-  if (command.version && !isExactRuntimeVersion(command.version)) {
-    throw new Error("Plugin download requires an exact version.");
-  }
-  if (command.spec) assertSafeDownloadSpec(command.spec);
-}
-
-function assertSafeDownloadSpec(spec: string): void {
-  const trimmed = spec.trim();
-  if (!trimmed) throw new Error("A plugin spec is required.");
-  if (/[;|&`$<>\s]/.test(trimmed)) {
-    throw new Error("Plugin download does not accept shell commands.");
-  }
-  if (isGitSpec(trimmed)) {
-    if (!isSafeSpec(trimmed)) throw new Error("That plugin spec is not allowed.");
-    return;
-  }
-  if (
-    isUnresolvedPluginAlias(trimmed) ||
-    /:\/\//.test(trimmed) ||
-    /\/\/[^/\s]*@/.test(trimmed) ||
-    (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !trimmed.startsWith("@"))
-  ) {
-    throw new Error("Plugin download does not accept URLs, credentials, or local paths.");
-  }
-  if (isAbsolute(trimmed) || trimmed.startsWith(".") || trimmed.includes("\\")) {
-    throw new Error("Plugin download does not accept URLs, credentials, or local paths.");
-  }
-  if (!isSafeSpec(trimmed) || (!isBareNpmPackageName(trimmed) && !parseNpmNameAndVersion(trimmed))) {
-    throw new Error("That plugin spec is not allowed.");
-  }
 }
