@@ -1,35 +1,20 @@
 import { isExactRuntimeVersion } from "../../../../shared/runtime";
 import { PROFILE_NAME_RE, type PackageSource } from "../../../../shared/types";
 import { assertNotRealHome } from "../../home/home-guard";
-import {
-  pluginAdd as defaultPluginAdd,
-  pluginRemove as defaultPluginRemove,
-  setSpacePlugin as defaultSetSpacePlugin,
-} from "../../products/plugin-ops";
 import { ProcessTerminationError } from "../../runtime/terminate-process";
 import { currentPackageSource } from "../../runtime/toolchain";
 import { WorkbenchJobAbortError, WorkbenchJobError, sanitizeJobText, type WorkbenchJobContext } from "../workbench-jobs";
 import type { WorkbenchMaintenancePorts } from "../workbench-maintenance-ports";
 import { WORKBENCH_MAINTENANCE_ERROR, type WorkbenchMaintenanceErrorCode } from "./constants";
 import { WorkbenchMaintenanceError } from "./errors";
-import type {
-  MaintenanceFetcher,
-  PluginMutator,
-  WorkbenchMaintenanceOptions,
-} from "./types";
-import { defaultFetcher } from "./npm-catalog";
+import type { WorkbenchMaintenanceOptions } from "./types";
 import { unique } from "./util";
 
 /**
- * Shared ports, clock, injected operations, and target helpers used by the
- * maintenance collaborators.
+ * Shared ports, clock, and target helpers used by the maintenance collaborators.
  */
 export class MaintenanceContext {
   readonly now: () => Date;
-  readonly fetchImpl: MaintenanceFetcher;
-  readonly pluginAddImpl: PluginMutator;
-  readonly pluginRemoveImpl: PluginMutator;
-  readonly setSpacePluginImpl: typeof defaultSetSpacePlugin;
   readonly source: () => PackageSource;
   private readonly logImpl?: (message: string, error?: unknown) => void;
 
@@ -39,10 +24,6 @@ export class MaintenanceContext {
   ) {
     assertNotRealHome(ports.home);
     this.now = options.now ?? (() => new Date());
-    this.fetchImpl = options.fetch ?? defaultFetcher;
-    this.pluginAddImpl = options.pluginAdd ?? defaultPluginAdd;
-    this.pluginRemoveImpl = options.pluginRemove ?? defaultPluginRemove;
-    this.setSpacePluginImpl = options.setSpacePlugin ?? defaultSetSpacePlugin;
     this.source = () => {
       const configured = options.packageSource;
       if (typeof configured === "function") return configured();
@@ -83,18 +64,6 @@ export class MaintenanceContext {
       const status = this.ports.statusOf(id);
       return status === "running" || status === "starting";
     });
-  }
-
-  assertPluginTargetsReady(spaceIds: string[]): void {
-    for (const id of spaceIds) {
-      const status = this.ports.statusOf(id);
-      if (status !== "running" && status !== "stopped" && status !== "crashed") {
-        throw new WorkbenchMaintenanceError(
-          "workbench/conflict",
-          `The workspace ${id} is ${status}; wait for the transition to settle before changing plugins.`,
-        );
-      }
-    }
   }
 
   targetSpace(spaceId: string, allowManager: boolean): string {
