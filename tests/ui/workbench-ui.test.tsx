@@ -50,52 +50,65 @@ function space(partial: Partial<WorkbenchSpace> & Pick<WorkbenchSpace, "id">): W
 
 function minimalState(): WorkbenchState {
   return {
-    authority: "owner",
+    protocolVersion: 2,
     serviceEpoch: "a".repeat(64),
-    stateRevision: "b".repeat(64),
+    revision: "b".repeat(64),
+    availability: "ready",
+    role: "manager",
+    managerId: "hub",
+    owner: { kind: "web", since: "2026-12-08T00:00:00.000Z" },
     writable: true,
+    mode: "verified-full",
+    dshVersion: "0.2.2-rc.5",
     maintenance: false,
-    blocked: false,
     reasons: [],
     spaces: [
       space({ id: "hub", displayName: "Hub", isHost: true, status: "running" }),
       space({ id: "alpha", displayName: "Alpha", status: "running" }),
       space({ id: "beta", displayName: "Beta", status: "stopped" }),
     ],
-    activeJobs: [],
-    recentJobs: [],
+    jobs: [],
   };
 }
 
 test("view-session validates loopback origins and authorized entry paths", () => {
+  const epoch = "a".repeat(64);
   assert.equal(isCleanLoopbackOrigin("http://127.0.0.1:4100"), true);
   assert.equal(isCleanLoopbackOrigin("http://[::1]:4100"), true);
   assert.equal(isCleanLoopbackOrigin("http://example.com:4100"), false);
   assert.equal(isCleanLoopbackOrigin("http://127.0.0.1:4100/path"), false);
-  assert.equal(isTrustedOrigin("http://127.0.0.1:4100", "http://127.0.0.1:4100"), true);
-  assert.equal(isTrustedOrigin("http://127.0.0.1:4100", "http://127.0.0.1:4101"), false);
-  const src = authorizedViewSrc("http://127.0.0.1:4100", "/_dsh_spaces/entry/token123");
-  assert.equal(src, "http://127.0.0.1:4100/_dsh_spaces/entry/token123");
+  assert.equal(isTrustedOrigin("http://127.0.0.1:4100"), true);
+  assert.equal(isTrustedOrigin("https://example.com"), false);
+  const src = authorizedViewSrc({
+    serviceEpoch: epoch,
+    spaceId: "alpha",
+    generation: 1,
+    origin: "http://127.0.0.1:4101",
+    entryOrigin: "http://127.0.0.1:4100",
+    entryPath: "/_dsh_spaces/entry/token123",
+    channel: "ch-1",
+  });
+  assert.equal(src, `http://127.0.0.1:4100/_dsh_spaces/entry/token123?epoch=${epoch}`);
 });
 
 test("icons, persistence, error localization, and poll backoff stay within bounds", () => {
   assert.equal(validateWorkbenchIcon("box"), null);
   assert.ok(validateWorkbenchIcon("javascript:alert(1)"));
   const storage = memoryStorage();
-  const data = { locale: "zh" as const, theme: "dark" as const };
+  const data = { selectedId: null, locale: "zh" as const, theme: "dark" as const };
   assert.equal(persistLooksSafe(JSON.stringify(data)), true);
   writePersist(storage, data);
   assert.equal(readPersist(storage).locale, "zh");
   assert.ok(localizeError("zh", { code: "workbench/unavailable" }).length > 0);
-  assert.ok(pollDelayMs(0) > 0);
-  assert.ok(pollDelayMs(5) >= pollDelayMs(0));
+  assert.equal(pollDelayMs(true, false), 500);
+  assert.equal(pollDelayMs(false, true), 4000);
 });
 
 test("WorkbenchController boots from state stream and WorkbenchView renders spaces", async () => {
   const initial = minimalState();
   const api: WorkbenchClientApi = {
     state: async () => initial,
-    events: stateEventsFromState(async () => initial),
+    stateEvents: stateEventsFromState(async () => initial),
     detail: async () => {
       throw Object.assign(new Error("unused"), { code: "workbench/unavailable" });
     },
