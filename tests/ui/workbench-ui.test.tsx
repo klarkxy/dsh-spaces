@@ -74,7 +74,7 @@ function minimalState(): WorkbenchState {
 test("view-session validates loopback origins and authorized entry paths", () => {
   const epoch = "a".repeat(64);
   assert.equal(isCleanLoopbackOrigin("http://127.0.0.1:4100"), true);
-  assert.equal(isCleanLoopbackOrigin("http://[::1]:4100"), true);
+  assert.equal(isCleanLoopbackOrigin("http://[::1]:4100"), false);
   assert.equal(isCleanLoopbackOrigin("http://example.com:4100"), false);
   assert.equal(isCleanLoopbackOrigin("http://127.0.0.1:4100/path"), false);
   assert.equal(isTrustedOrigin("http://127.0.0.1:4100"), true);
@@ -106,12 +106,16 @@ test("icons, persistence, error localization, and poll backoff stay within bound
 
 test("WorkbenchController boots from state stream and WorkbenchView renders spaces", async () => {
   const initial = minimalState();
+  const timerEnv = {
+    setTimeout: (() => 0) as unknown as WorkbenchEnv["setTimeout"],
+    clearTimeout: () => undefined,
+  };
   const api: WorkbenchClientApi = {
     state: async () => initial,
     startupStatus: async () => {
       throw Object.assign(new Error("unused"), { code: "workbench/unavailable" });
     },
-    stateEvents: stateEventsFromState(async () => initial),
+    stateEvents: stateEventsFromState(async () => initial, timerEnv),
     detail: async () => {
       throw Object.assign(new Error("unused"), { code: "workbench/unavailable" });
     },
@@ -140,8 +144,7 @@ test("WorkbenchController boots from state stream and WorkbenchView renders spac
   const controller = new WorkbenchController(api, {
     storage: memoryStorage(),
     disableAutoRestore: true,
-    setTimeout: (() => 0) as unknown as WorkbenchEnv["setTimeout"],
-    clearTimeout: () => undefined,
+    ...timerEnv,
   });
   controller.start();
   await flush();
