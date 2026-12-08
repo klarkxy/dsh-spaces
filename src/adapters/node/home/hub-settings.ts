@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
   DEFAULT_HUB_SETTINGS,
@@ -11,6 +11,18 @@ import {
 import { t } from "../../../shared/i18n";
 import { atomicWrite } from "../atomic";
 import { assertNotRealHome } from "./home-guard";
+
+const MAX_SETTINGS_CACHE_ENTRIES = 32;
+const settingsCache = new Map<string, { key: string; value: HubSettings }>();
+
+function statKey(path: string): string | null {
+  try {
+    const st = statSync(path);
+    return `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
+  } catch {
+    return null;
+  }
+}
 
 function parsePackageSource(value: unknown): PackageSource {
   if (value === "china" || value === "official") return value;
@@ -46,12 +58,20 @@ export function settingsPath(dshHome: string): string {
 export function readSettings(dshHome: string): HubSettings {
   assertNotRealHome(dshHome);
   const path = settingsPath(dshHome);
-  if (!existsSync(path)) return { ...DEFAULT_HUB_SETTINGS };
+  const key = statKey(path);
+  if (!key) {
+    settingsCache.delete(path);
+    return { ...DEFAULT_HUB_SETTINGS };
+  }
+  const hit = settingsCache.get(path);
+  if (hit && hit.key === key) {
+    return { ...hit.value };
+  }
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<HubSettings>;
     const portStart = Number(parsed.portStart) || DEFAULT_HUB_SETTINGS.portStart;
     const portEnd = Number(parsed.portEnd) || DEFAULT_HUB_SETTINGS.portEnd;
-    return {
+    const value: HubSettings = {
       portStart,
       portEnd: portEnd >= portStart ? portEnd : portStart,
       packageSource: parsePackageSource(parsed.packageSource),
@@ -60,7 +80,11 @@ export function readSettings(dshHome: string): HubSettings {
       catalogUrl: parseCatalogUrl(parsed.catalogUrl),
       restoreRunningSpacesOnLaunch: parsed.restoreRunningSpacesOnLaunch !== false,
     };
+    if (settingsCache.size >= MAX_SETTINGS_CACHE_ENTRIES) settingsCache.clear();
+    settingsCache.set(path, { key, value });
+    return { ...value };
   } catch {
+    settingsCache.delete(path);
     return { ...DEFAULT_HUB_SETTINGS };
   }
 }
@@ -82,6 +106,8 @@ export function writeSettings(dshHome: string, settings: HubSettings): HubSettin
     catalogUrl: parseCatalogUrl(settings.catalogUrl),
     restoreRunningSpacesOnLaunch: settings.restoreRunningSpacesOnLaunch !== false,
   };
-  atomicWrite(settingsPath(dshHome), `${JSON.stringify(next, null, 2)}\n`);
+  const path = settingsPath(dshHome);
+  settingsCache.delete(path);
+  atomicWrite(path, `${JSON.stringify(next, null, 2)}\n`);
   return next;
 }
