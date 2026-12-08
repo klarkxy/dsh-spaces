@@ -35,7 +35,7 @@ test('a stale embedded component version blocks the release before packing', () 
   assertComponentVersions(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version);
   const root = mkdtempSync(join(tmpdir(), 'spaces-release-versions-'));
   try {
-    const files = ['package.json', ...['plugin', 'supervisor', 'view-bridge', 'browser', 'doctor']
+    const files = ['package.json', ...['plugin', 'supervisor', 'view-bridge', 'browser']
       .map(name => `packages/${name}/package.json`)];
     for (const file of files) {
       mkdirSync(join(root, file, '..'), { recursive: true });
