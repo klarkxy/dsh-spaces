@@ -1,5 +1,5 @@
 import { lstatSync, removeTreeNoFollow } from "../../../shared/node/filesystem";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { t } from "../../../shared/i18n";
 import { SPACE_ID_RE, type ProfileRecord, type SpaceMeta, type SpacesFile } from "../../../shared/types";
@@ -17,7 +17,19 @@ import {
 import { atomicWrite } from "../atomic";
 import { assertNotRealHome } from "../home/home-guard";
 
+function statKey(path: string): string | null {
+  try {
+    const st = statSync(path);
+    return `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
+  } catch {
+    return null;
+  }
+}
+
 export class ProfileRegistry {
+  private spacesCache: { key: string; value: SpacesFile } | null = null;
+  private readonly webAppCache = new Map<string, { key: string; value: boolean }>();
+
   constructor(private readonly dshHome: string, options: { allowRealHome?: boolean } = {}) {
     if (!options.allowRealHome) assertNotRealHome(dshHome);
   }
@@ -34,22 +46,34 @@ export class ProfileRegistry {
     return join(this.dshHome, "hub", name);
   }
 
-  readSpaces(): SpacesFile {
+  private readSpacesCached(): SpacesFile {
     const path = this.spacesPath();
-    if (!existsSync(path)) {
+    const key = statKey(path);
+    if (!key) {
+      this.spacesCache = null;
       return emptySpacesFile();
     }
-    return normalizeSpacesFile(JSON.parse(readFileSync(path, "utf8")) as SpacesFile);
+    if (this.spacesCache && this.spacesCache.key === key) {
+      return this.spacesCache.value;
+    }
+    const parsed = normalizeSpacesFile(JSON.parse(readFileSync(path, "utf8")) as SpacesFile);
+    this.spacesCache = { key, value: parsed };
+    return parsed;
+  }
+
+  readSpaces(): SpacesFile {
+    return structuredClone(this.readSpacesCached());
   }
 
   writeSpaces(file: SpacesFile): void {
+    this.spacesCache = null;
     atomicWrite(this.spacesPath(), `${JSON.stringify(file, null, 2)}\n`);
   }
 
   /** Registered spaces only: a space exists iff hub/spaces.json registered it at creation. */
   scan(): ProfileRecord[] {
     const dir = this.profilesDir();
-    const spaces = this.readSpaces();
+    const spaces = this.readSpacesCached();
     const records: ProfileRecord[] = [];
     for (const [name, meta] of Object.entries(spaces.meta)) {
       if (!SPACE_ID_RE.test(name) || typeof meta.createdAt !== "string" || !meta.createdAt) continue;
@@ -63,7 +87,7 @@ export class ProfileRegistry {
         name,
         path,
         hasWebApp: this.hasWebApp(path),
-        meta,
+        meta: { ...meta },
         status: "stopped",
       });
     }
@@ -108,6 +132,7 @@ export class ProfileRegistry {
       throw new Error(t("errors.refuseDeleteWebProfile"));
     }
     const dir = join(this.profilesDir(), name);
+    this.webAppCache.delete(join(dir, "package.json"));
     if (existsSync(dir)) {
       removeTreeNoFollow(dir);
     }
@@ -126,10 +151,19 @@ export class ProfileRegistry {
 
   hasWebApp(profilePath: string): boolean {
     const pkgPath = join(profilePath, "package.json");
-    if (!existsSync(pkgPath)) return false;
+    const key = statKey(pkgPath);
+    if (!key) {
+      this.webAppCache.delete(pkgPath);
+      return false;
+    }
+    const hit = this.webAppCache.get(pkgPath);
+    if (hit && hit.key === key) return hit.value;
     try {
-      return packageHasWebApp(JSON.parse(readFileSync(pkgPath, "utf8")));
+      const value = packageHasWebApp(JSON.parse(readFileSync(pkgPath, "utf8")));
+      this.webAppCache.set(pkgPath, { key, value });
+      return value;
     } catch {
+      this.webAppCache.delete(pkgPath);
       return false;
     }
   }
