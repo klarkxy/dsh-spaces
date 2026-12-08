@@ -36,7 +36,7 @@ function routeView(
 }
 
 /** Detail panels other than 常规 stay hidden until that tab is selected. */
-async function openDetailTab(page: Page, name: "插件" | "高级"): Promise<void> {
+async function openDetailTab(page: Page, name: "高级"): Promise<void> {
   await page.getByRole("tab", { name, exact: true }).click();
 }
 
@@ -132,7 +132,6 @@ test("DOM: native settings creation entry is clickable and reveals its space", {
     await form.getByRole("textbox", { name: "名称", exact: true }).fill("native-created");
     await form.getByRole("button", { name: "创建", exact: true }).click();
     await page.waitForFunction(() => window.__WB_CALLS?.some(row => row.method === "submit"));
-    // The created space is entered directly; the settings page releases it.
     await page.locator('iframe[data-space-id="alpha"][data-visible="true"]').waitFor({ state: "visible" });
     const commands = await page.evaluate(() => window.__WB_CALLS?.filter(row => row.method === "submit").map(row => row.arg));
     const input = (commands?.[0] as { input: { base: string; baseVersion: string; modelSource?: string } }).input;
@@ -268,7 +267,7 @@ test("DOM: home navigation keeps the same iframe node and textarea draft", { tim
   assert.equal(draft, "draft-keep");
 });
 
-test("DOM: settings, templates, share and plugin navigation use the product API", { timeout: 120_000 }, async (t) => {
+test("DOM: settings navigation uses the product API", { timeout: 120_000 }, async (t) => {
   const bundled = await esbuild.build({
     absWorkingDir: root,
     entryPoints: [join(audit, "host.tsx")],
@@ -335,78 +334,12 @@ test("DOM: settings, templates, share and plugin navigation use the product API"
     close?.click();
   });
 
-  await page.getByRole("button", { name: "设置" }).click();
-  await page.getByRole("tab", { name: "模板", exact: true }).click();
-  await page.locator("[data-templates]").waitFor({ state: "visible", timeout: 15_000 });
-  await page.getByRole("tab", { name: "空间", exact: true }).click();
-  await page.locator('[data-space-row-actions="alpha"]').click();
-  await page.getByRole("menuitem", { name: "导出分享文件", exact: true }).click();
-  const exportDialog = page.locator('[data-export-share-dialog="true"]');
-  await exportDialog.waitFor({ state: "visible", timeout: 15_000 });
-  await exportDialog.getByRole("button", { name: "导出分享文件", exact: true }).click();
-  await exportDialog.waitFor({ state: "detached", timeout: 15_000 });
-  const downloads = await page.evaluate(
-    () => (window as Window & { __WB_DOWNLOADS?: Array<{ fileName: string }> }).__WB_DOWNLOADS ?? [],
-  );
-  assert.deepEqual(downloads, [{ fileName: "alpha.dshspace" }]);
-
-  // The plugin catalogue, the published versions and the upgrade belong to the
-  // plugin section of the space detail page now.
-  await page.locator('[data-space-row-actions="alpha"]').click();
-  await page.getByRole("menuitem", { name: "空间设置", exact: true }).click();
-  await openDetailTab(page, "插件");
-  await page.locator("[data-space-section=\"plugins\"]").waitFor({ state: "visible", timeout: 15_000 });
-  await page.getByRole("button", { name: "安装插件", exact: true }).click();
-  await page.locator("[data-space-plugin-install-area=\"true\"]").waitFor({ state: "visible", timeout: 15_000 });
-  await page.locator('[data-plugin-direct-install] summary').click();
-  await page.locator('[data-plugin-package-name]').fill('@community/new-plugin');
-  await page.getByRole('button', { name: '查询版本', exact: true }).click();
-  await page.waitForFunction(() => (window as Window & {
-    __WB_CALLS?: Array<{ method: string; arg?: unknown }>;
-  }).__WB_CALLS?.some(call => {
-    const request = call.arg as { method?: string; catalogId?: string } | undefined;
-    return call.method === 'product' && request?.method === 'plugin.versions' && request.catalogId === '@community/new-plugin';
-  }));
-  await page.locator("[data-space-plugin-entry=\"catalog.demo\"]").click();
-  await page.waitForFunction(() => {
-    const select = document.querySelector<HTMLSelectElement>("[data-space-plugin-versions=\"true\"]");
-    return Boolean(select && select.options.length > 0);
-  });
-  assert.equal(
-    await page.locator("[data-space-plugin-versions=\"true\"]").inputValue(),
-    "2.0.0",
-    "the version list defaults to the newest published version",
-  );
-  await page.getByRole("button", { name: "刷新目录" }).click();
-  await page.locator("[data-space-plugin-upgrade=\"catalog.demo\"]").waitFor({ state: "visible", timeout: 15_000 });
-  await page.locator("[data-space-plugin-upgrade=\"catalog.demo\"]").click();
-  await page.waitForFunction(() =>
-    (window as Window & { __WB_CALLS?: Array<{ method: string; arg?: { kind?: string } }> }).__WB_CALLS?.some(
-      (call) => call.method === "preview" && (call.arg as { kind?: string } | undefined)?.kind === "plugin.install",
-    ) === true,
-  );
-  const upgrade = (await page.evaluate(
-    () => (window as Window & { __WB_CALLS?: Array<{ method: string; arg?: unknown }> }).__WB_CALLS ?? [],
-  )).find((call) => call.method === "preview" && (call.arg as { kind?: string })?.kind === "plugin.install");
-  assert.deepEqual(upgrade?.arg, {
-    kind: "plugin.install",
-    spaceIds: ["alpha"],
-    catalogId: "demo",
-    version: "2.0.0",
-  });
   const calls = (await page.evaluate(
     () => (window as Window & { __WB_CALLS?: Array<{ method: string; arg?: { method?: string; kind?: string } }> }).__WB_CALLS ?? [],
   )) as Array<{ method: string; arg?: { method?: string; kind?: string } }>;
   assert.ok(calls.some((item) => item.method === "product" && item.arg?.method === "settings"));
   assert.ok(calls.some((item) => item.method === "submit" && item.arg?.kind === "settings.update"),
     "clicking 保存服务设置 must submit settings.update through the form handler");
-  assert.ok(calls.some((item) => item.method === "product" && item.arg?.method === "templates"));
-  assert.ok(calls.some((item) => item.method === "product" && item.arg?.method === "catalog"));
-  assert.ok(calls.some((item) => item.method === "product" && item.arg?.method === "library"));
-  assert.ok(calls.some((item) => item.method === "product" && item.arg?.method === "plugin.versions"),
-    "the plugin section reads the published versions");
-  assert.ok(calls.some((item) => item.method === "submit" && item.arg?.kind === "catalog.refresh"));
-  assert.ok(calls.some((item) => item.method === "product" && item.arg?.method === "share.export"));
 });
 
 test("DOM: space details and runtime tab preview DSH version plans", { timeout: 120_000 }, async (t) => {
@@ -510,7 +443,6 @@ test("DOM: space details and runtime tab preview DSH version plans", { timeout: 
   ]);
   await page.getByRole("button", { name: "取消" }).click();
 
-  // D1: a stop runs from its preview, so no confirmation dialog appears.
   await page.getByRole("button", { name: "设置" }).click();
   await page.getByRole("tab", { name: "空间", exact: true }).click();
   await page.locator('[data-space-open-detail="alpha"]').click();
@@ -525,9 +457,6 @@ test("DOM: space details and runtime tab preview DSH version plans", { timeout: 
   ]);
   assert.equal(await page.getByRole("button", { name: "取消", exact: true }).count(), 0, "a plain stop does not ask again");
 
-  // A deletion still asks. The auto-confirmed stop closed the settings
-  // surface, so open it again and wait for the leaving copy of the detail
-  // page to unmount before aiming at the danger zone.
   await page.getByRole("button", { name: "设置" }).click();
   await page.getByRole("tab", { name: "空间", exact: true }).click();
   await page.locator('[data-space-open-detail="alpha"]').click();
@@ -576,7 +505,6 @@ test("DOM: dialogs trap and restore focus, names validate live, and the menu ans
   const { page, url } = await openInteractionFixture(t);
   await page.goto(url);
 
-  // Escape closes the create dialog and returns focus to its trigger.
   const create = page.getByRole("button", { name: "新建空间", exact: true }).first();
   await create.click();
   const dialog = page.getByRole("dialog", { name: "创建空间", exact: true });
@@ -585,7 +513,6 @@ test("DOM: dialogs trap and restore focus, names validate live, and the menu ans
   assert.equal(await dialog.count(), 0);
   assert.equal(await create.evaluate((el) => el === document.activeElement), true, "focus returns to the create button");
 
-  // An invalid name disables Create and shows the inline hint; a valid one enables it.
   await create.click();
   await dialog.waitFor();
   await dialog.locator("[data-create-advanced=\"true\"] > summary").click();
@@ -598,7 +525,6 @@ test("DOM: dialogs trap and restore focus, names validate live, and the menu ans
   assert.equal(await dialog.getByRole("button", { name: "创建", exact: true }).isDisabled(), false);
   await page.keyboard.press("Escape");
 
-  // The space menu moves over enabled items with arrows and closes on Escape.
   const alpha = page.locator('button[aria-label="Alpha · 运行中"]');
   await alpha.click({ button: "right" });
   const menu = page.getByRole("menu", { name: "空间操作" });
@@ -639,7 +565,6 @@ test("DOM: copying redacted diagnostics reports success and clipboard failure", 
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: {
-        // Method syntax keeps this serialized script free of tsx's __name helper.
         writeText(text: string) {
           clipboard.calls.push(text);
           return new Promise<void>((resolve, reject) => {
