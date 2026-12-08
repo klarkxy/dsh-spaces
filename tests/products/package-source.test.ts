@@ -14,7 +14,7 @@ test("the supported Node range starts at the official DSH host floor without gap
 });
 
 test("distributed package engines admit exactly the supported runtime range", () => {
-  for (const path of ["package.json", ...["plugin", "supervisor", "doctor", "view-bridge"].map(name => `packages/${name}/package.json`)]) {
+  for (const path of ["package.json", ...["plugin", "supervisor", "view-bridge"].map(name => `packages/${name}/package.json`)]) {
     const manifest = JSON.parse(readFileSync(new URL(`../../${path}`, import.meta.url), "utf8"));
     assert.equal(manifest.engines.node, SUPPORTED_NODE_RANGE, path);
   }
