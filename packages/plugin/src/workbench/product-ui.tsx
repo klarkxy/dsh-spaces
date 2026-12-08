@@ -1,24 +1,15 @@
 /**
- * The product surfaces of the workbench: the settings of the Home, the plugin
- * catalogue, the templates and the share and import flow.
- *
- * The product flow is a sequence of steps. Every step slides into place, the
- * preview of an import scales in and the outcome of a finished step moves into
- * place as well. Failures are never part of an entrance animation: an alert
- * that reports a read, a write or an import that did not work stays readable
- * from the first frame.
+ * The product surfaces of the workbench: Home settings and space diagnostics.
  */
-import React, { useRef, type ReactElement } from "react";
+import React, { type ReactElement } from "react";
 import type { ThemePreference } from "../../../../src/shared/types";
-import type { SpaceImportResult, SpaceSharePreview } from "../../../../src/shared/space-share";
-import type { WorkbenchProductOutcome } from "../../../../src/shared/workbench-product";
+import type { SpaceImportResult } from "../../../../src/shared/space-share";
 import { formatDateTime, t, type WorkbenchLocale } from "./i18n";
 import { InlineErrors } from "./inline-error";
-import type { ImportPreviewState, WorkbenchController, WorkbenchUiState } from "./store";
+import type { WorkbenchController, WorkbenchUiState } from "./store";
 import { CopyButton } from "./view/shared";
-import { useModalDialog } from "./view/use-modal-dialog";
 import { LayoutIndicator, springSoft, StaggerItem, StaggerList } from "../../../../src/shared/ui/motion";
-import { PressableButton, VisibleScale, VisibleSlide } from "./feature-motion";
+import { PressableButton, VisibleSlide } from "./feature-motion";
 import { ACTIVE_JOB } from "./store/constants";
 
 export function ThemeSwitch({
@@ -181,124 +172,6 @@ export function HomeSettingsFields({
       ) : null}
     </section>
   );
-}
-
-export function ImportPreviewDialog({
-  locale,
-  preview,
-  importName,
-  importDisplayName,
-  busy,
-  error,
-  onName,
-  onDisplayName,
-  onCancel,
-  onConfirm,
-}: {
-  locale: WorkbenchLocale;
-  preview: ImportPreviewState;
-  importName: string;
-  importDisplayName: string;
-  busy: boolean;
-  error?: string | null;
-  onName: (value: string) => void;
-  onDisplayName: (value: string) => void;
-  onCancel: () => void;
-  onConfirm: () => void;
-}): ReactElement {
-  const panel = useRef<HTMLElement>(null);
-  const modal = useModalDialog(panel, { onCancel });
-  return (
-    <div className="dsh-wb-overlay">
-      <VisibleScale
-        as="div"
-        ref={panel}
-        className="dsh-wb-dialog wide dsh-wb-glass"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="dsh-wb-import-title"
-        onKeyDown={modal.onKeyDown}
-        data-import-preview="true"
-      >
-        <h2 id="dsh-wb-import-title" className="dsh-wb-title">{t(locale, "share.preview")}</h2>
-        <SharePreviewBody locale={locale} preview={preview.preview} fileName={preview.fileName} />
-        {error ? <p className="dsh-wb-alert" role="alert">{error}</p> : null}
-        <label className="dsh-wb-field">
-          {t(locale, "create.name")}
-          <input value={importName} onChange={(event) => onName(event.target.value)} autoComplete="off" />
-        </label>
-        <label className="dsh-wb-field">
-          {t(locale, "create.displayName")}
-          <input
-            value={importDisplayName}
-            onChange={(event) => onDisplayName(event.target.value)}
-            autoComplete="off"
-          />
-        </label>
-        <div className="dsh-wb-actions">
-          <PressableButton type="button" className="dsh-wb-btn" onClick={onCancel}>
-            {t(locale, "app.cancel")}
-          </PressableButton>
-          <PressableButton
-            
-            type="button"
-            className="dsh-wb-btn primary"
-            disabled={busy}
-            onClick={onConfirm}
-            data-import-confirm="true"
-          >
-            {t(locale, "share.confirmImport")}
-          </PressableButton>
-        </div>
-      </VisibleScale>
-    </div>
-  );
-}
-
-function SharePreviewBody({
-  locale,
-  preview,
-  fileName,
-}: {
-  locale: WorkbenchLocale;
-  preview: SpaceSharePreview;
-  fileName?: string;
-}): ReactElement {
-  return (
-    <>
-      {fileName ? <p>{fileName}</p> : null}
-      <p>
-        {preview.manifest.space.displayName}
-        {preview.hasConfig ? ` · ${t(locale, "share.hasConfig")}` : ""}
-      </p>
-      <ul>
-        {preview.plugins.map((plugin) => (
-          <li key={`${plugin.packageName}:${plugin.resolvedVersion ?? "unknown"}`}>
-            {plugin.packageName} @ {plugin.resolvedVersion ?? t(locale, "plugins.unknownVersion")} · {plugin.source}
-          </li>
-        ))}
-      </ul>
-      {preview.unknownSources.length > 0 ? (
-        <p className="dsh-wb-alert" role="alert">
-          {t(locale, "share.unknownSources")}: {preview.unknownSources.join(", ")}
-        </p>
-      ) : null}
-    </>
-  );
-}
-
-export function ProductOutcomeCard({
-  locale,
-  outcome,
-}: {
-  locale: WorkbenchLocale;
-  outcome: WorkbenchProductOutcome | null;
-}): ReactElement | null {
-  if (!outcome) return null;
-  if (outcome.kind !== "template.create" && outcome.kind !== "space.import") {
-    return null;
-  }
-  return <ImportResultCard locale={locale} result={outcome.import} />;
 }
 
 export function ImportResultCard({
