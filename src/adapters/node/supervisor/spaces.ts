@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { redactPublicReason } from "../../../shared/public-reason";
 import type { SpaceDetail } from "../../../shared/spaces-control";
@@ -34,6 +34,11 @@ export interface SupervisorSpacesHost {
  * registry reports the same failure the composition root reported before.
  */
 export class SupervisorSpaces {
+  private readonly pluginListCache = new Map<
+    string,
+    { mtimeMs: number; ctimeMs: number; size: number; ino: number; plugins: SpaceDetail["plugins"] }
+  >();
+
   constructor(private readonly host: SupervisorSpacesHost) {}
 
   listSpaces(): WorkbenchSpace[] {
@@ -156,15 +161,37 @@ export class SupervisorSpaces {
   }
 
   readPlugins(name: string): SpaceDetail["plugins"] {
+    const pkgPath = join(this.host.home, "profiles", name, "package.json");
     try {
-      const pkg = JSON.parse(readFileSync(join(this.host.home, "profiles", name, "package.json"), "utf8")) as {
+      const st = statSync(pkgPath);
+      const hit = this.pluginListCache.get(pkgPath);
+      if (
+        hit
+        && hit.mtimeMs === st.mtimeMs
+        && hit.ctimeMs === st.ctimeMs
+        && hit.size === st.size
+        && hit.ino === st.ino
+      ) {
+        return hit.plugins.map((entry) => ({ ...entry }));
+      }
+      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
         dependencies?: Record<string, string>;
       };
-      return Object.entries(pkg.dependencies ?? {}).map(([pluginName, version]) => ({
+      const plugins = Object.entries(pkg.dependencies ?? {}).map(([pluginName, version]) => ({
         name: pluginName,
         version: publicPluginVersion(version),
       }));
+      if (this.pluginListCache.size >= 64) this.pluginListCache.clear();
+      this.pluginListCache.set(pkgPath, {
+        mtimeMs: st.mtimeMs,
+        ctimeMs: st.ctimeMs,
+        size: st.size,
+        ino: st.ino,
+        plugins,
+      });
+      return plugins.map((entry) => ({ ...entry }));
     } catch {
+      this.pluginListCache.delete(pkgPath);
       return [];
     }
   }
