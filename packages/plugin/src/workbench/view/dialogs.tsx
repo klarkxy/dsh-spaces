@@ -1,20 +1,11 @@
 /**
  * The workbench overlays: plan, create, rename and icon dialogs.
- *
- * Every dialog sits on a glass backdrop that fades in and a panel that
- * scales in with a spring. The dialogs themselves are never removed with an
- * exit animation, so a closed dialog disappears in the same frame it was
- * dismissed.
- *
- * The space detail is not a dialog any more: it is a page inside the settings
- * surface (see `space-detail.tsx`).
  */
 
 import React, { useRef, useState, type FormEvent, type ReactElement } from "react";
 import { motion } from "motion/react";
 import type { WorkbenchPlan, WorkbenchPlanRequest, WorkbenchSpace } from "../../../../../src/shared/workbench";
 import { springSoft, VisibleScale } from "../../../../../src/shared/ui/motion";
-import { ImportPreviewDialog } from "../product-ui";
 import { formatDateTime, t, type WorkbenchLocale } from "../i18n";
 import { isSettingsOverlay, type WorkbenchController } from "../store";
 import type { WorkbenchViewProps } from "./shared";
@@ -22,13 +13,12 @@ import { SpaceMenu } from "./menu";
 import { SettingsDialog } from "./settings";
 import { avatarDataUrl } from "../../../../../src/shared/avatar-data-url";
 import { IconPicker, type IconPickState, type IconSelection } from "./icon-picker";
-import { CreateDialog, ExportShareDialog, SaveTemplateDialog } from "./create-dialog";
+import { CreateDialog } from "./create-dialog";
 import { useModalDialog } from "./use-modal-dialog";
 
 export { IconPicker } from "./icon-picker";
 export type { IconPickState, IconSelection } from "./icon-picker";
 
-/** Convert a library avatar and persist it; always unblocks when the update settles. */
 export async function commitAvatarIcon(options: {
   convert: () => Promise<string>;
   update: (icon: string) => void | Promise<void>;
@@ -53,7 +43,6 @@ export async function commitAvatarIcon(options: {
   }
 }
 
-/** The form variant of the spring entrance; the shared primitive only knows HTML attributes. */
 const MotionForm = motion.form;
 
 export function Overlays({ ui, controller, systemPage, requestServiceStop }: WorkbenchViewProps): ReactElement | null {
@@ -87,36 +76,6 @@ export function Overlays({ ui, controller, systemPage, requestServiceStop }: Wor
           error={ui.requestOrigin === "icon" ? ui.commandError : null}
         />
       )}
-      {ui.overlay?.type === "save-template" && (
-        <SaveTemplateDialog
-          ui={ui}
-          controller={controller}
-          spaceId={ui.overlay.spaceId}
-          error={ui.requestOrigin === "save-template" ? ui.commandError : null}
-        />
-      )}
-      {ui.overlay?.type === "export-share" && (
-        <ExportShareDialog
-          ui={ui}
-          controller={controller}
-          spaceId={ui.overlay.spaceId}
-          error={ui.requestOrigin === "export-share" ? ui.commandError : null}
-        />
-      )}
-      {ui.overlay?.type === "import" && ui.importPreview && (
-        <ImportPreviewDialog
-          locale={ui.locale}
-          preview={ui.importPreview}
-          importName={ui.importName}
-          importDisplayName={ui.importDisplayName}
-          busy={controller.isGlobalBusy() || ui.commandPending}
-          error={ui.requestOrigin === "import" ? ui.commandError : null}
-          onName={controller.setImportName}
-          onDisplayName={controller.setImportDisplayName}
-          onCancel={controller.closeImport}
-          onConfirm={controller.confirmImport}
-        />
-      )}
       {ui.overlay?.type === "menu" && (
         <SpaceMenu ui={ui} controller={controller} spaceId={ui.overlay.spaceId} x={ui.overlay.x} y={ui.overlay.y} />
       )}
@@ -126,7 +85,6 @@ export function Overlays({ ui, controller, systemPage, requestServiceStop }: Wor
       {ui.pendingPlan && (
         <PlanDialog locale={ui.locale} plan={ui.pendingPlan.plan} request={ui.pendingPlan.request} spaces={ui.state?.spaces ?? []} onCancel={controller.closePlan} onConfirm={controller.confirmPlan} />
       )}
-
     </>
   );
 }
@@ -156,7 +114,6 @@ function CreationFailedDialog({ locale, controller, jobId }: { locale: Workbench
   );
 }
 
-/** The plan kinds whose confirm button is destructive even when the server did not flag the plan. */
 const PLAN_DANGER_KINDS = new Set<string>(["space.delete", "plugin.remove", "runtime.remove"]);
 
 function PlanDialog({
@@ -177,7 +134,6 @@ function PlanDialog({
   const panel = useRef<HTMLElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const modal = useModalDialog(panel, { onCancel, initialFocus: cancelRef });
-  // Show display names; the id stays visible when it differs (ids are what the plan acts on).
   const named = (ids: string[]): string => ids.map((id) => {
     const name = spaces.find((space) => space.id === id)?.displayName;
     return name && name !== id ? `${name} (${id})` : id;
@@ -443,4 +399,3 @@ function IconDialog({
     </div>
   );
 }
-

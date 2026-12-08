@@ -1,17 +1,10 @@
 /**
  * The management surface: overview, spaces, backups and runtime.
- *
- * The lists stagger in. Failure reasons never do: an alert or a notice is
- * rendered in its visible end state, and only decorative rows are delayed.
- *
- * The space detail page and the space template page are rendered here as
- * well: they are the destinations of the spaces and the templates tabs.
  */
 
 import React, { type ReactElement } from "react";
 import type { WorkbenchSpace } from "../../../../../src/shared/workbench";
 import { StaggerItem, springSoft } from "../../../../../src/shared/ui/motion";
-import { SpaceTemplatesPage } from "../templates/page";
 import { SpaceGlyph } from "../space-glyph";
 import { EmptyState } from "../empty-state";
 import { InlineErrors } from "../inline-error";
@@ -36,23 +29,10 @@ export function ManagementContent({ ui, controller, requestServiceStop }: Workbe
       {ui.settingsTab === "plugins" && (ui.detailSpaceId
         ? <SpaceDetailPage ui={ui} controller={controller} spaceId={ui.detailSpaceId} />
         : <SpacesTab ui={ui} controller={controller} />)}
-      {ui.settingsTab === "templates" ? (
-        <SpaceTemplatesPage ui={ui} controller={controller} />
-      ) : null}
     </>
   );
 }
 
-/**
- * Global status lines.
- *
- * Alerts, notices and read errors are rendered without an entrance: a
- * failure has to be readable the moment it appears.
- *
- * A failure that belongs to a control is shown next to that control, not
- * here. Only the global state and a failure without a known origin stay in
- * this banner.
- */
 export function StatusBanners({ ui, controller }: { ui: WorkbenchViewProps["ui"]; controller?: WorkbenchController }): ReactElement | null {
   const locale = ui.locale;
   const state = ui.state;
@@ -289,7 +269,6 @@ function OverviewTab({ ui, controller, requestServiceStop }: WorkbenchViewProps)
   );
 }
 
-/** The role of this client in plain language. An unknown role keeps its raw value. */
 function roleLabel(locale: WorkbenchLocale, role: string): string {
   if (role === "manager") return t(locale, "home.role.manager");
   if (role === "workspace") return t(locale, "home.role.workspace");
