@@ -6,7 +6,6 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { atomicWrite } from "./atomic";
-import { SpaceMessageRouter } from "./message-bus/router";
 import { CooperativeChildren, COOPERATIVE_STOP_WAIT_MS } from "./runtime/cooperative-children";
 import { observeMaintenanceChild, withChildObservation } from "./runtime/owned-process-record";
 import { sanitizeLogText } from "./diagnostics/diagnostics";
@@ -21,7 +20,6 @@ import { pluginAdd, pluginLinkDirectory, pluginRemove } from "./products/plugin-
 import { ProcessManager, type KillKind, type ProcessRuntime } from "./runtime/process-manager";
 import { setPackageSource } from "./runtime/toolchain";
 import { describeModelSync, prepareMainModelSync, readSpaceModelConfig, syncMainModels, type ModelSyncSummary, type PreparedMainModelSync, type ModelSyncInput } from "./llm/main-model-sync";
-import { previewLiveModelSync, runLiveModelSync } from "./llm/live-model-sync";
 import { ProfileRegistry } from "./profile/profile-registry";
 import type { RuntimeStore } from "./runtime/runtime-store";
 import { validateComponentPayload, type ValidatedComponentPayload } from "./payload/component-payload";
@@ -192,7 +190,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
   private cli: BoundCli | null = null;
   private managerId: string | null = null;
   private workbenchSurfaceReady = false;
-  private readonly messageBus = new SpaceMessageRouter();
   private readonly runs = new SpaceRunRegistry();
   private readonly supervisorPlans: SupervisorPlans;
   private httpClose: (() => Promise<void>) | undefined;
@@ -385,7 +382,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       lock: this.lock,
       registry: this.registry,
       now: this.now,
-      messageBus: this.messageBus,
       options: this.options,
       jobs: () => this.jobs,
       maintenance: () => this.maintenance,
@@ -403,16 +399,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       startSpace: (spaceId, ctx) => this.spaceLifecycle.startSpace(spaceId, ctx),
       mainProfile: () => this.mainProfile(),
       prepareModelSync: (spaceId) => this.prepareModelSync(spaceId),
-      modelLivePreview: (prepared, spaceId) => {
-        const client = this.childRemoteClient(spaceId);
-        if (!client) throw new WorkbenchPublicError("workbench/unavailable", "The child settings surface is unavailable.");
-        return previewLiveModelSync(client, prepared, spaceId).then(preview => preview.summary);
-      },
-      modelLive: (prepared, spaceId, ctx, expected) => {
-        const client = this.childRemoteClient(spaceId);
-        if (!client) throw new WorkbenchPublicError("workbench/unavailable", "The child settings surface is unavailable.");
-        return runLiveModelSync(client, prepared, spaceId, ctx, expected);
-      },
       pluginLive: async (request, ctx) => {
         const client = this.childRemoteClient(request.spaceId);
         if (!client) throw new WorkbenchPublicError("workbench/unavailable", "The child remote surface is unavailable.");
@@ -606,7 +592,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       if (this.jobs) await this.jobs.whenIdle();
       cleanStopIds = this.captureCleanStopSpaces();
       terminated = (await this.spaceLifecycle.stopOwnedAll()).terminated;
-      this.messageBus.close();
     } catch (error) {
       this.lifecycle.maintenanceBlocked = true;
       this.lifecycle.blocked = true;
@@ -1352,7 +1337,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         if (child.pid) {
           this.llmOps.attachChild(profile, child, this.runs.generation(profile), this.stateModel.currentServiceEpoch());
           this.spaceAttention.attachChild(profile, child, this.runs.generation(profile), this.stateModel.currentServiceEpoch());
-          if (profile !== this.managerId) this.messageBus.attach(profile, child);
           this.runs.spawned.set(profile, { pid: child.pid, startedAt: this.now().toISOString() });
           try { this.instances.writeInstanceRecord(profile, port, this.runs.generation(profile)); }
           catch {
