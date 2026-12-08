@@ -9,7 +9,6 @@ import { retirePreviousSupervisor } from "../../src/adapters/node/home/superviso
 import { inspectHomeToolchain } from "../../src/adapters/node/home/control-residue.ts";
 import { attachExistingSupervisor } from "../../packages/plugin/src/host/supervisor-attach.ts";
 import { WorkbenchJobStore } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
-import { SpaceMessageRouter } from "../../src/adapters/node/message-bus/router.ts";
 import { SupervisorLifecycle } from "../../src/adapters/node/supervisor/lifecycle.ts";
 import { SpaceRunRegistry } from "../../src/adapters/node/supervisor/space-runs.ts";
 import { SupervisorPlans } from "../../src/adapters/node/supervisor/plans.ts";
@@ -227,11 +226,10 @@ test("an earlier queued plan cannot authorize shutdown using its own persisted s
     const lifecycle = new SupervisorLifecycle();
     lifecycle.handle = handle;
     const runs = new SpaceRunRegistry();
-    const messageBus = new SpaceMessageRouter();
-    const options = { home, bin: "", onNormalExit: () => { exited = true; } };
+      const options = { home, bin: "", onNormalExit: () => { exited = true; } };
     const supervisorPlans = new SupervisorPlans({
       diagnosticLog: createDiagnosticLogger(home, "supervisor"),
-      home, lifecycle, runs, messageBus, options,
+      home, lifecycle, runs, options,
       jobs: () => jobs,
       instances: () => { throw new Error("not used"); },
       lock: new HomeOperationLock(home), registry: new ProfileRegistry(home),
@@ -299,7 +297,7 @@ test("shutdown persistence diagnostics distinguish failure before stopping from 
     const epoch = "a".repeat(64);
     const plans = new SupervisorPlans({
       diagnosticLog: createDiagnosticLogger(home, "supervisor"),
-      home, lifecycle, runs: new SpaceRunRegistry(), messageBus: new SpaceMessageRouter(),
+      home, lifecycle, runs: new SpaceRunRegistry(),
       options: { home, bin: "", onNormalExit: () => { normalExit = true; } },
       lock: new HomeOperationLock(home), registry: new ProfileRegistry(home),
       now: () => new Date(), jobs: () => jobs,

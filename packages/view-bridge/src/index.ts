@@ -1,5 +1,3 @@
-import { SpaceMessageBus } from "./message-bus";
-import { SpaceMessages } from "./message-service";
 import type { Context } from "@deepseek-ai/cordis";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { injectViewHintScript, parseViewEnv, VIEW_ENTRY_PATH, VIEW_HINT_GLOBAL, type ViewHandshakeConfig } from "./env";
@@ -39,9 +37,6 @@ export function apply(ctx: Context, _config?: unknown, env: NodeJS.ProcessEnv = 
   const view = parseViewEnv(env);
   if (!view) return null;
   if (process.connected && typeof process.send === "function") {
-    const bus = new SpaceMessageBus();
-    ctx.effect(() => bus.close);
-    new SpaceMessages(ctx, bus);
     installSpaceAttention(ctx);
     installLlmActivity(ctx, env);
   }
@@ -99,7 +94,5 @@ export {
 
 export default { name, inject, apply };
 
-export { SpaceMessages } from "./message-service";
-export { SpaceMessageBus, SpaceMessageError, type SpaceOperation, type JsonValue, type SpaceCapability, type SpaceCapabilityDeclaration } from "./message-bus";
 export { SpaceAttentionProbe, installSpaceAttention, type SpaceAttentionSources } from "./attention";
 export { LlmActivity, installLlmActivity } from "./activity";
