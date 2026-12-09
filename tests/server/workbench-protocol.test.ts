@@ -92,7 +92,9 @@ test("the host plugin accepts the models sync plan the Supervisor previews", () 
     retainedCredentials: [{ name: "IN_USE", reason: "referenced" }],
     retainedDefaults: [], unsupportedRecords: ["llm-pi-ai/record"],
   };
-  assert.equal(workbenchPlanSchema.safeParse({ ...plan, modelsSync: { ...plan.modelsSync, cleanup } }).success, true);
+  const legacyPlan = workbenchPlanSchema.safeParse({ ...plan, modelsSync: { ...plan.modelsSync, cleanup } });
+  assert.equal(legacyPlan.success, true);
+  if (legacyPlan.success) assert.equal("cleanup" in (legacyPlan.data.modelsSync ?? {}), false);
   assert.equal(workbenchPlanSchema.safeParse({ ...plan, modelsSync: { ...plan.modelsSync, cleanup: { ...cleanup, retainedRoutes: [{ name: "x", reason: "unknown" }] } } }).success, false);
   assert.equal(workbenchPlanSchema.safeParse({ ...plan, modelsSync: { ...plan.modelsSync, cleanup: { ...cleanup, removedCredentials: [{ value: "secret" }] } } }).success, false);
   const result = {
@@ -100,11 +102,13 @@ test("the host plugin accepts the models sync plan the Supervisor previews", () 
     steps: [{ step: "models-sync", status: "done", detail: "main: web; routes: gw; default: gw/m1; credentials: 1" }],
     modelsSync: { ...plan.modelsSync, cleanup },
   };
-  assert.equal(workbenchJobResultSchema.safeParse(result).success, true);
+  const legacyResult = workbenchJobResultSchema.safeParse(result);
+  assert.equal(legacyResult.success, true);
+  if (legacyResult.success) assert.equal("cleanup" in (legacyResult.data.modelsSync ?? {}), false);
   assert.equal(workbenchJobResultSchema.safeParse({ ...result, modelsSync: { ...result.modelsSync, secret: "credential-value" } }).success, false);
 });
 
-test("old model sync results without cleanup remain readable", () => {
+test("current model sync results without cleanup remain readable", () => {
   const result = {
     spaceId: "space-demo",
     steps: [{ step: "models-sync", status: "done", detail: "main: web; routes: none" }],

@@ -407,11 +407,12 @@ test("DOM: space details and runtime tab preview DSH version plans", { timeout: 
   await modelCard.waitFor({ state: "visible" });
   assert.equal(await modelCard.locator("[data-space-models-state]").getAttribute("data-space-models-state"), "unconfigured");
   const sync = modelCard.locator("[data-space-models-sync]");
-  assert.equal(await sync.isEnabled(), true, "a running space can preview model sync directly");
+  assert.equal(await sync.isEnabled(), true, "a space can preview model sync directly");
   await sync.click();
-  await page.locator("[data-plan-models-live]").waitFor({ state: "visible" });
-  assert.equal(await page.locator("[data-plan-stop-impact]").count(), 0);
   await page.locator("[data-plan-models-summary]").waitFor({ state: "visible" });
+  assert.equal(await page.locator("[data-plan-models-live]").count(), 0);
+  assert.equal(await page.locator("[data-plan-models-cleanup]").count(), 0);
+  assert.equal(await page.locator("[data-plan-stop-impact]").count(), 0);
   assert.match(await page.getByRole("dialog").textContent() ?? "", /gw\/gw-large/);
   await page.getByRole("button", { name: "同步", exact: true }).waitFor({ state: "visible" });
   await page.getByRole("button", { name: "取消" }).click();

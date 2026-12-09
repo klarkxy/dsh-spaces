@@ -55,8 +55,6 @@ export function Overlays({ ui, controller, systemPage, requestServiceStop }: Wor
         <CreateDialog
           ui={ui}
           controller={controller}
-          initialMode={ui.overlay.mode}
-          initialTemplateId={ui.overlay.templateId}
           error={ui.requestOrigin === "create" ? ui.commandError : null}
         />
       )}
@@ -190,15 +188,9 @@ function PlanDialog({
     body = plan.title;
     confirmLabel = t(locale, "app.confirm");
   }
-  const livePluginPlan =
-    kind === "plugin.install" ||
-    kind === "plugin.install.spec" ||
-    kind === "plugin.remove" ||
-    kind === "plugin.toggle";
   const stopsAndRestores =
     plan.runningSpaceIds.length > 0 &&
     !lifecycle &&
-    !livePluginPlan &&
     kind !== "space.delete" &&
     kind !== "space.models.sync";
   if (stopsAndRestores) {
@@ -229,21 +221,8 @@ function PlanDialog({
             <dd>{plan.modelsSync.skipped.map((skip) => `${skip.route} (${t(locale, `plan.models.skip.${skip.reason}`)})`).join(", ") || t(locale, "plan.none")}</dd>
             <dt>{t(locale, "plan.models.missing")}</dt>
             <dd>{plan.modelsSync.missingCredentials.join(", ") || t(locale, "plan.none")}</dd>
-            <dt>{t(locale, "plan.models.cleanup")}</dt>
-            <dd data-plan-models-cleanup="true">{plan.modelsSync.cleanup ? (
-              <>
-                <div>{t(locale, "plan.models.cleanupRoutes")}: {plan.modelsSync.cleanup.removedRoutes.join(", ") || t(locale, "plan.none")}</div>
-                <div>{t(locale, "plan.models.cleanupCredentials")}: {plan.modelsSync.cleanup.removedCredentials.join(", ") || t(locale, "plan.none")}</div>
-                <div>{t(locale, "plan.models.cleanupDefaults")}: {plan.modelsSync.cleanup.removedDefaults.join(", ") || t(locale, "plan.none")}</div>
-                <div>{t(locale, "plan.models.retained")}: {[...plan.modelsSync.cleanup.retainedRoutes, ...plan.modelsSync.cleanup.retainedCredentials, ...plan.modelsSync.cleanup.retainedDefaults].map(row => `${row.name} (${t(locale, `plan.models.retain.${row.reason}`)})`).join(", ") || t(locale, "plan.none")}</div>
-                {plan.modelsSync.cleanup.unsupportedRecords.length ? <div>{t(locale, "plan.models.unsupportedRecords")}: {plan.modelsSync.cleanup.unsupportedRecords.join(", ")}</div> : null}
-                {![...plan.modelsSync.cleanup.removedRoutes, ...plan.modelsSync.cleanup.removedCredentials, ...plan.modelsSync.cleanup.removedDefaults].length ? <p>{t(locale, "plan.models.cleanupEmpty")}</p> : null}
-              </>
-            ) : t(locale, "plan.models.cleanupUnknown")}</dd>
           </dl>
         ) : null}
-        {kind === "space.models.sync" && plan.runningSpaceIds.includes(request.spaceId) ? <p data-plan-models-live="true">{t(locale, "plan.models.liveBody")}</p> : null}
-        {livePluginPlan && plan.runningSpaceIds.length > 0 ? <p data-plan-plugins-live="true">{t(locale, "plan.plugins.liveBody")}</p> : null}
         {stopsAndRestores ? <p data-plan-stop-impact="true">{t(locale, "plan.stopAndRestore", { spaces: named(plan.runningSpaceIds) })}</p> : null}
         {plan.taskActivity === "unknown" && <p>{t(locale, "plan.taskUnknown")}</p>}
         <dl className="dsh-wb-dl">

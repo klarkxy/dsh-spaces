@@ -18,7 +18,7 @@ import {
 } from "../../packages/plugin/src/workbench/persistence.ts";
 import { localizeError } from "../../packages/plugin/src/workbench/i18n.ts";
 import type { WorkbenchClientApi } from "../../packages/plugin/src/workbench/http-api.ts";
-import { stateEventsFromState } from "../helpers/workbench-state-events.ts";
+import { controlledStateEvents, stateEventsFromState } from "../helpers/workbench-state-events.ts";
 import "../support/static-assets";
 
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -155,5 +155,93 @@ test("WorkbenchController boots from state stream and WorkbenchView renders spac
   const html = renderToStaticMarkup(<WorkbenchView ui={ui} controller={controller} />);
   assert.ok(html.includes("Alpha"));
   assert.ok(html.includes("Beta"));
+  controller.stop();
+});
+
+test("a deleted open space returns to the list and does not reload a vanished detail", async () => {
+  const initial = minimalState();
+  const timerEnv = {
+    setTimeout: (() => 0) as unknown as WorkbenchEnv["setTimeout"],
+    clearTimeout: () => undefined,
+  };
+  const calls = { detail: 0, backups: 0, diagnostics: 0 };
+  const events = controlledStateEvents();
+  const api: WorkbenchClientApi = {
+    state: async () => initial,
+    startupStatus: async () => {
+      throw Object.assign(new Error("unused"), { code: "workbench/unavailable" });
+    },
+    stateEvents: events.stateEvents,
+    detail: async (spaceId) => {
+      if (spaceId === "beta") calls.detail += 1;
+      return { space: space({ id: spaceId }), models: { status: "incomplete", routeNames: [], defaultModel: null, missingCredentials: [] }, plugins: [], diagnostics: [] } as never;
+    },
+    submit: async () => {
+      throw Object.assign(new Error("unused"), { code: "workbench/unavailable" });
+    },
+    job: async () => {
+      throw Object.assign(new Error("unused"), { code: "workbench/unavailable" });
+    },
+    cancel: async () => {
+      throw Object.assign(new Error("unused"), { code: "workbench/unavailable" });
+    },
+    view: async () => {
+      throw Object.assign(new Error("unused"), { code: "workbench/unavailable" });
+    },
+    preview: async () => {
+      throw Object.assign(new Error("unused"), { code: "workbench/unavailable" });
+    },
+    plugins: async () => [],
+    runtimes: async () => [],
+    backups: async (spaceId) => {
+      if (spaceId === "beta") calls.backups += 1;
+      return [];
+    },
+    product: async (request) => {
+      if (request.method === "diagnostics" && request.spaceId === "beta") calls.diagnostics += 1;
+      if (request.method === "diagnostics") {
+        return { method: "diagnostics", diagnostics: { lastError: null, logs: [], logError: null } } as never;
+      }
+      throw Object.assign(new Error("unused"), { code: "workbench/unsupported" });
+    },
+  };
+  const controller = new WorkbenchController(api, {
+    storage: memoryStorage(),
+    disableAutoRestore: true,
+    hidden: () => false,
+    ...timerEnv,
+  });
+  controller.start();
+  await flush();
+  await flush();
+  controller.openDetail("beta");
+  await flush();
+  assert.equal(controller.getSnapshot().detailSpaceId, "beta");
+  calls.detail = 0;
+  calls.backups = 0;
+  calls.diagnostics = 0;
+  const removed: WorkbenchState = {
+    ...initial,
+    spaces: initial.spaces.filter((item) => item.id !== "beta"),
+    jobs: [{
+      id: "job-delete-beta",
+      requestId: "request-delete-beta",
+      kind: "plan.execute",
+      status: "succeeded",
+      phase: "done",
+      message: "",
+      affectedSpaceIds: ["beta"],
+      createdAt: new Date(0).toISOString(),
+      updatedAt: new Date(0).toISOString(),
+      canCancel: false,
+      result: { spaceId: "beta" },
+    }],
+  };
+  assert.equal(events.streams.length > 0, true);
+  events.streams[0].push({ type: "state", state: initial });
+  events.streams[0].push({ type: "state", state: removed });
+  for (let index = 0; index < 10 && controller.getSnapshot().detailSpaceId !== null; index += 1) await flush();
+  assert.equal(controller.getSnapshot().detailSpaceId, null);
+  assert.deepEqual(calls, { detail: 0, backups: 0, diagnostics: 0 });
   controller.stop();
 });

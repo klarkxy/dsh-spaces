@@ -5,7 +5,7 @@ import { Document, isMap, isScalar, isSeq, parseDocument, visit, type Node, type
 import { atomicWrite } from "../atomic";
 import { spaceDataRoot } from "../profile/space-data-root";
 import { WorkbenchPublicError } from "../supervisor/errors";
-import type { ModelSyncCleanupSummary, ModelSyncSummary } from "../../../shared/workbench";
+import type { ModelSyncSummary } from "../../../shared/workbench";
 import type { SpaceModelConfig } from "../../../shared/spaces-control";
 import { currentDiagnosticLogger } from "../diagnostics/operation-log";
 
@@ -299,15 +299,10 @@ function needsCredentials(snapshot: MainModelSnapshot): boolean {
   return Object.keys(snapshot.refs).length > 0 || Object.keys(snapshot.records).length > 0;
 }
 
-export function emptyModelSyncCleanup(): ModelSyncCleanupSummary {
-  return { removedRoutes: [], removedCredentials: [], removedDefaults: [], retainedRoutes: [], retainedCredentials: [], retainedDefaults: [], unsupportedRecords: [] };
-}
-
 export interface PreparedMainModelSync {
   readonly summary: ModelSyncSummary;
   /** Supervisor memory only: never serialize this snapshot into plans, jobs or logs. */
   readonly snapshot: MainModelSnapshot;
-  readonly cleanup: ModelSyncCleanupSummary;
   /** Direct-file writer for a stopped or crashed target. */
   apply(spaceId: string): Promise<ModelSyncSummary>;
 }
@@ -316,8 +311,7 @@ export interface PreparedMainModelSync {
 export async function prepareMainModelSync(input: ModelSyncInput): Promise<PreparedMainModelSync> {
   if (input.spaceId === "web" || input.spaceId === input.mainProfile) fail("The main space cannot be a sync target.");
   const snapshot = readMainModelSnapshot(await input.dumpConfig(input.mainProfile), input.home);
-  const cleanup = emptyModelSyncCleanup();
-  const summary: ModelSyncSummary = { ...summarizeSnapshot(input.mainProfile, snapshot), cleanup };
+  const summary: ModelSyncSummary = summarizeSnapshot(input.mainProfile, snapshot);
   currentDiagnosticLogger()?.info("models.snapshot-read", "The main-space model snapshot was read.", {
     main: input.mainProfile,
     space: input.spaceId,
@@ -330,7 +324,6 @@ export async function prepareMainModelSync(input: ModelSyncInput): Promise<Prepa
   return {
     summary,
     snapshot,
-    cleanup,
     apply: async (spaceId: string) => {
       if (spaceId !== input.spaceId) fail("The prepared model sync target changed.");
       return applyMainModelSnapshot(input.home, input.mainProfile, spaceId, snapshot);
@@ -416,7 +409,7 @@ async function applyMainModelSnapshot(home: string, mainProfile: string, spaceId
   }
   if (readFileSync(patchPath, "utf8") !== patched) fail(`The space ${spaceId} model patch could not be verified after writing.`);
   log?.info("models.write-verified", "Model settings and credentials readback matched the prepared changes.", { space: spaceId });
-  return { ...summarizeSnapshot(mainProfile, snapshot), cleanup: emptyModelSyncCleanup() };
+  return summarizeSnapshot(mainProfile, snapshot);
 }
 
 /** Creation-time copy; explicit syncs prepare and recheck through SupervisorPlans. */

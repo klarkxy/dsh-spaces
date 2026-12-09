@@ -22,7 +22,6 @@ export function workbenchRequestOrigin(
   const settings = isSettingsOverlay(ui.overlay);
   const tab = ui.settingsTab;
   const detail = ui.detailSpaceId;
-  const templates = settings && (tab === "templates");
   const spaces = settings && tab === "spaces";
   const detailOf = (spaceId: string | undefined): string | null =>
     spaceId && detail === spaceId ? `detail:${spaceId}` : null;
@@ -42,14 +41,6 @@ export function workbenchRequestOrigin(
       return detailOf(request.spaceId);
     case "space.runtime.set":
       return detail && detail === request.spaceId ? `detail:${request.spaceId}:dsh` : null;
-    case "space.import":
-      return ui.overlay?.type === "create"
-        ? "create"
-        : ui.overlay?.type === "import"
-          ? "import"
-          : templates
-            ? "templates:import"
-            : null;
     case "plugin.install":
       return detail && (request.spaceIds ?? []).includes(detail) ? `detail:${detail}:plugins` : null;
     case "plugin.toggle":
@@ -70,12 +61,6 @@ export function workbenchRequestOrigin(
         : settings && tab === "advanced"
           ? "service:settings"
           : null;
-    case "template.save":
-      return ui.overlay?.type === "save-template" ? "save-template" : templates ? "templates:export" : null;
-    case "template.create":
-      return ui.overlay?.type === "create" ? "create" : templates ? "templates:create" : null;
-    case "template.delete":
-      return templates ? "templates" : null;
     default:
       return null;
   }
@@ -94,10 +79,7 @@ export function requestOriginMounted(ui: WorkbenchUiState): boolean {
   if (
     origin === "create" ||
     origin === "rename" ||
-    origin === "icon" ||
-    origin === "save-template" ||
-    origin === "export-share" ||
-    origin === "import"
+    origin === "icon"
   ) {
     return overlay === origin;
   }
@@ -108,12 +90,8 @@ export function requestOriginMounted(ui: WorkbenchUiState): boolean {
   if (origin === "general:settings") return tab === "general";
   if (origin === "service") return tab === "overview" || tab === "advanced";
   if (origin === "service:settings") return tab === "advanced";
-  if (origin === "templates" || origin === "templates:import" || origin === "templates:export") {
-    return tab === "templates";
-  }
   const detail = /^detail:([a-z0-9][a-z0-9-]{0,38})(?::(plugins|dsh))?$/.exec(origin);
   if (detail) return tab === "spaces" && ui.detailSpaceId === detail[1];
-  // "backups", "templates:create" and any future origin without a rendered
-  // inline host fall back to the banner.
+  // Origins without a rendered inline host fall back to the banner.
   return false;
 }

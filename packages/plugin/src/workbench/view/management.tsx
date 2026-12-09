@@ -26,9 +26,6 @@ export function ManagementContent({ ui, controller, requestServiceStop }: Workbe
       {ui.settingsTab === "spaces" && (ui.detailSpaceId
         ? <SpaceDetailPage ui={ui} controller={controller} spaceId={ui.detailSpaceId} />
         : <SpacesTab ui={ui} controller={controller} />)}
-      {ui.settingsTab === "plugins" && (ui.detailSpaceId
-        ? <SpaceDetailPage ui={ui} controller={controller} spaceId={ui.detailSpaceId} />
-        : <SpacesTab ui={ui} controller={controller} />)}
     </>
   );
 }

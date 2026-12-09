@@ -155,7 +155,7 @@ export type WorkbenchJobResult = {
   pluginApplication?: 'applied' | 'restart-required';
   restartRequiredSpaceIds?: string[];
   steps?: WorkbenchJobStep[];
-  /** Non-secret final model-sync cleanup and retention; absent on old jobs. */
+  /** Non-secret final model-sync copy summary; absent on old jobs. */
   modelsSync?: ModelSyncSummary;
 };
 
@@ -208,24 +208,6 @@ export type WorkbenchCommand =
     }
   | WorkbenchProductCommand;
 
-export type ModelSyncRetentionReason = 'changed' | 'referenced' | 'live-value-unverifiable' | 'unsupported';
-
-export interface ModelSyncRetainedItem {
-  name: string;
-  reason: ModelSyncRetentionReason;
-}
-
-/** Planned, ledger-proven cleanup. Old fixtures omit it; that never means cleanup already ran. */
-export interface ModelSyncCleanupSummary {
-  removedRoutes: string[];
-  removedCredentials: string[];
-  removedDefaults: string[];
-  retainedRoutes: ModelSyncRetainedItem[];
-  retainedCredentials: ModelSyncRetainedItem[];
-  retainedDefaults: ModelSyncRetainedItem[];
-  unsupportedRecords: string[];
-}
-
 /** Names and counts only. A plan can carry this summary, never credential values. */
 export interface ModelSyncSummary {
   mainProfile: string;
@@ -236,7 +218,6 @@ export interface ModelSyncSummary {
   credentials: string[];
   skipped: Array<{ route: string; reason: 'login-grant' | 'expression' | 'unsupported' }>;
   missingCredentials: string[];
-  cleanup?: ModelSyncCleanupSummary;
 }
 
 export type WorkbenchPlanRequest =
@@ -257,23 +238,6 @@ export type WorkbenchPlanRequest =
   | { kind: 'plugin.remove'; spaceId: string; packageName: string }
   | { kind: 'plugin.toggle'; spaceId: string; pluginId: string; enabled: boolean }
   | { kind: 'plugin.cleanup-manager'; spaceId: string }
-  | {
-      /**
-       * Supervisor-local plans that write through the RUNNING child's own
-       * `pluginManager` @Remote (path B): the child process applies the
-       * change inside its declared reload lifecycle. They require a running
-       * space and never stop it; the supervisor never writes the profile
-       * while these run. The public preview input parser does not admit
-       * these kinds; only the control channel's `plugin.live.*` ops create
-       * them, and they are never read back off disk.
-       */
-      kind: 'plugin.live.install';
-      spaceId: string;
-      source: PluginSourceSpec;
-    }
-  | { kind: 'plugin.live.update'; spaceId: string; packageName: string; version: string }
-  | { kind: 'plugin.live.entry'; spaceId: string; entryId: string; enabled: boolean }
-  | { kind: 'plugin.live.remove'; spaceId: string; packageName: string }
   | { kind: 'space.runtime.set'; spaceId: string; version: string }
   | {
       /**

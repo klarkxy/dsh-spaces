@@ -15,7 +15,6 @@ import { SupervisorPlans } from "../../src/adapters/node/supervisor/plans.ts";
 import { HomeOperationLock } from "../../src/adapters/node/home/home-operation-lock.ts";
 import { ProfileRegistry } from "../../src/adapters/node/profile/profile-registry.ts";
 import { createDiagnosticLogger } from "../../src/adapters/node/diagnostics/rotating-log.ts";
-import { emptyModelSyncCleanup } from "../../src/adapters/node/llm/main-model-sync.ts";
 
 const homes: string[] = [];
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
@@ -246,7 +245,7 @@ test("an earlier queued plan cannot authorize shutdown using its own persisted s
       captureCleanStop: () => [], writeCleanStop: () => {},
       startSpace: async () => undefined,
       mainProfile: () => "web",
-      prepareModelSync: async () => { const summary = { mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }; return { summary, snapshot: { providers: {}, deepseek: false, refs: {}, records: {}, skipped: [], missingCredentials: [] }, cleanup: emptyModelSyncCleanup(), apply: async () => summary }; },
+      prepareModelSync: async () => { const summary = { mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }; return { summary, snapshot: { providers: {}, deepseek: false, refs: {}, records: {}, skipped: [], missingCredentials: [] }, apply: async () => summary }; },
       currentServiceEpoch: () => "", stateRevision: () => "",
       productObservation: () => ({ serviceEpoch: "", expectedRevision: "" }),
       assertLiveContext: () => {},
@@ -310,7 +309,7 @@ test("shutdown persistence diagnostics distinguish failure before stopping from 
       captureCleanStop: () => [], writeCleanStop: () => {},
       startSpace: async () => undefined,
       mainProfile: () => "web",
-      prepareModelSync: async () => { const summary = { mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }; return { summary, snapshot: { providers: {}, deepseek: false, refs: {}, records: {}, skipped: [], missingCredentials: [] }, cleanup: emptyModelSyncCleanup(), apply: async () => summary }; },
+      prepareModelSync: async () => { const summary = { mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }; return { summary, snapshot: { providers: {}, deepseek: false, refs: {}, records: {}, skipped: [], missingCredentials: [] }, apply: async () => summary }; },
       currentServiceEpoch: () => epoch,
       stateRevision: () => "revision",
       productObservation: () => ({ serviceEpoch: epoch, expectedRevision: "revision" }),

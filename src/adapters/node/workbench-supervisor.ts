@@ -89,7 +89,6 @@ import { SupervisorLifecycle } from "./supervisor/lifecycle";
 import { SupervisorStartup } from "./supervisor/startup";
 import { SupervisorAttention } from "./supervisor/attention";
 import { SupervisorLlm } from "./supervisor/llm";
-import { ChildRemoteClient, runLivePlugin } from "./supervisor/child-remote";
 import { SupervisorMaintenanceGate } from "./supervisor/maintenance";
 import {
   preflightSupervisorComponentPayload,
@@ -347,11 +346,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       stopOwned: (spaceId) => this.spaceLifecycle.stopOwned(spaceId),
       stopOwnedAll: () => this.spaceLifecycle.stopOwnedAll(),
       startSpace: (spaceId, ctx) => this.spaceLifecycle.startSpace(spaceId, ctx),
-      pluginLive: (input, ctx, options) => {
-        const client = this.childRemoteClient(input.spaceId);
-        if (!client) throw new WorkbenchPublicError("workbench/unavailable", "The child remote surface is unavailable.");
-        return runLivePlugin(client, this.home, input, ctx, options);
-      },
       currentRuntime: () => this.toolchain.currentRuntime(),
       productObservation: () => this.stateModel.productObservation(),
     });
@@ -399,12 +393,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       startSpace: (spaceId, ctx) => this.spaceLifecycle.startSpace(spaceId, ctx),
       mainProfile: () => this.mainProfile(),
       prepareModelSync: (spaceId) => this.prepareModelSync(spaceId),
-      pluginLive: async (request, ctx) => {
-        const client = this.childRemoteClient(request.spaceId);
-        if (!client) throw new WorkbenchPublicError("workbench/unavailable", "The child remote surface is unavailable.");
-        const { steps } = await runLivePlugin(client, this.home, request, ctx);
-        return { spaceId: request.spaceId, steps };
-      },
       currentServiceEpoch: () => this.stateModel.currentServiceEpoch(),
       stateRevision: () => this.stateModel.stateRevision(),
       productObservation: () => this.stateModel.productObservation(),
@@ -1446,33 +1434,6 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         this.lifecycle.maintenanceBlocked = true;
       }),
       action,
-    );
-  }
-
-  /**
-   * The unary Remote client for one owned running child. Bound to the
-   * (spaceId, generation, serviceEpoch) snapshot the caller authorized:
-   * every call re-checks that binding and re-exchanges the session cookie.
-   * Returns undefined when the child surface cannot be constructed — the
-   * caller fails closed rather than guessing a transport.
-   */
-  private childRemoteClient(spaceId: string, generation?: number, serviceEpoch?: string): ChildRemoteClient | undefined {
-    if (this.runs.unmanaged.has(spaceId)) return undefined;
-    const gen = generation ?? this.runs.generation(spaceId);
-    const epoch = serviceEpoch ?? this.stateModel.currentServiceEpoch();
-    return new ChildRemoteClient(
-      {
-        statusOf: (id) => this.spaceInventory.statusOf(id),
-        generationOf: (id) => this.runs.generation(id),
-        spawned: (id) => this.runs.spawned.has(id),
-        urlOf: (id) => this.processes?.urlOf(id),
-        portOf: (id) => this.processes?.portOf(id),
-        currentServiceEpoch: () => this.stateModel.currentServiceEpoch(),
-        fetch: this.fetchImpl,
-      },
-      spaceId,
-      gen,
-      epoch,
     );
   }
 

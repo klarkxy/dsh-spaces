@@ -7,22 +7,19 @@
  */
 
 import type { SpaceDetail } from "../../../../../src/shared/spaces-control";
-import type { SpaceImportResult, SpaceSharePreview, SpaceTemplate } from "../../../../../src/shared/space-share";
-import type { PluginCatalogSnapshot, ThemePreference } from "../../../../../src/shared/types";
+import type { ThemePreference } from "../../../../../src/shared/types";
 import type {
   WorkbenchBackup,
   WorkbenchJob,
   WorkbenchMutationContext,
   WorkbenchPlan,
   WorkbenchPlanRequest,
-  WorkbenchPlugin,
   WorkbenchRuntime,
   WorkbenchState,
 } from "../../../../../src/shared/workbench";
 import type {
   WorkbenchDiagnostics,
   WorkbenchHomeSettings,
-  WorkbenchLibraryItem,
   WorkbenchProductObservation,
   WorkbenchProductOutcome,
 } from "../../../../../src/shared/workbench-product";
@@ -31,20 +28,15 @@ import type { WorkbenchLocale } from "../i18n";
 import type { StorageLike } from "../persistence";
 import type { ViewFrameState, ViewMessageEvent } from "../view-session";
 
-export type { SpaceImportResult };
+export type HomeTab = "overview" | "spaces" | "runtime";
 
-export type HomeTab = "overview" | "spaces" | "plugins" | "runtime" | "templates";
-
-export type CreateDialogMode = "blank" | "template" | "import";
+export type CreateDialogMode = "blank";
 
 export type OverlayKind =
-  | { type: "create"; mode?: CreateDialogMode; templateId?: string; overSettings?: boolean }
+  | { type: "create"; overSettings?: boolean }
   | { type: "rename"; spaceId: string; overSettings?: boolean }
   | { type: "icon"; spaceId: string; overSettings?: boolean }
-  | { type: "save-template"; spaceId: string; overSettings?: boolean }
-  | { type: "export-share"; spaceId: string; overSettings?: boolean }
   | { type: "settings" }
-  | { type: "import"; overSettings?: boolean }
   | { type: "menu"; spaceId: string; x: number; y: number; overSettings?: boolean }
   | { type: "creation-failed"; jobId: string }
   | null;
@@ -59,29 +51,6 @@ export interface SettingsDraft {
   saved?: WorkbenchHomeSettings;
   observation: WorkbenchProductObservation;
   dirty: boolean;
-}
-
-export interface ImportPreviewState {
-  importId: string;
-  expiresAt: string;
-  preview: SpaceSharePreview;
-  observation: WorkbenchProductObservation;
-  fileName: string;
-}
-
-/**
- * The published npm versions of one catalog entry.
- *
- * The versions are exact semver, newest first. A failed read keeps its reason:
- * there is no retry and no guessed version.
- */
-export interface WorkbenchPluginVersions {
-  catalogId: string;
-  packageName: string;
-  versions: string[];
-  latest: string | null;
-  status: "loading" | "ready" | "error";
-  error: string | null;
 }
 
 /** The options of one submit. */
@@ -151,33 +120,8 @@ export interface WorkbenchUiState {
   logs: WorkbenchLogEntry[];
   logsStatus: "idle" | "loading" | "ready" | "error";
   logsError: string | null;
-  plugins: WorkbenchPlugin[];
-  pluginQuery: string;
-  pluginSpaceId: string;
-  pluginCatalogId: string;
-  pluginVersion: string;
-  pluginSpec: string;
-  pluginsStatus: "idle" | "loading" | "ready" | "error";
-  /** The published npm versions of a catalog entry, loaded on demand. */
-  pluginVersions: Record<string, WorkbenchPluginVersions>;
-  catalog: PluginCatalogSnapshot | null;
-  catalogStatus: "idle" | "loading" | "ready" | "error";
-  library: WorkbenchLibraryItem[];
-  libraryStatus: "idle" | "loading" | "ready" | "error";
   runtimes: WorkbenchRuntime[];
   runtimesStatus: "idle" | "loading" | "ready" | "error";
-  templates: SpaceTemplate[];
-  templatesStatus: "idle" | "loading" | "ready" | "error";
-  templateId: string;
-  templateName: string;
-  templateDisplayName: string;
-  templateSpaceId: string;
-  templateIncludeConfig: boolean;
-  shareSpaceId: string;
-  shareIncludeConfig: boolean;
-  importPreview: ImportPreviewState | null;
-  importName: string;
-  importDisplayName: string;
   lastProductOutcome: WorkbenchProductOutcome | null;
   pluginOutcomeNotice: {
     jobId: string;
@@ -188,11 +132,6 @@ export interface WorkbenchUiState {
 
 export type WorkbenchReadSurface =
   | "settings"
-  | "catalog"
-  | "library"
-  | "plugins"
-  | "templates"
-
   | "runtimes"
   | "package"
   | "diagnostics"

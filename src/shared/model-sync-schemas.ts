@@ -4,12 +4,13 @@ import { z } from "zod";
 const SPACE_ID_RE = /^(?:web|[a-z0-9][a-z0-9-]{0,38})$/;
 const spaceIdSchema = z.string().regex(SPACE_ID_RE, "invalid space id");
 
-export const modelSyncRetentionReasonSchema = z.enum(["changed", "referenced", "live-value-unverifiable", "unsupported"]);
-export const modelSyncRetainedItemSchema = z.object({
+const modelSyncRetentionReasonSchema = z.enum(["changed", "referenced", "live-value-unverifiable", "unsupported"]);
+const modelSyncRetainedItemSchema = z.object({
   name: z.string().min(1).max(200),
   reason: modelSyncRetentionReasonSchema,
 }).strict();
-export const modelSyncCleanupSchema = z.object({
+/** Written by 0.5.x job records; accepted on read and dropped. */
+const modelSyncCleanupSchema = z.object({
   removedRoutes: z.array(z.string().min(1).max(200)).max(256),
   removedCredentials: z.array(z.string().min(1).max(200)).max(256),
   removedDefaults: z.array(z.string().min(1).max(200)).max(256),
@@ -32,4 +33,4 @@ export const modelSyncSummarySchema = z.object({
   }).strict()).max(256),
   missingCredentials: z.array(z.string().max(200)).max(256),
   cleanup: modelSyncCleanupSchema.optional(),
-}).strict();
+}).strict().transform(({ cleanup: _cleanup, ...summary }) => summary);
