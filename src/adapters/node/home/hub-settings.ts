@@ -1,5 +1,5 @@
-import { readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   DEFAULT_HUB_SETTINGS,
   inferPackageSource,
@@ -10,18 +10,26 @@ import {
 } from "../../../shared/types";
 import { t } from "../../../shared/i18n";
 import { atomicWrite } from "../atomic";
+import { statFingerprint } from "../stat-fingerprint";
 import { assertNotRealHome } from "./home-guard";
 
 const MAX_SETTINGS_CACHE_ENTRIES = 32;
 const settingsCache = new Map<string, { key: string; value: HubSettings }>();
+const rawSettingsCache = new Map<string, { key: string; raw: Record<string, unknown> }>();
 
-function statKey(path: string): string | null {
-  try {
-    const st = statSync(path);
-    return `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
-  } catch {
-    return null;
+function normalizedSettingsPath(dshHome: string): string {
+  return resolve(settingsPath(dshHome));
+}
+
+export function invalidateSettingsCache(dshHome?: string): void {
+  if (!dshHome) {
+    settingsCache.clear();
+    rawSettingsCache.clear();
+    return;
   }
+  const key = normalizedSettingsPath(dshHome);
+  settingsCache.delete(key);
+  rawSettingsCache.delete(key);
 }
 
 function parsePackageSource(value: unknown): PackageSource {
@@ -55,12 +63,57 @@ export function settingsPath(dshHome: string): string {
   return join(dshHome, "hub", "settings.json");
 }
 
+export function readRawSettingsRecord(dshHome: string): { raw: Record<string, unknown>; missing: boolean } {
+  const path = normalizedSettingsPath(dshHome);
+  if (!existsSync(path)) {
+    rawSettingsCache.delete(path);
+    settingsCache.delete(path);
+    return { raw: {}, missing: true };
+  }
+  const key = statFingerprint(path);
+  if (key) {
+    const hit = rawSettingsCache.get(path);
+    if (hit && hit.key === key) {
+      return { raw: structuredClone(hit.raw), missing: false };
+    }
+  } else {
+    rawSettingsCache.delete(path);
+  }
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    rawSettingsCache.delete(path);
+    throw new Error(
+      `Home settings could not be read. Original bytes were left unchanged: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("invalid");
+    }
+    const raw = parsed as Record<string, unknown>;
+    if (key) {
+      if (rawSettingsCache.size >= MAX_SETTINGS_CACHE_ENTRIES) rawSettingsCache.clear();
+      rawSettingsCache.set(path, { key, raw: structuredClone(raw) });
+    }
+    return { raw: structuredClone(raw), missing: false };
+  } catch {
+    rawSettingsCache.delete(path);
+    throw new Error("Home settings JSON is invalid. Original bytes were left unchanged.");
+  }
+}
+
 export function readSettings(dshHome: string): HubSettings {
   assertNotRealHome(dshHome);
-  const path = settingsPath(dshHome);
-  const key = statKey(path);
+  const path = normalizedSettingsPath(dshHome);
+  const key = statFingerprint(path);
   if (!key) {
     settingsCache.delete(path);
+    rawSettingsCache.delete(path);
     return { ...DEFAULT_HUB_SETTINGS };
   }
   const hit = settingsCache.get(path);
@@ -106,8 +159,8 @@ export function writeSettings(dshHome: string, settings: HubSettings): HubSettin
     catalogUrl: parseCatalogUrl(settings.catalogUrl),
     restoreRunningSpacesOnLaunch: settings.restoreRunningSpacesOnLaunch !== false,
   };
-  const path = settingsPath(dshHome);
-  settingsCache.delete(path);
+  const path = normalizedSettingsPath(dshHome);
+  invalidateSettingsCache(dshHome);
   atomicWrite(path, `${JSON.stringify(next, null, 2)}\n`);
   return next;
 }

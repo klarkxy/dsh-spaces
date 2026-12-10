@@ -35,12 +35,25 @@ export class StateSync {
       selected = "home";
       this.ctx.views.commitHome();
     }
-    const detailSpaceId =
-      this.ctx.ui.detailSpaceId &&
-      this.ctx.ui.state?.spaces.some((space) => space.id === this.ctx.ui.detailSpaceId) &&
-      !state.spaces.some((space) => space.id === this.ctx.ui.detailSpaceId)
-        ? null
-        : this.ctx.ui.detailSpaceId;
+    const detailCleared = Boolean(
+      this.ctx.ui.detailSpaceId && !state.spaces.some((space) => space.id === this.ctx.ui.detailSpaceId),
+    );
+    const detailSpaceId = detailCleared ? null : this.ctx.ui.detailSpaceId;
+    const detailReset = detailCleared
+      ? (() => {
+          const readError = { ...this.ctx.ui.readError };
+          delete readError.detail;
+          delete readError.diagnostics;
+          return {
+            detail: null,
+            backups: [] as typeof this.ctx.ui.backups,
+            diagnostics: null,
+            detailStatus: "idle" as const,
+            diagnosticsStatus: "idle" as const,
+            readError,
+          };
+        })()
+      : {};
     const protocolError =
       state.protocolVersion !== 2 ? localizeError(this.ctx.ui.locale, "workbench/unsupported") : this.ctx.ui.error;
     let pluginOutcomeNotice = epochChanged ? null : this.ctx.ui.pluginOutcomeNotice;
@@ -61,6 +74,7 @@ export class StateSync {
       createdNotice: epochChanged || noticeId === selected || noticeRemoved ? null : this.ctx.ui.createdNotice,
       pluginOutcomeNotice,
       detailSpaceId,
+      ...detailReset,
       frames: this.ctx.views.list(),
       visibleSpaceId: this.ctx.views.visibleSpaceId,
       viewError: this.ctx.views.viewError,

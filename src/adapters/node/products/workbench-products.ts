@@ -1,10 +1,9 @@
 import type { SpaceBase, SpaceBaseVersions, SpaceBaseSelection } from '../../../shared/space-base';
-import { existsSync, readFileSync, statSync } from "node:fs";
 import type { WorkbenchJobContext } from "../maintenance/workbench-jobs";
 import { atomicWrite } from "../atomic";
 import { assertNotRealHome } from "../home/home-guard";
 import { WorkbenchLog } from "../maintenance/workbench-log";
-import { settingsPath } from "../home/hub-settings";
+import { invalidateSettingsCache, readRawSettingsRecord, settingsPath } from "../home/hub-settings";
 import type { GitPacker, PluginFetcher } from "./plugin-ops";
 import { t } from "../../../shared/i18n";
 import {
@@ -29,11 +28,6 @@ import { WorkbenchPublicError } from "../supervisor/errors";
 const PACKAGE_SOURCES = new Set<PackageSource>(["china", "official"]);
 const LOCALES = new Set<LocalePreference>(["system", "en", "zh"]);
 const THEMES = new Set<ThemePreference>(["system", "light", "dark"]);
-
-const settingsRecordCache = new Map<
-  string,
-  { mtimeMs: number; ctimeMs: number; size: number; ino: number; raw: Record<string, unknown> }
->();
 
 export type WorkbenchProductFetcher = PluginFetcher;
 
@@ -198,7 +192,7 @@ export class WorkbenchProductService {
     merged.restoreRunningSpacesOnLaunch = next.restoreRunningSpacesOnLaunch;
     const targetPath = settingsPath(this.ports.home);
     atomicWrite(targetPath, `${JSON.stringify(merged, null, 2)}\n`);
-    settingsRecordCache.delete(targetPath);
+    invalidateSettingsCache(this.ports.home);
     this.ports.settingsChanged?.(next);
     const outcome: WorkbenchProductOutcome = { kind: "settings.update", settings: next };
     recordProductResult(ctx, outcome);
@@ -215,59 +209,7 @@ function recordProductResult(
 }
 
 export function readSettingsRecord(home: string): { raw: Record<string, unknown>; missing: boolean } {
-  const path = settingsPath(home);
-  if (!existsSync(path)) {
-    settingsRecordCache.delete(path);
-    return { raw: {}, missing: true };
-  }
-  let st: ReturnType<typeof statSync> | null = null;
-  try {
-    st = statSync(path);
-    const hit = settingsRecordCache.get(path);
-    if (
-      hit
-      && hit.mtimeMs === st.mtimeMs
-      && hit.ctimeMs === st.ctimeMs
-      && hit.size === st.size
-      && hit.ino === st.ino
-    ) {
-      return { raw: { ...hit.raw }, missing: false };
-    }
-  } catch {
-    settingsRecordCache.delete(path);
-  }
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (error) {
-    settingsRecordCache.delete(path);
-    throw new Error(
-      `Home settings could not be read. Original bytes were left unchanged: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-  }
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("invalid");
-    }
-    const raw = parsed as Record<string, unknown>;
-    if (st) {
-      if (settingsRecordCache.size >= 32) settingsRecordCache.clear();
-      settingsRecordCache.set(path, {
-        mtimeMs: st.mtimeMs,
-        ctimeMs: st.ctimeMs,
-        size: st.size,
-        ino: st.ino,
-        raw,
-      });
-    }
-    return { raw: { ...raw }, missing: false };
-  } catch {
-    settingsRecordCache.delete(path);
-    throw new Error("Home settings JSON is invalid. Original bytes were left unchanged.");
-  }
+  return readRawSettingsRecord(home);
 }
 
 export function parseHomeSettingsFile(raw: Record<string, unknown>): {

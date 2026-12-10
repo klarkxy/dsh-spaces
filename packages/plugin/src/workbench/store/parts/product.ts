@@ -13,6 +13,8 @@ import type { WorkbenchUiState } from "../types";
 import type { WorkbenchContext, WorkbenchParts } from "../context";
 
 export class Product {
+  private detailRequestSeq = 0;
+
   constructor(private readonly ctx: WorkbenchContext, private readonly parts: WorkbenchParts) {}
 
   baseVersions = async (base: 'web') => {
@@ -99,6 +101,7 @@ export class Product {
 
   loadDetail = (spaceId: string): Promise<void> => {
     const cycle = this.ctx.cycle;
+    const reqSeq = ++this.detailRequestSeq;
     const cleared = this.ctx.readErrors("detail");
     delete cleared.diagnostics;
     this.ctx.patch({ detailStatus: "loading", diagnosticsStatus: "loading", diagnostics: null, readError: cleared });
@@ -108,7 +111,7 @@ export class Product {
         this.ctx.api.backups(spaceId),
         this.ctx.api.product({ method: "diagnostics", spaceId }),
       ]);
-      if (!this.ctx.stillOpen(cycle)) return;
+      if (!this.ctx.stillOpen(cycle) || this.detailRequestSeq !== reqSeq || this.ctx.ui.detailSpaceId !== spaceId) return;
       const backups = backupsResult.status === "fulfilled" && Array.isArray(backupsResult.value) ? backupsResult.value : [];
       let diagnostics: WorkbenchDiagnostics | null = null;
       let diagnosticsStatus: WorkbenchUiState["diagnosticsStatus"] = "error";
@@ -138,7 +141,7 @@ export class Product {
         readError,
       });
     }, (message) => {
-      if (!this.ctx.stillOpen(cycle)) return;
+      if (!this.ctx.stillOpen(cycle) || this.detailRequestSeq !== reqSeq || this.ctx.ui.detailSpaceId !== spaceId) return;
       this.ctx.patch({ detailStatus: "error", readError: this.ctx.readErrors("detail", message) });
     });
   };

@@ -1,5 +1,5 @@
 import { lstatSync, removeTreeNoFollow } from "../../../shared/node/filesystem";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { t } from "../../../shared/i18n";
 import { SPACE_ID_RE, type ProfileRecord, type SpaceMeta, type SpacesFile } from "../../../shared/types";
@@ -15,16 +15,10 @@ import {
   removeSpaceMeta,
 } from "../../../core/domain/registry";
 import { atomicWrite } from "../atomic";
+import { statFingerprint } from "../stat-fingerprint";
 import { assertNotRealHome } from "../home/home-guard";
 
-function statKey(path: string): string | null {
-  try {
-    const st = statSync(path);
-    return `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
-  } catch {
-    return null;
-  }
-}
+const MAX_WEB_APP_CACHE_ENTRIES = 64;
 
 export class ProfileRegistry {
   private spacesCache: { key: string; value: SpacesFile } | null = null;
@@ -48,7 +42,7 @@ export class ProfileRegistry {
 
   private readSpacesCached(): SpacesFile {
     const path = this.spacesPath();
-    const key = statKey(path);
+    const key = statFingerprint(path);
     if (!key) {
       this.spacesCache = null;
       return emptySpacesFile();
@@ -56,9 +50,14 @@ export class ProfileRegistry {
     if (this.spacesCache && this.spacesCache.key === key) {
       return this.spacesCache.value;
     }
-    const parsed = normalizeSpacesFile(JSON.parse(readFileSync(path, "utf8")) as SpacesFile);
-    this.spacesCache = { key, value: parsed };
-    return parsed;
+    try {
+      const parsed = normalizeSpacesFile(JSON.parse(readFileSync(path, "utf8")) as SpacesFile);
+      this.spacesCache = { key, value: parsed };
+      return parsed;
+    } catch (error) {
+      this.spacesCache = null;
+      throw error;
+    }
   }
 
   readSpaces(): SpacesFile {
@@ -87,7 +86,7 @@ export class ProfileRegistry {
         name,
         path,
         hasWebApp: this.hasWebApp(path),
-        meta: { ...meta },
+        meta: structuredClone(meta),
         status: "stopped",
       });
     }
@@ -151,7 +150,7 @@ export class ProfileRegistry {
 
   hasWebApp(profilePath: string): boolean {
     const pkgPath = join(profilePath, "package.json");
-    const key = statKey(pkgPath);
+    const key = statFingerprint(pkgPath);
     if (!key) {
       this.webAppCache.delete(pkgPath);
       return false;
@@ -160,6 +159,7 @@ export class ProfileRegistry {
     if (hit && hit.key === key) return hit.value;
     try {
       const value = packageHasWebApp(JSON.parse(readFileSync(pkgPath, "utf8")));
+      if (this.webAppCache.size >= MAX_WEB_APP_CACHE_ENTRIES) this.webAppCache.clear();
       this.webAppCache.set(pkgPath, { key, value });
       return value;
     } catch {
