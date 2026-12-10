@@ -1,7 +1,5 @@
 # 核心思想：let it crash
 
-> 本文件只定义故障政策。现行角色、数据流和可用性见 [architecture.md](architecture.md)。
-
 插件由用户自由选择和组合。插件错误、依赖冲突、配置不兼容、启动失败和进程崩溃，都是允许出现的结果。DSH Spaces 不承诺任意插件组合都能正常运行，也不负责把失败的环境修复成可运行状态。
 
 出错时，让失败的操作、插件或进程按照其原有执行边界失败或退出。Spaces 负责如实记录失败，并在仍可用的界面或本地输出中说明发生了什么、已知原因是什么。无法确定根因或具体插件时，明确说明未知，不猜测。
@@ -41,7 +39,7 @@ Supervisor 初始化完成前不接受并发变更；初始化失败后，当前
 
 正常的安装 IO 不是恢复产品，不得据此重新引入恢复链。
 
-维护成功后可以在同一服务纪元内重新初始化；失败路径保持维护状态。Spaces 不在应用内自我更新：宿主插件通过 `dsh plugin --profile web add <新包>` 升级，管理界面停止服务后重新打开。中断的旧式更新留下的证据（`workbench-upgrade.json`、`.dsh-spaces-upgrade/journal.json`）仍阻止写入。标准安装、正常维护及桌面真实流程的具体版本、结果和限制见 [合并执行记录](../tasks/archive/merge-execution.md)；实现完成与实际验收分别记录。
+维护成功后可以在同一服务纪元内重新初始化；失败路径保持维护状态。Spaces 不在应用内自我更新：宿主插件通过 `dsh plugin --profile web add <新包>` 升级，管理界面停止服务后重新打开。中断的旧式更新留下的证据（`workbench-upgrade.json`、`.dsh-spaces-upgrade/journal.json`）仍阻止写入。标准安装与升级操作见 [标准安装指南](plugin-standard-install.md)；实现完成与实际验收分别记录。
 
 ## 两个必须明确的解释
 
