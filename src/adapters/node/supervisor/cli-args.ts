@@ -32,6 +32,10 @@ export function parseSupervisorArgs(argv: string[]): SupervisorCliOptions {
     }
     options.resumeMode = flags["resume-mode"] as ResumeSpacesMode;
   }
+  if (flags["main-profile"]) {
+    if (!["web", "desktop"].includes(flags["main-profile"])) throw new WorkbenchPublicError("workbench/invalid-input", "Main profile must be web or desktop.");
+    options.mainProfile = flags["main-profile"];
+  }
   if (flags.node) options.nodeExe = requirePath(flags.node, "--node");
   if (flags.port) {
     const port = Number(flags.port);
@@ -61,6 +65,7 @@ export function supervisorCliArgs(options: SupervisorCliOptions): string[] {
   if (options.exitWithHost) args.push("--exit-with-host");
   if (options.startDesktopSpaces) args.push("--start-desktop-spaces");
   if (options.resumeMode) args.push("--resume-mode", options.resumeMode);
+  if (options.mainProfile) args.push("--main-profile", options.mainProfile);
   if (options.nodeExe) args.push("--node", options.nodeExe);
   if (options.port !== undefined) args.push("--port", String(options.port));
   if (options.controlToolRoot) args.push("--control-tool-root", options.controlToolRoot);
@@ -86,6 +91,7 @@ function flagName(token: string): string | undefined {
     "--component-payload": "component-payload",
     "--dev-checkout": "dev-checkout",
     "--resume-mode": "resume-mode",
+    "--main-profile": "main-profile",
   };
   return names[token];
 }

@@ -1,11 +1,5 @@
 /**
  * The settings surface.
- *
- * It renders either as a dialog on top of the stage or as the native settings
- * page. The navigation keeps four flat destinations: spaces, templates,
- * general and maintenance. The selected tab carries a shared-layout indicator
- * that slides down the navigation, and the tab panel slides in (opacity pinned
- * at 1, so a failure reason in it is readable from the first frame).
  */
 
 import React, { useEffect, useRef, useState, type ReactElement } from "react";
@@ -18,16 +12,14 @@ import { LanguageSwitch } from "./jobs";
 
 type SettingsTab = WorkbenchViewProps["ui"]["settingsTab"];
 
-/** The four top-level settings destinations. */
+/** The three top-level settings destinations. */
 const SETTINGS_TABS: Array<[SettingsTab, Parameters<typeof t>[1]]> = [
   ["spaces", "settings.nav.spaces"],
-  ["templates", "settings.nav.templates"],
   ["general", "settings.nav.general"],
   ["overview", "settings.nav.maintenance"],
 ];
 
 function canonicalNavTab(tab: SettingsTab): SettingsTab {
-  if (tab === "plugins") return "spaces";
   if (tab === "runtime" || tab === "advanced") return "overview";
   return tab;
 }

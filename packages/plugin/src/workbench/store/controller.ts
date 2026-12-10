@@ -13,7 +13,7 @@
  * - `parts/commands.ts` turns a user action into a workbench command.
  * - `parts/requests.ts` previews, submits and polls.
  * - `parts/jobs.ts` tracks the jobs and their product outcomes.
- * - `parts/product.ts` reads the catalog, the library, the logs and the rest.
+ * - `parts/product.ts` reads settings, runtimes, logs and the open space detail.
  *
  * The controller owns only the client lifetime: `start` subscribes the
  * environment listeners and opens the state observation, `stop` disconnects
@@ -67,8 +67,6 @@ export class WorkbenchController {
   openCreate: Overlays["openCreate"];
   openRename: Overlays["openRename"];
   openIcon: Overlays["openIcon"];
-  openSaveTemplate: Overlays["openSaveTemplate"];
-  openExportShare: Overlays["openExportShare"];
   openSettings: Overlays["openSettings"];
   setSettingsTab: Overlays["setSettingsTab"];
   setHomeTab: Overlays["setHomeTab"];
@@ -79,26 +77,14 @@ export class WorkbenchController {
   openMenu: Overlays["openMenu"];
   closeOverlay: Overlays["closeOverlay"];
   closePlan: Overlays["closePlan"];
-  closeImport: Overlays["closeImport"];
   reportFailure: Overlays["reportFailure"];
 
   // Commands.
   createSpace: Commands["createSpace"];
   updateSpace: Commands["updateSpace"];
   moveSpace: Commands["moveSpace"];
-  refreshCatalog: Commands["refreshCatalog"];
-  downloadPlugin: Commands["downloadPlugin"];
-  removeLibraryItem: Commands["removeLibraryItem"];
-  previewInstallSelected: Commands["previewInstallSelected"];
-  installCatalogPlugin: Commands["installCatalogPlugin"];
   setHomeSettings: Commands["setHomeSettings"];
   saveHomeSettings: Commands["saveHomeSettings"];
-  saveTemplate: Commands["saveTemplate"];
-  deleteTemplate: Commands["deleteTemplate"];
-  createFromTemplate: Commands["createFromTemplate"];
-  exportShare: Commands["exportShare"];
-  previewImportArchive: Commands["previewImportArchive"];
-  confirmImport: Commands["confirmImport"];
 
   // Requests.
   preview: Requests["preview"];
@@ -113,30 +99,10 @@ export class WorkbenchController {
 
   // Product reads.
   baseVersions: Product["baseVersions"];
-  setPluginQuery: Product["setPluginQuery"];
-  setPluginSpace: Product["setPluginSpace"];
-  setPluginCatalog: Product["setPluginCatalog"];
-  clearPluginCatalog: Product["clearPluginCatalog"];
-  setPluginVersion: Product["setPluginVersion"];
-  setPluginSpec: Product["setPluginSpec"];
-  loadPluginVersions: Product["loadPluginVersions"];
-  searchPlugins: Product["searchPlugins"];
-  loadCatalog: Product["loadCatalog"];
-  loadLibrary: Product["loadLibrary"];
   loadRuntimes: Product["loadRuntimes"];
   loadSettings: Product["loadSettings"];
   loadLogs: Product["loadLogs"];
   copyWorkbenchLog: Product["copyWorkbenchLog"];
-  loadTemplates: Product["loadTemplates"];
-  setTemplateId: Product["setTemplateId"];
-  setTemplateName: Product["setTemplateName"];
-  setTemplateDisplayName: Product["setTemplateDisplayName"];
-  setTemplateSpaceId: Product["setTemplateSpaceId"];
-  setTemplateIncludeConfig: Product["setTemplateIncludeConfig"];
-  setShareSpaceId: Product["setShareSpaceId"];
-  setShareIncludeConfig: Product["setShareIncludeConfig"];
-  setImportName: Product["setImportName"];
-  setImportDisplayName: Product["setImportDisplayName"];
   copyDiagnostics: Product["copyDiagnostics"];
   loadDetail: Product["loadDetail"];
 
@@ -174,8 +140,6 @@ export class WorkbenchController {
     this.openCreate = parts.overlays.openCreate;
     this.openRename = parts.overlays.openRename;
     this.openIcon = parts.overlays.openIcon;
-    this.openSaveTemplate = parts.overlays.openSaveTemplate;
-    this.openExportShare = parts.overlays.openExportShare;
     this.openSettings = parts.overlays.openSettings;
     this.setSettingsTab = parts.overlays.setSettingsTab;
     this.setHomeTab = parts.overlays.setHomeTab;
@@ -186,25 +150,13 @@ export class WorkbenchController {
     this.openMenu = parts.overlays.openMenu;
     this.closeOverlay = parts.overlays.closeOverlay;
     this.closePlan = parts.overlays.closePlan;
-    this.closeImport = parts.overlays.closeImport;
     this.reportFailure = parts.overlays.reportFailure;
 
     this.createSpace = parts.commands.createSpace;
     this.updateSpace = parts.commands.updateSpace;
     this.moveSpace = parts.commands.moveSpace;
-    this.refreshCatalog = parts.commands.refreshCatalog;
-    this.downloadPlugin = parts.commands.downloadPlugin;
-    this.removeLibraryItem = parts.commands.removeLibraryItem;
-    this.previewInstallSelected = parts.commands.previewInstallSelected;
-    this.installCatalogPlugin = parts.commands.installCatalogPlugin;
     this.setHomeSettings = parts.commands.setHomeSettings;
     this.saveHomeSettings = parts.commands.saveHomeSettings;
-    this.saveTemplate = parts.commands.saveTemplate;
-    this.deleteTemplate = parts.commands.deleteTemplate;
-    this.createFromTemplate = parts.commands.createFromTemplate;
-    this.exportShare = parts.commands.exportShare;
-    this.previewImportArchive = parts.commands.previewImportArchive;
-    this.confirmImport = parts.commands.confirmImport;
 
     this.preview = parts.requests.preview;
     this.confirmPlan = parts.requests.confirmPlan;
@@ -216,30 +168,10 @@ export class WorkbenchController {
     this.restartFromPluginOutcome = parts.jobs.restartFromPluginOutcome;
 
     this.baseVersions = parts.product.baseVersions;
-    this.setPluginQuery = parts.product.setPluginQuery;
-    this.setPluginSpace = parts.product.setPluginSpace;
-    this.setPluginCatalog = parts.product.setPluginCatalog;
-    this.clearPluginCatalog = parts.product.clearPluginCatalog;
-    this.setPluginVersion = parts.product.setPluginVersion;
-    this.setPluginSpec = parts.product.setPluginSpec;
-    this.loadPluginVersions = parts.product.loadPluginVersions;
-    this.searchPlugins = parts.product.searchPlugins;
-    this.loadCatalog = parts.product.loadCatalog;
-    this.loadLibrary = parts.product.loadLibrary;
     this.loadRuntimes = parts.product.loadRuntimes;
     this.loadSettings = parts.product.loadSettings;
     this.loadLogs = parts.product.loadLogs;
     this.copyWorkbenchLog = parts.product.copyWorkbenchLog;
-    this.loadTemplates = parts.product.loadTemplates;
-    this.setTemplateId = parts.product.setTemplateId;
-    this.setTemplateName = parts.product.setTemplateName;
-    this.setTemplateDisplayName = parts.product.setTemplateDisplayName;
-    this.setTemplateSpaceId = parts.product.setTemplateSpaceId;
-    this.setTemplateIncludeConfig = parts.product.setTemplateIncludeConfig;
-    this.setShareSpaceId = parts.product.setShareSpaceId;
-    this.setShareIncludeConfig = parts.product.setShareIncludeConfig;
-    this.setImportName = parts.product.setImportName;
-    this.setImportDisplayName = parts.product.setImportDisplayName;
     this.copyDiagnostics = parts.product.copyDiagnostics;
     this.loadDetail = parts.product.loadDetail;
   }

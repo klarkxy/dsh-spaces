@@ -3,7 +3,7 @@
  * contract in src/shared/plugin-source.ts): install spec generation, the
  * pnpm allowBuilds policy write, lockfile-based git read-back, pending
  * build-key extraction, and post-install verification. Shared by the
- * Creator create pipeline and the maintenance `plugin.install.spec` plan.
+ * space creation pipeline and the maintenance `plugin.install.spec` plan.
  *
  * All helpers throw plain Errors carrying public-safe text; callers map
  * them onto their own closed error codes.

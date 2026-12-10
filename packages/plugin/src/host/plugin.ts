@@ -6,10 +6,6 @@ import { runtimeFromContext, WorkbenchHostRuntime } from "./runtime";
 import { publicReason } from "../../../../src/adapters/node/runtime/start-failure";
 import { parseLoopbackOrigin, parseRelativeEntryPath } from "../../../../src/shared/loopback";
 import { assertSupportedNode } from "../../../../src/shared/node-version";
-import { MainSpaceCreatorService } from "./main-space-creator";
-import { MainSpaceControlService } from "./main-space-control";
-import { installMainSpaceGuidance } from "./main-space-guidance";
-import { installMainSpaceTools } from "./main-space-tools";
 import { shareWelcomeNotice } from "./welcome-notice";
 import type { DiagnosticLogger } from "../../../../src/adapters/node/diagnostics/rotating-log";
 import { attachHostDiagnosticLogger } from "../../../../src/adapters/node/diagnostics/host-log";
@@ -26,8 +22,7 @@ export function hostDiagnosticLogger(runtime: WorkbenchHostRuntime): DiagnosticL
  * Package default plugin. Registers the guide Remote with presentation and
  * explicit launch operations (manual service restart is Desktop-only). Web and
  * ordinary managed profiles never auto-bootstrap a supervisor. A confirmed
- * Desktop host schedules one background launch after its
- * Creator registration listener is installed.
+ * Desktop host schedules one background launch.
  */
 export class SpacesPlugin {
   static inject = ["loader"];
@@ -35,8 +30,6 @@ export class SpacesPlugin {
 
   readonly runtime: WorkbenchHostRuntime;
   readonly guide: WorkbenchGuideHost;
-  readonly creator: MainSpaceCreatorService | null;
-  readonly control: MainSpaceControlService | null;
 
   constructor(ctx: Context, _config: unknown = {}, runtime?: WorkbenchHostRuntime) {
     assertSupportedNode();
@@ -51,58 +44,6 @@ export class SpacesPlugin {
     // answers unknown there instead of projecting another space's state.
     this.guide = new WorkbenchGuideHost(ctx, this.runtime,
       this.runtime.isTrustedMainHost ? () => readHostActivity(ctx) : undefined);
-    // Creator tools and guidance only ever live on the confirmed main host
-    // (web/desktop), never on the manager profile and never on a child space.
-    // The guidance names the tools, so both install together.
-    this.creator = this.runtime.isTrustedMainHost ? new MainSpaceCreatorService(ctx) : null;
-    // spacesMainChannel is provided only on the same confirmed main host:
-    // the control tools' provider simply does not exist elsewhere.
-    this.control = this.runtime.isTrustedMainHost && this.creator ? new MainSpaceControlService(ctx, this.creator) : null;
-    if (this.creator) {
-      installMainSpaceGuidance(ctx);
-      installMainSpaceTools(ctx, this.runtime, this.creator);
-      const creator = this.creator;
-      const control = this.control;
-      const runtime = this.runtime;
-      // The listener outlives a disposal that happens before the endpoint is
-      // delivered: the late attach then fails with MAIN_CLOSED, so a launch
-      // never reports ready without its main registration.
-      let delivered = false;
-      let disposed = false;
-      let listening = true;
-      let stopListening = (): void => undefined;
-      const stop = (): void => {
-        if (!listening) return;
-        listening = false;
-        stopListening();
-      };
-      stopListening = runtime.onSupervisorAttached(
-        async (endpoint) => {
-          delivered = true;
-          try {
-            await creator.attach(endpoint);
-            control?.attach(endpoint);
-          } finally {
-            if (disposed) stop();
-          }
-        },
-        async (epoch) => {
-          await creator.afterSupervisorStopped(epoch);
-          control?.afterSupervisorStopped(epoch);
-        },
-      );
-      ctx.effect(() => async () => {
-        disposed = true;
-        if (delivered) stop();
-        else {
-          void runtime.desktopLaunchState().then((state) => {
-            if (state.phase === "failed" || state.phase === "stopped" || state.phase === "ready" || state.phase === "idle") stop();
-          }, () => stop());
-        }
-        await control?.close();
-        await creator.close();
-      });
-    }
     installHostHint(ctx, this.runtime);
     installHandoffRoute(ctx, this.runtime);
     if (this.runtime.qualifiesForAutomaticDesktopLaunch()) {
@@ -112,7 +53,7 @@ export class SpacesPlugin {
 }
 
 /**
- * A confirmed Desktop host is also the trusted main host, so the Creator
+ * A confirmed Desktop host is also the trusted main host, so the
  * attachment listener is installed above before this launch begins; the
  * launch waits for that registration. One launch per process start.
  */

@@ -5,7 +5,7 @@
  * state does to the view session, to the selection and to the tracked jobs.
  */
 
-import type { WorkbenchSpace, WorkbenchState } from "../../../../../../src/shared/workbench";
+import type { WorkbenchState } from "../../../../../../src/shared/workbench";
 import { localizeError } from "../../i18n";
 import { ACTIVE_JOB, CREATE_JOB } from "../constants";
 import type { WorkbenchContext, WorkbenchParts } from "../context";
@@ -35,18 +35,25 @@ export class StateSync {
       selected = "home";
       this.ctx.views.commitHome();
     }
-    const pluginSpaceId =
-      this.ctx.ui.pluginSpaceId && state.spaces.some((space) => space.id === this.ctx.ui.pluginSpaceId)
-        ? this.ctx.ui.pluginSpaceId
-        : this.workspaceSpacesFrom(state)[0]?.id ?? "";
-    const templateSpaceId =
-      this.ctx.ui.templateSpaceId && state.spaces.some((space) => space.id === this.ctx.ui.templateSpaceId)
-        ? this.ctx.ui.templateSpaceId
-        : pluginSpaceId;
-    const shareSpaceId =
-      this.ctx.ui.shareSpaceId && state.spaces.some((space) => space.id === this.ctx.ui.shareSpaceId)
-        ? this.ctx.ui.shareSpaceId
-        : pluginSpaceId;
+    const detailCleared = Boolean(
+      this.ctx.ui.detailSpaceId && !state.spaces.some((space) => space.id === this.ctx.ui.detailSpaceId),
+    );
+    const detailSpaceId = detailCleared ? null : this.ctx.ui.detailSpaceId;
+    const detailReset = detailCleared
+      ? (() => {
+          const readError = { ...this.ctx.ui.readError };
+          delete readError.detail;
+          delete readError.diagnostics;
+          return {
+            detail: null,
+            backups: [] as typeof this.ctx.ui.backups,
+            diagnostics: null,
+            detailStatus: "idle" as const,
+            diagnosticsStatus: "idle" as const,
+            readError,
+          };
+        })()
+      : {};
     const protocolError =
       state.protocolVersion !== 2 ? localizeError(this.ctx.ui.locale, "workbench/unsupported") : this.ctx.ui.error;
     let pluginOutcomeNotice = epochChanged ? null : this.ctx.ui.pluginOutcomeNotice;
@@ -66,9 +73,8 @@ export class StateSync {
       selected,
       createdNotice: epochChanged || noticeId === selected || noticeRemoved ? null : this.ctx.ui.createdNotice,
       pluginOutcomeNotice,
-      pluginSpaceId,
-      templateSpaceId,
-      shareSpaceId,
+      detailSpaceId,
+      ...detailReset,
       frames: this.ctx.views.list(),
       visibleSpaceId: this.ctx.views.visibleSpaceId,
       viewError: this.ctx.views.viewError,
@@ -134,9 +140,5 @@ export class StateSync {
 
   isSpaceBusy(spaceId: string): boolean {
     return this.ctx.ui.commandPending || Boolean(this.activeJobForSpace(spaceId)) || this.ctx.ui.state?.maintenance === true;
-  }
-
-  private workspaceSpacesFrom(state: WorkbenchState): WorkbenchSpace[] {
-    return state.spaces.filter((space) => space.id !== state.managerId && !space.isHost);
   }
 }

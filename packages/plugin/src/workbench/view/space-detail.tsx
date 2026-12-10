@@ -1,21 +1,10 @@
 /**
  * The space detail page.
- *
- * It replaces the old detail dialog: every action that belongs to one space
- * has exactly one authoritative place. The page is rendered inside the spaces
- * tab of the settings surface. A compact header carries identity and the
- * lifecycle actions; everything else lives under three tabs — 常规 / 插件 /
- * 高级 — so a short space never scrolls past unrelated sections.
- *
- * Failures are never part of an entrance animation: a read error or a failed
- * write is readable from the first frame, and an error that arrives after the
- * user switched tabs also surfaces under the header.
  */
 
 import React, { useEffect, useState, type ReactElement } from "react";
 import type { WorkbenchSpace } from "../../../../../src/shared/workbench";
 import type { SpaceDetail } from "../../../../../src/shared/spaces-control";
-import { isFullSpacesManagerSpec } from "../../../../../src/shared/plugin-spec";
 import { t, type WorkbenchLocale } from "../i18n";
 import type { WorkbenchController, WorkbenchUiState } from "../store";
 import { CopyButton, statusKey } from "./shared";
@@ -23,10 +12,9 @@ import { jobKindLabel, jobPhaseLabel } from "./jobs";
 import { DshVersionSection } from "./dsh-version";
 import { SpaceGlyph } from "../space-glyph";
 import { InlineErrors } from "../inline-error";
-import { PluginsSection } from "./plugin-section";
 import { DiagnosticsSection } from "../product-ui";
 
-type DetailTab = "general" | "plugins" | "advanced";
+type DetailTab = "general" | "advanced";
 
 export function SpaceDetailPage({
   ui,
@@ -39,7 +27,6 @@ export function SpaceDetailPage({
 }): ReactElement {
   const locale = ui.locale;
   const space = controller.space(spaceId);
-  // The manager space and unmanaged spaces are shown, never operated.
   const manageable = Boolean(space?.managed) && !controller.isManagerId(spaceId);
   const writable = controller.canMutate() && manageable;
   const busy = controller.isSpaceBusy(spaceId);
@@ -62,14 +49,10 @@ export function SpaceDetailPage({
   }
   const tabs: [DetailTab, Parameters<typeof t>[1]][] = [
     ["general", "detail.tabGeneral"],
-    ["plugins", "detail.tabPlugins"],
     ["advanced", "detail.tabAdvanced"],
   ];
   const startable = space.status === "stopped" || space.status === "crashed";
   const active = space.status === "running" || space.status === "starting";
-  const hasMisinstalledSpaces =
-    (ui.detail?.space.id === space.id && ui.detail.plugins.some((item) => isFullSpacesManagerSpec(item.name))) ||
-    ui.plugins.some((plugin) => isFullSpacesManagerSpec(plugin.packageName) && plugin.installedIn.includes(space.id));
   return (
     <div className="dsh-wb-space-detail" data-space-detail="true" data-space-id={space.id}>
       <header className="dsh-wb-space-detail-header">
@@ -127,52 +110,7 @@ export function SpaceDetailPage({
             : t(locale, "detail.spaceRunningJob", { job: jobKindLabel(locale, activeJob.kind), phase: jobPhaseLabel(locale, activeJob.phase) })}
         </p>
       ) : null}
-      {ui.pluginOutcomeNotice?.spaceIds.includes(space.id) ? (
-        <div className="dsh-wb-notice" role="status" data-plugin-outcome={ui.pluginOutcomeNotice.application}>
-          <p>
-            {t(
-              locale,
-              ui.pluginOutcomeNotice.application === "restart-required"
-                ? "plugins.outcome.restartRequired"
-                : "plugins.outcome.applied",
-            )}
-          </p>
-          <div className="dsh-wb-actions">
-            {ui.pluginOutcomeNotice.application === "restart-required" ? (
-              <>
-                <button
-                  type="button"
-                  className="dsh-wb-btn primary"
-                  data-plugin-restart-now="true"
-                  disabled={!writable || busy}
-                  onClick={() => controller.restartFromPluginOutcome(space.id)}
-                >
-                  {t(locale, "plugins.outcome.restartNow")}
-                </button>
-                <button
-                  type="button"
-                  className="dsh-wb-btn"
-                  data-plugin-restart-later="true"
-                  onClick={() => controller.dismissPluginOutcome(space.id)}
-                >
-                  {t(locale, "plugins.outcome.restartLater")}
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="dsh-wb-btn"
-                data-plugin-outcome-dismiss="true"
-                onClick={() => controller.dismissPluginOutcome(space.id)}
-              >
-                {t(locale, "plugins.outcome.dismiss")}
-              </button>
-            )}
-          </div>
-        </div>
-      ) : null}
       <InlineErrors ui={ui} origin={`detail:${space.id}`} />
-      {tab !== "plugins" ? <InlineErrors ui={ui} origin={`detail:${space.id}:plugins`} /> : null}
       {tab !== "advanced" ? <InlineErrors ui={ui} origin={`detail:${space.id}:dsh`} /> : null}
       <div className="dsh-wb-detail-tabs" role="tablist" aria-label={space.displayName} aria-orientation="horizontal" data-space-tablist="true">
         {tabs.map(([candidate, label], index) => (
@@ -210,10 +148,6 @@ export function SpaceDetailPage({
           <ModelsSection locale={locale} space={space} controller={controller} writable={writable} busy={busy} detail={ui.detail} />
         ) : null}
       </div>
-      <div id="space-panel-plugins" role="tabpanel" aria-labelledby="space-tab-plugins" data-space-tab="plugins" hidden={tab !== "plugins"}>
-        {tab === "plugins" ? <InlineErrors ui={ui} origin={`detail:${space.id}:plugins`} /> : null}
-        <PluginsSection locale={locale} space={space} controller={controller} writable={writable} busy={busy} ui={ui} />
-      </div>
       <div id="space-panel-advanced" role="tabpanel" aria-labelledby="space-tab-advanced" data-space-tab="advanced" hidden={tab !== "advanced"}>
         {tab === "advanced" ? <InlineErrors ui={ui} origin={`detail:${space.id}:dsh`} /> : null}
         <section className="dsh-wb-space-detail-card" data-space-section="identity">
@@ -239,21 +173,6 @@ export function SpaceDetailPage({
             onRefresh={() => controller.refreshSpaceDetail(space.id)}
           />
         </section>
-        {hasMisinstalledSpaces ? (
-          <section className="dsh-wb-space-detail-card" data-space-section="cleanup">
-            <p className="dsh-wb-muted">{t(locale, "plugins.cleanupHint")}</p>
-            <div className="dsh-wb-actions">
-              <button
-                type="button"
-                className="dsh-wb-btn"
-                disabled={!writable || busy}
-                onClick={() => controller.preview({ kind: "plugin.cleanup-manager", spaceId: space.id })}
-              >
-                {t(locale, "plugins.cleanup")}
-              </button>
-            </div>
-          </section>
-        ) : null}
         <section className="dsh-wb-space-detail-card dsh-wb-danger-zone" data-space-section="danger">
           <h3 className="dsh-wb-title">{t(locale, "detail.danger")}</h3>
           <p className="dsh-wb-muted">{t(locale, removeData ? "detail.deleteHintWithData" : "detail.deleteHint")}</p>

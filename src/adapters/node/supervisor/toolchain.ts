@@ -33,8 +33,6 @@ export const VIEW_BRIDGE_ID = "dsh-spaces-view-bridge";
  * The closed list of bundled dependencies the component patch rows reference
  * outside the component set. Each entry is a linked component's declared
  * exact registry version; the checkout's own installed copy is linked in.
- * space-control is not here: it ships as the dsh-spaces/space-control
- * subpath inside the plugin package itself.
  */
 const BUNDLED_DEPENDENCY_PACKAGES = ["@klarkxy/dsh-dev-index"] as const;
 const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;

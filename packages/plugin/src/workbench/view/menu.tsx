@@ -1,8 +1,5 @@
 /**
  * The space context menu.
- *
- * The menu scales from the click origin and stays a plain, keyboard reachable
- * list of menu items.
  */
 
 import React, { useRef, type ReactElement } from "react";
@@ -28,7 +25,6 @@ export function SpaceMenu({
   const manager = controller.isManagerId(spaceId);
   const workspaceSpaces = controller.workspaceSpaces();
   const workspaceIndex = workspaceSpaces.findIndex((item) => item.id === spaceId);
-  const exportBlocked = manager || spaceId === "web";
   const menu = useRef<HTMLElement>(null);
   const keyboard = useMenuKeyboard(menu, { x, y, onClose: controller.closeOverlay });
   return (
@@ -125,22 +121,6 @@ export function SpaceMenu({
             </button>
           </>
         ) : null}
-        <button
-          type="button"
-          role="menuitem"
-          disabled={exportBlocked}
-          onClick={() => controller.openExportShare(spaceId)}
-        >
-          {t(locale, "share.export")}
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          disabled={!writable || exportBlocked}
-          onClick={() => controller.openSaveTemplate(spaceId)}
-        >
-          {t(locale, "templates.save")}
-        </button>
         <button
           type="button"
           role="menuitem"

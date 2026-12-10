@@ -68,7 +68,6 @@ async function buildStandaloneWorkbench(outfile) {
 const sdkExternal = ['@deepseek-ai/*'];
 await build({ ...common, ...diagnosticBuild, platform: 'node', banner: { js: nodeRequire }, external: sdkExternal, entryPoints: {
   index: 'packages/plugin/src/index.ts',
-  'space-control': 'packages/plugin/src/space-control/index.ts',
   'typert.host': 'packages/plugin/src/typert.host.ts',
   'typert.remote-client': 'packages/plugin/src/typert.remote-client.ts',
 }, outdir: 'packages/plugin/lib' });
@@ -141,8 +140,6 @@ for (const file of ['package.json', 'cordis.patch.yml', 'LICENSE']) {
 }
 await writeSpacesComponentPayload();
 await copyFile(at('packages/plugin/lib/supervisor/manifest.json'), at('packages/supervisor/lib/manifest.json'));
-await buildNodeCli('packages/doctor/src/index.ts', 'packages/doctor/lib/index.js');
-await copyFile(at('LICENSE'), at('packages/doctor/LICENSE'));
 
 async function writeSpacesComponentPayload() {
   const scratch = await mkdtemp(join(tmpdir(), 'dsh-spaces-component-payload-'));

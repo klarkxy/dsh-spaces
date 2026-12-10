@@ -3,12 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { main as doctorMain } from "../../packages/doctor/src/index.ts";
 import { WorkbenchJobStore } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
 import { formatWorkbenchFailure } from "../../src/shared/workbench.ts";
-import { parseSpaceShare } from "../../src/adapters/node/products/space-share.ts";
-import { packZip } from "../../src/adapters/node/products/space-share-zip.ts";
-import { SPACE_SHARE_FORMAT_VERSION, SPACE_SHARE_KIND } from "../../src/shared/space-share.ts";
 
 const temps: string[] = [];
 
@@ -84,30 +80,4 @@ test("E11 unreadable job bytes stay and do not look succeeded", () => {
   assert.equal(job.status, "failed");
   assert.notEqual(job.status, "succeeded");
   assert.equal(readFileSync(join(jobsDir, "bad.json"), "utf8"), raw);
-});
-
-
-test("E16 doctor inspect does not clear leftover jobs", async () => {
-  const home = tempHome();
-  const jobsDir = join(home, ".dsh-spaces-control", "jobs");
-  mkdirSync(jobsDir, { recursive: true });
-  const raw = `${JSON.stringify({
-    schemaVersion: 1,
-    id: "job-left",
-    requestId: "job-left",
-    kind: "space.start",
-    command: { kind: "space.start", spaceId: "coding" },
-    commandCanonical: "{}",
-    status: "failed",
-    phase: "start",
-    message: "interrupted",
-    affectedSpaceIds: ["coding"],
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-    canCancel: false,
-  })}\n`;
-  writeFileSync(join(jobsDir, "job-left.json"), raw);
-  const code = await doctorMain(["doctor", "--home", home]);
-  assert.equal(code, 0);
-  assert.equal(readFileSync(join(jobsDir, "job-left.json"), "utf8"), raw);
 });

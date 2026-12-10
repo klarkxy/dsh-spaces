@@ -9,10 +9,7 @@ import type {
   WorkbenchPlan,
   WorkbenchPlanRequest,
 } from "../../../shared/workbench";
-import { pinDetailFor } from "../products/plugin-exact-source";
-import { parsePluginSource } from "../../../shared/plugin-source";
 import type { HomeOperationLock } from "../home/home-operation-lock";
-import type { SpaceMessageRouter } from "../message-bus/router";
 import type { ProfileRegistry } from "../profile/profile-registry";
 import { WORKBENCH_CONTROL_DIR_NAME, WORKBENCH_JOBS_DIR_NAME, type WorkbenchJobContext, type WorkbenchJobStore } from "../maintenance/workbench-jobs";
 import { WorkbenchPublicError } from "./errors";
@@ -22,7 +19,6 @@ import type { SpaceRunRegistry } from "./space-runs";
 import type { StoredPlan, WorkbenchMaintenance, WorkbenchSupervisorOptions } from "./types";
 import type { DiagnosticLogger } from "../diagnostics/rotating-log";
 import {
-  assertModelSyncLiveCapable,
   assertModelSyncPreview,
   describeModelSync,
   type ModelSyncSummary,
@@ -41,7 +37,6 @@ export interface SupervisorPlansHost {
   lock: HomeOperationLock;
   registry: ProfileRegistry;
   now: () => Date;
-  messageBus: SpaceMessageRouter;
   options: WorkbenchSupervisorOptions;
   jobs: () => WorkbenchJobStore | undefined;
   maintenance: () => WorkbenchMaintenance | null;
@@ -61,24 +56,6 @@ export interface SupervisorPlansHost {
   mainProfile: () => string;
   /** Read the main space afresh; its snapshot stays in Supervisor memory. */
   prepareModelSync: (spaceId: string) => Promise<PreparedMainModelSync>;
-  /** Read-only live settings/ledger preflight, shared by preview and execution. */
-  modelLivePreview?: (prepared: PreparedMainModelSync, spaceId: string) => Promise<ModelSyncSummary>;
-  /** Write through the running child, or undefined when no live surface exists. */
-  modelLive?: (
-    prepared: PreparedMainModelSync,
-    spaceId: string,
-    ctx: WorkbenchJobContext,
-    expected: ModelSyncSummary | undefined,
-  ) => Promise<WorkbenchJob["result"]>;
-  /**
-   * Run one `plugin.live.*` request through the child's own pluginManager
-   * inside the current serialized job; absent when the child remote
-   * surface cannot be composed (the op fails closed).
-   */
-  pluginLive?: (
-    request: Extract<WorkbenchPlanRequest, { kind: 'plugin.live.install' | 'plugin.live.update' | 'plugin.live.entry' | 'plugin.live.remove' }>,
-    ctx: WorkbenchJobContext,
-  ) => Promise<WorkbenchJob["result"] | void>;
   currentServiceEpoch: () => string;
   stateRevision: () => string;
   productObservation: () => { serviceEpoch: string; expectedRevision: string };
@@ -108,36 +85,17 @@ export class SupervisorPlans {
       this.host.requireManaged(id);
       this.host.protectSpecial(id, { allowManager: false });
       const status = this.host.statusOf(id);
-      if (status !== "running" && status !== "stopped" && status !== "crashed") {
-        throw new WorkbenchPublicError("workbench/conflict", `The space ${id} is ${status}; model sync accepts running, stopped, or crashed spaces. Wait for the current transition to finish and preview again.`);
+      if (status !== "stopped" && status !== "crashed") {
+        throw new WorkbenchPublicError("workbench/conflict", `The space ${id} is ${status}; stop it before syncing model settings.`);
       }
       // Main-space reads and their failures happen before any write.
       const prepared = await this.host.prepareModelSync(id);
-      modelsSync = status === "running"
-        ? await this.prepareLivePreview(prepared, id)
-        : prepared.summary;
+      modelsSync = prepared.summary;
       policyChanges = [
         `Copy the model settings of the main space (${modelsSync.mainProfile}) into ${id}: model routes, DeepSeek settings, the default model and the credentials they use.`,
-        modelsSync.cleanup?.removedRoutes.length || modelsSync.cleanup?.removedCredentials.length || modelsSync.cleanup?.removedDefaults.length
-          ? `Only unchanged items from the previous sync ledger that disappeared from the main space are removed: ${modelsSync.cleanup.removedRoutes.length} routes, ${modelsSync.cleanup.removedCredentials.length} credentials, ${modelsSync.cleanup.removedDefaults.length} defaults/DeepSeek fields.`
-          : modelsSync.cleanup ? "No ledger-proven old sync items will be removed. First syncs never delete by name." : "No prior cleanup record is available; no old items are treated as removed.",
-        "Routes and keys added or changed by this space stay. Referenced keys and settings without an official running deletion surface are retained and reported.",
+        "Routes and keys the space added itself stay; ones with the same name as the main space's are replaced.",
         "Sign-in based routes (OAuth) are not copied. This copies once; later main-space changes require another explicit sync.",
       ];
-    }
-    if (request.kind === "plugin.live.install" || request.kind === "plugin.live.update" ||
-        request.kind === "plugin.live.entry" || request.kind === "plugin.live.remove") {
-      this.host.requireManaged(id);
-      this.host.protectSpecial(id, { allowManager: false });
-      const status = this.host.statusOf(id);
-      if (status !== "running") {
-        throw new WorkbenchPublicError(
-          "workbench/conflict",
-          `The space ${id} is ${status}; ${request.kind} requires a running space. ` +
-          `Use the stopped-space plugin ops (plugin.install, plugin.remove, plugin.toggle) instead.`,
-        );
-      }
-      policyChanges = livePlanChanges(request);
     }
     const running = id && this.host.statusOf(id) === "running" ? [id] : [];
     const taskActivity = request.kind === "space.stop" || request.kind === "space.restart"
@@ -283,47 +241,17 @@ export class SupervisorPlans {
         ctx.message("Reading the main space model settings before writing.");
         const prepared = await this.host.prepareModelSync(id);
         const status = this.host.statusOf(id);
-        if (status !== "running" && status !== "stopped" && status !== "crashed") {
-          throw new WorkbenchPublicError("workbench/conflict", `The space ${id} is ${status}; model sync was not written. Wait for the current transition to finish and preview again.`);
+        if (status !== "stopped" && status !== "crashed") {
+          throw new WorkbenchPublicError("workbench/conflict", `The space ${id} is ${status}; stop it before syncing model settings.`);
         }
         ctx.cancellable(false);
         ctx.phase("models-sync");
-        if (status === "running") {
-          if (!this.host.modelLive) throw new WorkbenchPublicError("workbench/unavailable", "The running space settings surface is unavailable; no model settings were written.");
-          // The child applies volatile settings itself; its process stays running.
-          this.host.diagnosticLog.info("models.live.started", "Live model sync started.", { space: id, routes: prepared.summary.routes.length, credentials: prepared.summary.credentials.length });
-          const result = await this.host.modelLive(prepared, id, ctx, stored.plan.modelsSync);
-          this.host.diagnosticLog.info("models.live.completed", "Live model sync completed.", { space: id });
-          return result;
-        }
         // Stopped/crashed is the only supervisor-side file-write path.
         assertModelSyncPreview(prepared, stored.plan.modelsSync);
         const summary = await this.host.lock.run("space.models.sync", () => prepared.apply(id));
         this.host.diagnosticLog.info("models.files.completed", "Stopped-space model files were written and verified.", { space: id });
         ctx.message(describeModelSync(summary));
         return { spaceId: id, modelsSync: summary, steps: [{ step: "models-sync", status: "done", detail: describeModelSync(summary) }] };
-      }
-      case "plugin.live.install":
-      case "plugin.live.update":
-      case "plugin.live.entry":
-      case "plugin.live.remove": {
-        ctx.phase("live-plugin");
-        const id = this.host.requireManaged(request.spaceId);
-        this.host.protectSpecial(id, { allowManager: false });
-        // The execute-time fingerprint already binds status + generation;
-        // the runner re-checks the same identity before every child call.
-        if (this.host.statusOf(id) !== "running") {
-          throw new WorkbenchPublicError(
-            "workbench/conflict",
-            `The space ${id} stopped since the plan was frozen; the live operation was not submitted.`,
-          );
-        }
-        if (!this.host.pluginLive) {
-          throw new WorkbenchPublicError("workbench/unavailable", "The child remote surface is unavailable.");
-        }
-        // Same job lane as every other profile writer: no supervisor-side
-        // write can overlap the child's own pluginManager application.
-        return await this.host.pluginLive(request, ctx);
       }
       case "service.shutdown": {
         ctx.phase("stopping-children");
@@ -347,15 +275,6 @@ export class SupervisorPlans {
     }
   }
 
-  private async prepareLivePreview(prepared: PreparedMainModelSync, spaceId: string): Promise<ModelSyncSummary> {
-    // Known snapshot limits refuse before even a Remote read. Any required
-    // cleanup namespaces are checked by the shared read-only preview below.
-    assertModelSyncLiveCapable(prepared.snapshot);
-    if (!this.host.modelLivePreview) {
-      throw new WorkbenchPublicError("workbench/unavailable", "The running space model settings preview is unavailable; no model settings were written.");
-    }
-    return this.host.modelLivePreview(prepared, spaceId);
-  }
 
   private fingerprint(request: WorkbenchPlanRequest): string {
     const scanned = "spaceId" in request && typeof this.host.registry.scan === "function"
@@ -380,7 +299,6 @@ export class SupervisorPlans {
     const kind = this.host.lifecycle.relinquishKind;
     if (!kind) return;
     this.host.lifecycle.endRelinquish();
-    this.host.messageBus.close();
     if (kind === "service.shutdown") {
       const terminated = this.pendingCleanStopTerminated ?? [];
       if (terminated.length) {
@@ -467,42 +385,5 @@ export class SupervisorPlans {
     } catch {
       return false;
     }
-  }
-}
-
-/** Approval-time change text for the running-space ops (path B). */
-function livePlanChanges(request: WorkbenchPlanRequest): string[] {
-  const appliedBy = "The change is applied inside the running space by the child's own plugin manager; no supervisor-side profile write happens.";
-  switch (request.kind) {
-    case "plugin.live.install": {
-      let detail = "an exact source";
-      try {
-        detail = pinDetailFor(parsePluginSource(request.source));
-      } catch {
-        // The shared parser already validated this; the plan text keeps the
-        // frozen request rather than reformatting it.
-      }
-      return [
-        `Install plugin ${detail} into the running space ${request.spaceId} through its own plugin manager (installBundle).`,
-        appliedBy,
-      ];
-    }
-    case "plugin.live.update":
-      return [
-        `Update plugin ${request.packageName} to ${request.version} inside the running space ${request.spaceId} through its own plugin manager (updateBundle).`,
-        appliedBy,
-      ];
-    case "plugin.live.entry":
-      return [
-        `${request.enabled ? "Enable" : "Disable"} loader entry ${request.entryId} inside the running space ${request.spaceId} through its own plugin manager (setPluginEnabled).`,
-        appliedBy,
-      ];
-    case "plugin.live.remove":
-      return [
-        `Remove plugin ${request.packageName} from the running space ${request.spaceId} through its own plugin manager (removeBundle).`,
-        appliedBy,
-      ];
-    default:
-      return [request.kind];
   }
 }

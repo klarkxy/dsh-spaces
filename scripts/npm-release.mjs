@@ -12,7 +12,7 @@ const PACKAGE = 'dsh-spaces';
 const REPOSITORY = 'klarkxy/dsh-spaces';
 const ROOT = resolve(import.meta.dirname, '..');
 // Browser is a sealed base with its own product version, not the host-plugin release version.
-const COMPONENTS = ['package.json', ...['plugin', 'supervisor', 'view-bridge', 'doctor']
+const COMPONENTS = ['package.json', ...['plugin', 'supervisor', 'view-bridge']
   .map(name => `packages/${name}/package.json`)];
 const hash = (bytes, algorithm, encoding = 'hex') => createHash(algorithm).update(bytes).digest(encoding);
 

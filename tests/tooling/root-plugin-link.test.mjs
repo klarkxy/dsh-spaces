@@ -32,7 +32,6 @@ test('install verification matches module names, not a Home or unrelated package
   assert.equal(dumpHasSpacesModule('- id: sessions\n  config:\n    root: C:/Temp/dsh-spaces-check/home/sessions\n'), false);
   assert.equal(dumpHasSpacesModule('- id: other\n  name: dsh-spaces-tools\n'), false);
   assert.equal(dumpHasSpacesModule("- id: dsh-spaces\n  name: 'dsh-spaces'\n"), true);
-  assert.equal(dumpHasSpacesModule('- id: dsh-space-control\n  name: dsh-spaces/space-control\n'), true);
 });
 
 test('linked repository resolves the same plugin, client, remotes and patch as the distribution', t => {
@@ -65,7 +64,7 @@ test('linked repository resolves the same plugin, client, remotes and patch as t
       return;
     }
     const require = createRequire(join(profile, 'package.json'));
-    for (const entry of ['.', './client', './typert', './remote', './space-control', './cordis.patch.yml']) {
+    for (const entry of ['.', './client', './typert', './remote', './cordis.patch.yml']) {
       const specifier = entry === '.' ? repo.name : `${repo.name}/${entry.slice(2)}`;
       assert.equal(realpathSync(require.resolve(specifier)), realpathSync(resolve(root, 'packages/plugin', published.exports[entry])));
     }

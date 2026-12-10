@@ -7,9 +7,8 @@
  *
  *   WorkbenchController, pollDelayMs, createDefaultEnv,
  *   workbenchRequestOrigin, requestOriginMounted,
- *   HomeTab, OverlayKind, SettingsDraft, ImportPreviewState,
- *   WorkbenchPluginVersions, WorkbenchEnv, WorkbenchUiState,
- *   WorkbenchReadSurface, SpaceImportResult.
+ *   HomeTab, OverlayKind, SettingsDraft, WorkbenchEnv,
+ *   WorkbenchUiState, WorkbenchReadSurface.
  *
  * The directory is named `store/` and holds no `index.ts`, so an import of
  * `"./store"` keeps resolving to this file and never to the directory.
@@ -23,12 +22,9 @@ export { isSettingsOverlay } from "./store/types";
 export type {
   CreateDialogMode,
   HomeTab,
-  ImportPreviewState,
   OverlayKind,
   SettingsDraft,
-  SpaceImportResult,
   WorkbenchEnv,
-  WorkbenchPluginVersions,
   WorkbenchReadSurface,
   WorkbenchUiState,
 } from "./store/types";

@@ -1,4 +1,3 @@
-import { matchesPluginQuery } from "../../../../shared/plugin";
 import { isExactRuntimeVersion } from "../../../../shared/runtime";
 import type {
   WorkbenchBackup,
@@ -7,7 +6,6 @@ import type {
   WorkbenchPlugin,
   WorkbenchRuntime,
 } from "../../../../shared/workbench";
-import { readPluginLibrary } from "../../products/plugin-library";
 import { WorkbenchJobAbortError, type WorkbenchJobContext, type WorkbenchJobResult } from "../workbench-jobs";
 import type { WorkbenchMaintenancePorts } from "../workbench-maintenance-ports";
 import { MaintenanceContext } from "./context";
@@ -15,14 +13,10 @@ import { HANDOFF_KINDS } from "./constants";
 import { uncertainMaintenance, WorkbenchMaintenanceError } from "./errors";
 import { MaintenancePlanBuilder } from "./plans";
 import { MaintenancePlanStore } from "./plan-store";
-import { MaintenancePluginBatch } from "./plugin-batch";
-import { PluginMutationJournalStore } from "./plugin-mutation-journal";
-import { MaintenancePluginSource } from "./plugin-source";
 import { MaintenanceRuntime } from "./runtime";
-import { publicBackup, publicPlugin } from "./projections";
+import { publicBackup } from "./projections";
 import type { StoredPlan, WorkbenchMaintenanceOptions } from "./types";
-import { isGuardedPackage, isNpmPackageId, parsePlanRequest, requestFromCommand } from "./validation";
-import { unique } from "./util";
+import { parsePlanRequest, requestFromCommand } from "./validation";
 
 /**
  * Maintenance application service. Supervisor runtime supplies ports; this
@@ -31,9 +25,6 @@ import { unique } from "./util";
 export class WorkbenchMaintenance {
   private readonly ctx: MaintenanceContext;
   private readonly planStore: MaintenancePlanStore;
-  private readonly source: MaintenancePluginSource;
-  private readonly journal: PluginMutationJournalStore;
-  private readonly batch: MaintenancePluginBatch;
   private readonly runtime: MaintenanceRuntime;
   private readonly builder: MaintenancePlanBuilder;
   private readonly admittedPlans = new Set<string>();
@@ -41,11 +32,8 @@ export class WorkbenchMaintenance {
   constructor(ports: WorkbenchMaintenancePorts, options: WorkbenchMaintenanceOptions = {}) {
     this.ctx = new MaintenanceContext(ports, options);
     this.planStore = new MaintenancePlanStore(this.ctx);
-    this.source = new MaintenancePluginSource(this.ctx);
-    this.journal = new PluginMutationJournalStore(this.ctx);
-    this.batch = new MaintenancePluginBatch(this.ctx, this.source, this.journal);
     this.runtime = new MaintenanceRuntime(this.ctx, this.planStore);
-    this.builder = new MaintenancePlanBuilder(this.ctx, this.planStore, this.source, this.runtime);
+    this.builder = new MaintenancePlanBuilder(this.ctx, this.runtime);
   }
 
   async preview(request: WorkbenchPlanRequest): Promise<WorkbenchPlan> {
@@ -100,72 +88,7 @@ export class WorkbenchMaintenance {
     if (typeof query !== "string" || query.length > 80) {
       throw new WorkbenchMaintenanceError("workbench/invalid-input");
     }
-    const catalog = this.source.catalogEntries();
-    const library = readPluginLibrary(this.ctx.ports.home);
-    const installed = this.source.installedBySpace();
-    const rows = new Map<string, WorkbenchPlugin>();
-
-    const put = (row: WorkbenchPlugin) => {
-      const key = row.packageName.toLowerCase();
-      const existing = rows.get(key);
-      if (!existing) {
-        rows.set(key, row);
-        return;
-      }
-      const installedIn = unique([...existing.installedIn, ...row.installedIn]);
-      rows.set(key, {
-        ...existing,
-        title: existing.title || row.title,
-        description: existing.description || row.description,
-        version: existing.version ?? row.version,
-        installedIn,
-        protected: existing.protected || row.protected,
-      });
-    };
-
-    for (const entry of catalog) {
-      put(this.source.pluginFromCatalog(entry, installed));
-    }
-    for (const entry of library) {
-      put(this.source.pluginFromLibrary(entry, installed));
-    }
-    for (const [spaceId, list] of Object.entries(installed)) {
-      for (const item of list) {
-        put({
-          id: item.name,
-          title: item.name,
-          packageName: item.name,
-          description: "",
-          version: item.version ?? null,
-          installedIn: [spaceId],
-          protected: item.protected || isGuardedPackage(item.name),
-        });
-      }
-    }
-
-    const q = query.trim();
-    let list = [...rows.values()];
-    if (q) {
-      list = list.filter((row) =>
-        matchesPluginQuery(
-          {
-            id: row.id,
-            repo: row.packageName,
-            owner: row.packageName,
-            packageName: row.packageName,
-            description: row.description,
-            tags: [],
-          },
-          q,
-        ) || row.packageName.toLowerCase() === q.toLowerCase() || row.id.toLowerCase() === q.toLowerCase(),
-      );
-    }
-    if (q && list.length === 0 && isNpmPackageId(q)) {
-      const remote = await this.source.lookupNpmPackage(q);
-      if (remote) list = [remote];
-    }
-    list.sort((a, b) => a.title.localeCompare(b.title) || a.packageName.localeCompare(b.packageName));
-    return list.map(publicPlugin);
+    return [];
   }
 
   async runtimes(): Promise<WorkbenchRuntime[]> {
@@ -241,36 +164,12 @@ export class WorkbenchMaintenance {
         return work();
       };
       switch (stored.command.kind) {
-        case "plugin.install": {
-          const command = stored.command;
-          return await this.finishPlan(stored, () => this.batch.runPluginInstall(command, ctx, stored.id, () => {
-            irreversible = true;
-          }));
-        }
-        case "plugin.install.spec": {
-          const command = stored.command;
-          return await this.finishPlan(stored, () => this.batch.runPluginInstallSpec(command, ctx, stored.id, () => {
-            irreversible = true;
-          }));
-        }
-        case "plugin.remove": {
-          const command = stored.command;
-          return await this.finishPlan(stored, () => this.batch.runPluginRemove(command, ctx, stored.id, () => {
-            irreversible = true;
-          }));
-        }
-        case "plugin.toggle": {
-          const command = stored.command;
-          return await this.finishPlan(stored, () => this.batch.runPluginToggle(command, ctx, stored.id, () => {
-            irreversible = true;
-          }));
-        }
+        case "plugin.install":
+        case "plugin.install.spec":
+        case "plugin.remove":
+        case "plugin.toggle":
         case "plugin.cleanup-manager":
-          await this.batch.runCleanupManager(stored.command, ctx, stored.id, () => {
-            irreversible = true;
-          });
-          this.planStore.mark(stored, "succeeded");
-          return;
+          throw new WorkbenchMaintenanceError("workbench/unsupported");
         case "space.runtime.set": {
           const command = stored.command;
           return await this.finishPlan(stored, () =>

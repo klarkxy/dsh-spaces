@@ -40,10 +40,6 @@ Spaces 安装在现有 DSH Web 或 Desktop 宿主中。初始化后，原应用�
 
 设置页的空间列表点击行即打开该空间的设置详情（含“常规 / 插件 / 高级”三页），右侧 `⋯` 按钮与右键菜单统一提供空间设置、启动/重启/停止、导出分享文件、存为模板、上移/下移、重命名、换图标与删除。常规页为每个空间提供“打开 Desktop 时启动”，默认关闭；开启后，只在用户打开 Desktop 且管理服务就绪时启动该空间一次。设置页“通用”中的“服务设置”另提供“启动服务时恢复上次正常关闭前运行中的空间”，默认开启。
 
-主空间（web/desktop）在 Creator（`cordis` preset）下可用四个宿主工具：`spaces_context`（服务纪元/版本/可写性/忙闲/可用模型源）、`spaces_create_preview`（冻结一次性计划）、`spaces_create_execute`（单次审批后按 requestId 执行单个组合作业）、`spaces_job`（按作业 id 读结果）。执行是一个串行作业：prepare/运行时安装 → create → view-bridge → models-sync（选择主空间模型时）→ 逐项插件安装并读回 → 可选 start；首处失败即停止，partial 结果如实记录，不重试、不回滚。插件只接受 npm 精确版本或 GitHub 完整 commit，install script 仅在审批明确列出的 allowBuilds 键下运行。工具经独立 Creator scope 调用，只授予创建相关命令。
-
-同一 preset 下还有空间总控工具：只读 `spaces_overview`、`spaces_inspect`、`spaces_logs`、`spaces_templates`；两阶段变更 `spaces_import_preview`、`spaces_plan` → `spaces_execute`，用 `spaces_control_job` 读结果。变更计划绑定服务纪元、状态版本、目标指纹和有效期，执行前重验并在独立审批中列出目标与精确来源；停止态和运行中插件操作不能同时写同一 profile。子空间界面自动化工具（`spaces_ui_*`）已于 2026-11-28 移除。
-
 Browser base 已移除：既有 Browser 空间仍显示并可删除，启动时提示本版本不再支持，空间与数据原样保留。
 
 ## 4. 启停与服务生命周期
@@ -80,8 +76,8 @@ queued → running → succeeded / failed / cancelled
 
 | 时机 | 入口 | 条件 |
 | --- | --- | --- |
-| 创建时 | 新建对话框选择“使用主空间模型”（默认），或主空间 Creator 工具 `modelSource: "main"` | 创建作业的 `models-sync` 步骤 |
-| 手动 | 空间详情 → 常规 →“从主空间同步模型”，或主空间 `spaces_plan` 的 `models.sync` | 运行中、已停止或异常退出的受管 Web 空间 |
+| 创建时 | 新建对话框选择“使用主空间模型”（默认） | 创建作业的 `models-sync` 步骤 |
+| 手动 | 空间详情 → 常规 →“从主空间同步模型” | 运行中、已停止或异常退出的受管 Web 空间 |
 
 同步复制主空间的 `llm-pi-ai` 路由、`llm-deepseek` 配置、默认模型和这些路由引用的 Key。同名路由以主空间为准，空间自己添加的路由保留。首次同步绝不按名称猜删历史路由或 Key。成功同步会在目标自己的 `hub/<空间ID>/model-sync-provenance.json` 原子写入严格校验的来源账本（无秘密明文或配置原值，只含键名和逐项随机盐比较摘要，按敏感等价物保护）；后续同步只在账本证明、主空间已删除且目标仍保持同步写入状态时，精确删除旧路由、默认模型/DeepSeek 字段及未被其它配置引用的旧 Key。用户改过/接管的配置和仍被引用的 Key 保留。账本损坏会原样保留并在任何目标写入前报告失败，不会自动修复。
 

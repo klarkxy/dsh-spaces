@@ -65,10 +65,6 @@ export interface WorkbenchHttpRuntime {
   readWorkbenchAppAsset(): Buffer | string | null;
   readWorkbenchStaticAsset(file: string): Buffer | string | null;
   /** Private LLM delegation registration and per-owned-run transport. */
-  /** Private Creator scoped channel for the trusted main-space identity. */
-  handleCreatorRequest?(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
-  /** Private Control scoped channel for the trusted main-space identity. */
-  handleControlRequest?(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
 }
 
 const STATIC_ASSET_SET: ReadonlySet<string> = new Set(staticAssets.files);
@@ -212,8 +208,6 @@ async function handleRequest(
       deny(res, 403, "workbench/forbidden", "Host is not the supervisor loopback entry.");
       return;
     }
-    if (await host.handleCreatorRequest?.(req, res)) return;
-    if (await host.handleControlRequest?.(req, res)) return;
     if (req.method === "OPTIONS") {
       if (!originAllowed(req, host, { allowMissing: false })) {
         deny(res, 403, "workbench/forbidden", "Origin is not allowed.");

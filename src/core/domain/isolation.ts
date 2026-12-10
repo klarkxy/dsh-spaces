@@ -105,14 +105,11 @@ export function applyIsolationPatch(original: string, name: string, source: stri
   return body.endsWith("\n") ? body : `${body}\n`;
 }
 
-export const SPACE_CONTROL_ROW_ID = "dsh-space-control";
-
 /**
  * Force one top-level patch row `disabled: true`, appending it when absent.
  * Duplicate ids and non-static disabled values fail instead of being
  * rewritten. Used for bundle rows a managed profile must never mount even
- * when a component patch inserts them (e.g. the main-space-only control
- * tools inside the manager and Browser profiles).
+ * when a component patch inserts them.
  */
 export function ensureDisabledRow(original: string, id: string, source: string): string {
   const doc = parsePatchDocument(original, source);

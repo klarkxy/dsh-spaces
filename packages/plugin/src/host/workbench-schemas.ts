@@ -9,12 +9,7 @@ import {
   workbenchProductRequestSchema,
   workbenchProductResultSchema,
 } from "../../../../src/shared/workbench-product-schemas";
-import {
-  modelSyncCleanupSchema,
-  modelSyncRetentionReasonSchema,
-  modelSyncRetainedItemSchema,
-  modelSyncSummarySchema,
-} from "../../../../src/shared/model-sync-schemas";
+import { modelSyncSummarySchema } from "../../../../src/shared/model-sync-schemas";
 import { parseLoopbackOrigin, parseRelativeEntryPath } from "../../../../src/shared/loopback";
 import { validClientFailureReport } from "../types";
 
@@ -24,9 +19,6 @@ export {
   workbenchProductOutcomeSchema,
   workbenchProductRequestSchema,
   workbenchProductResultSchema,
-  modelSyncCleanupSchema,
-  modelSyncRetentionReasonSchema,
-  modelSyncRetainedItemSchema,
   modelSyncSummarySchema,
 };
 

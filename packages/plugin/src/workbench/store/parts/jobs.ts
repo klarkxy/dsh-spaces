@@ -39,12 +39,16 @@ export class Jobs {
     this.ctx.handledProductJobs.add(job.id);
     const product = job.result?.product;
     const resultSpaceId = job.result?.spaceId;
+    const openDetailExists = Boolean(
+      this.ctx.ui.detailSpaceId &&
+      this.ctx.ui.state?.spaces.some((space) => space.id === this.ctx.ui.detailSpaceId),
+    );
     if (job.status === "succeeded" && (job.kind === "plan.execute" || job.kind === "control.execute") &&
-        this.ctx.ui.detailSpaceId && (this.ctx.ui.detailSpaceId === resultSpaceId || job.affectedSpaceIds.includes(this.ctx.ui.detailSpaceId))) {
+        openDetailExists && this.ctx.ui.detailSpaceId &&
+        (this.ctx.ui.detailSpaceId === resultSpaceId || job.affectedSpaceIds.includes(this.ctx.ui.detailSpaceId))) {
       // Offline plugin plans can finish without a result payload. Their target
-      // inventory still needs to refresh, just like a completed live change.
+      // detail still needs to refresh, just like a completed live change.
       void this.parts.product.loadDetail(this.ctx.ui.detailSpaceId);
-      if (!job.result?.pluginApplication) void this.parts.product.searchPlugins(this.ctx.ui.pluginQuery);
     }
     if (job.status === "succeeded" && job.result?.pluginApplication) {
       const application = job.result.pluginApplication;
@@ -57,11 +61,9 @@ export class Jobs {
       if (spaceIds.length > 0) {
         this.ctx.patch({ pluginOutcomeNotice: { jobId: job.id, application, spaceIds } });
       }
-      if (this.ctx.ui.detailSpaceId) {
-        void this.parts.product.searchPlugins(this.ctx.ui.pluginQuery);
-        if (!resultSpaceId && (spaceIds.includes(this.ctx.ui.detailSpaceId) || job.affectedSpaceIds.includes(this.ctx.ui.detailSpaceId))) {
-          void this.parts.product.loadDetail(this.ctx.ui.detailSpaceId);
-        }
+      if (this.ctx.ui.detailSpaceId && openDetailExists &&
+          !resultSpaceId && (spaceIds.includes(this.ctx.ui.detailSpaceId) || job.affectedSpaceIds.includes(this.ctx.ui.detailSpaceId))) {
+        void this.parts.product.loadDetail(this.ctx.ui.detailSpaceId);
       }
     }
     if (product) this.ctx.patch({ lastProductOutcome: product });
@@ -81,33 +83,6 @@ export class Jobs {
           settingsStatus: "idle",
         });
         void this.parts.product.loadSettings();
-      }
-    } else if (job.status === "succeeded") {
-      if (job.kind === "catalog.refresh" || product?.kind === "catalog.refresh") {
-        this.ctx.patch({ catalogStatus: "idle" });
-        if (this.ctx.ui.homeTab === "plugins" || this.ctx.ui.detailSpaceId) void this.parts.product.loadCatalog(this.ctx.ui.pluginQuery);
-      }
-      if (
-        job.kind === "plugin.download" ||
-        job.kind === "plugin.library.remove" ||
-        product?.kind === "plugin.download" ||
-        product?.kind === "plugin.library.remove"
-      ) {
-        this.ctx.patch({ libraryStatus: "idle" });
-        if (this.ctx.ui.homeTab === "plugins") void this.parts.product.loadLibrary();
-      }
-      if (
-        job.kind === "template.save" ||
-        job.kind === "template.delete" ||
-        job.kind === "template.create" ||
-        job.kind === "space.import" ||
-        product?.kind === "template.save" ||
-        product?.kind === "template.delete" ||
-        product?.kind === "template.create" ||
-        product?.kind === "space.import"
-      ) {
-        this.ctx.patch({ templatesStatus: "idle" });
-        if (this.ctx.ui.homeTab === "templates" || this.ctx.ui.overlay?.type === "create") void this.parts.product.loadTemplates();
       }
     }
   }

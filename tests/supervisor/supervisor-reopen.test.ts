@@ -9,14 +9,12 @@ import { retirePreviousSupervisor } from "../../src/adapters/node/home/superviso
 import { inspectHomeToolchain } from "../../src/adapters/node/home/control-residue.ts";
 import { attachExistingSupervisor } from "../../packages/plugin/src/host/supervisor-attach.ts";
 import { WorkbenchJobStore } from "../../src/adapters/node/maintenance/workbench-jobs.ts";
-import { SpaceMessageRouter } from "../../src/adapters/node/message-bus/router.ts";
 import { SupervisorLifecycle } from "../../src/adapters/node/supervisor/lifecycle.ts";
 import { SpaceRunRegistry } from "../../src/adapters/node/supervisor/space-runs.ts";
 import { SupervisorPlans } from "../../src/adapters/node/supervisor/plans.ts";
 import { HomeOperationLock } from "../../src/adapters/node/home/home-operation-lock.ts";
 import { ProfileRegistry } from "../../src/adapters/node/profile/profile-registry.ts";
 import { createDiagnosticLogger } from "../../src/adapters/node/diagnostics/rotating-log.ts";
-import { emptyModelSyncCleanup } from "../../src/adapters/node/llm/main-model-sync.ts";
 
 const homes: string[] = [];
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
@@ -227,11 +225,10 @@ test("an earlier queued plan cannot authorize shutdown using its own persisted s
     const lifecycle = new SupervisorLifecycle();
     lifecycle.handle = handle;
     const runs = new SpaceRunRegistry();
-    const messageBus = new SpaceMessageRouter();
-    const options = { home, bin: "", onNormalExit: () => { exited = true; } };
+      const options = { home, bin: "", onNormalExit: () => { exited = true; } };
     const supervisorPlans = new SupervisorPlans({
       diagnosticLog: createDiagnosticLogger(home, "supervisor"),
-      home, lifecycle, runs, messageBus, options,
+      home, lifecycle, runs, options,
       jobs: () => jobs,
       instances: () => { throw new Error("not used"); },
       lock: new HomeOperationLock(home), registry: new ProfileRegistry(home),
@@ -248,7 +245,7 @@ test("an earlier queued plan cannot authorize shutdown using its own persisted s
       captureCleanStop: () => [], writeCleanStop: () => {},
       startSpace: async () => undefined,
       mainProfile: () => "web",
-      prepareModelSync: async () => { const summary = { mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }; return { summary, snapshot: { providers: {}, deepseek: false, refs: {}, records: {}, skipped: [], missingCredentials: [] }, cleanup: emptyModelSyncCleanup(), writeProvenance: () => undefined, apply: async () => summary }; },
+      prepareModelSync: async () => { const summary = { mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }; return { summary, snapshot: { providers: {}, deepseek: false, refs: {}, records: {}, skipped: [], missingCredentials: [] }, apply: async () => summary }; },
       currentServiceEpoch: () => "", stateRevision: () => "",
       productObservation: () => ({ serviceEpoch: "", expectedRevision: "" }),
       assertLiveContext: () => {},
@@ -299,7 +296,7 @@ test("shutdown persistence diagnostics distinguish failure before stopping from 
     const epoch = "a".repeat(64);
     const plans = new SupervisorPlans({
       diagnosticLog: createDiagnosticLogger(home, "supervisor"),
-      home, lifecycle, runs: new SpaceRunRegistry(), messageBus: new SpaceMessageRouter(),
+      home, lifecycle, runs: new SpaceRunRegistry(),
       options: { home, bin: "", onNormalExit: () => { normalExit = true; } },
       lock: new HomeOperationLock(home), registry: new ProfileRegistry(home),
       now: () => new Date(), jobs: () => jobs,
@@ -312,7 +309,7 @@ test("shutdown persistence diagnostics distinguish failure before stopping from 
       captureCleanStop: () => [], writeCleanStop: () => {},
       startSpace: async () => undefined,
       mainProfile: () => "web",
-      prepareModelSync: async () => { const summary = { mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }; return { summary, snapshot: { providers: {}, deepseek: false, refs: {}, records: {}, skipped: [], missingCredentials: [] }, cleanup: emptyModelSyncCleanup(), writeProvenance: () => undefined, apply: async () => summary }; },
+      prepareModelSync: async () => { const summary = { mainProfile: "web", routes: [], deepseek: false, credentials: [], skipped: [], missingCredentials: [] }; return { summary, snapshot: { providers: {}, deepseek: false, refs: {}, records: {}, skipped: [], missingCredentials: [] }, apply: async () => summary }; },
       currentServiceEpoch: () => epoch,
       stateRevision: () => "revision",
       productObservation: () => ({ serviceEpoch: epoch, expectedRevision: "revision" }),

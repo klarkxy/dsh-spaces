@@ -4,8 +4,19 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 
 ## [Unreleased]
 
+### Removed
+
+- The main-space AI Creator and space-control tool planes were retired: the `spaces_context` / `spaces_create_*` / `spaces_job` tools, the `dsh-spaces/space-control` subpath bundle, their loopback registration channels and the Creator acceptance harness are removed. The remaining supported control surface is the Workbench: space list, creation with an optional one-shot copy of the main-space model settings, start/stop/restart/delete, rename/icon, explicit model copy to a stopped space, and settings/logs/diagnostics.
+- Space sharing and `.dshspace` import/export, space templates and the space recipe surface are removed. Their historical job records remain readable; new requests for retired product commands return `workbench/unsupported`.
+- Batch plugin maintenance and live child plugin RPC (`plugin.live.*`) are removed; plugin operations use the remaining stopped-space lifecycle paths.
+- The built-in plugin catalog/store download engine and plugin library are removed. Catalog/library reads return empty snapshots where needed for old clients, while retired mutations return `workbench/unsupported`.
+- `packages/doctor` and the legacy XP compatibility diagnostics are removed.
+- The space message bus, live model sync and the model-sync provenance ledger are removed. Main-space model copy is now one-shot at creation or into a stopped/crashed space, with no ledger-proven cleanup pass; 0.5.x job records carrying the old cleanup summary remain readable and that legacy field is dropped from public results.
+
 ### Changed
 
+- Stat-validated read caches now avoid repeated cold-path scans in `ProfileRegistry`, hub settings and Supervisor space plugin/settings reads while invalidating on `(mtimeMs, ctimeMs, size, ino)` changes.
+- The Workbench client no longer issues retired template/share/import/catalog/library/plugin-version reads when opening creation dialogs or space detail pages; deleting the open space now returns the detail page to the list before job handling, avoiding reads against a vanished space.
 - The main host plugin now requires DSH `>=0.2.2-rc.5`; new spaces, the build SDK and CI default to `0.2.2-rc.5`. Existing spaces keep their pinned runtime, with `0.2.0-rc.2` still the minimum for child spaces. Host routes declare explicit `auth: "required"` under the rc.2 route admission rules.
 - The workbench client store is a composition of a shared context and eight collaborators behind the unchanged `WorkbenchController` facade instead of a nine-level class chain (issue #30).
 - Diagnostic log writes no longer re-verify the directory and scan archives on every line; writes remain synchronous so crash/exit records stay durable (issue #30).
@@ -59,9 +70,6 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 - Supervisor startup now marks the workbench surface and `startupStatus` ready before running serial `auto-resume-*` child space starts in the background, so opening Desktop or attaching to a new Supervisor no longer blocks on child space cold starts and `WorkbenchState.autoResume` reports live progress.
 - Runtime installation on Windows no longer fails with "Windows system directory is unavailable for ZIP extraction" when the host was launched with upper-case environment names (for example from Git Bash): the install worker thread now reads `SystemRoot`, `APPDATA` and `PATH` case-insensitively.
 - Reloading Desktop with a collapsed Windows spaces rail now keeps the rail hidden on first paint from `localStorage["dsh-spaces.native.rail"]`.
-- Main-space model sync now applies the same running-target capability bound at preview and execution: provider credential records and plans over 64 report steps are refused before a plan or any write. Creation-time sync keeps using the stopped-file path.
-- Repeated model sync uses a strict, atomically written per-space provenance ledger at `hub/<spaceId>/model-sync-provenance.json` to remove only old synchronized routes, default/DeepSeek fields and unreferenced credentials whose current state still matches. First sync never deletes by name; user-changed or still-referenced settings are retained. The ledger contains names and per-entry random-salt comparison hashes for every item, never plain digests of configuration, secret values, or raw config. Running targets retain old refs when Remote cannot prove the old value unchanged, and report provider records as unsupported instead of claiming deletion.
-- Model sync plans, control approvals, final job results and the Workbench confirmation now show planned removals, retained items and their reasons. The optional `cleanup` summary remains backward-compatible with old fixtures and jobs; absence never means cleanup already happened.
 
 - Supervisor portal state-stream and view deadlines now count only page-visible time. The first state handshake is still sent when the tab starts hidden; after a snapshot exists, becoming hidden closes the stream and becoming visible opens a new one, and exhausting the remaining visible budget still fails terminally without retry.
 - Ordinary child space views now enter through the view-bridge route `/__dsh-spaces/view-entry`, which sends `Origin-Agent-Cluster: ?1` and replaces itself with `/`, so each child space gets its own renderer process instead of sharing one with the portal and workbench. A child page crash or long main-thread task no longer takes down the whole Spaces surface.
