@@ -187,7 +187,7 @@ function eventsResponse(body: string, init: ResponseInit = {}): Response {
 
 test("standalone stateEvents opens the SSE endpoint and yields state and ping frames", async () => {
   const calls: Array<{ url: string; init: RequestInit }> = [];
-  const state = { protocolVersion: 2, serviceEpoch: EPOCH, marker: "state" };
+  const state = hostV2State(EPOCH);
   const remote = createHttpWorkbenchApi(async (url, init) => {
     calls.push({ url: String(url), init: init ?? {} });
     return eventsResponse([
