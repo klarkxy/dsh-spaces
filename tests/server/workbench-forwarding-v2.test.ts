@@ -339,6 +339,24 @@ test("standalone HTTP API forwards context and product and does not invent obser
         },
       });
     }
+    if (endpoint === "preview") {
+      return Response.json({
+        ok: true,
+        value: {
+          id: "plan1",
+          kind: "space.stop",
+          title: "Stop",
+          scope: "space",
+          affectedSpaceIds: ["notes"],
+          runningSpaceIds: [],
+          changes: ["stop"],
+          destructive: true,
+          expiresAt: SINCE,
+          serviceEpoch: EPOCH,
+          stateRevision: REVISION,
+        },
+      });
+    }
     return Response.json({ ok: true, value: jobValue() });
   });
   await remote.submit({ kind: "space.start", spaceId: "notes" }, "req1", context);

@@ -7,6 +7,7 @@ import {
   type WorkbenchApiResult,
   type WorkbenchState,
 } from "../../../../src/shared/workbench";
+import { parseWorkbenchApiResult, parseWorkbenchState } from "../../../../src/shared/workbench-contract";
 import { readWorkbenchEventFrames } from "../../../../src/shared/workbench-events";
 import { publicWorkbenchErrorMessage } from "../../../../src/shared/workbench-errors";
 import { WorkbenchRemoteError } from "./remote-error";
@@ -69,11 +70,14 @@ async function callHttp<K extends WorkbenchApiMethod>(
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) throw invalidResponse(endpoint);
   const row = body as { ok?: unknown; value?: unknown; error?: unknown };
-  if (row.ok === true && Object.hasOwn(row, "value")) return row.value as WorkbenchApiResult<K>;
+  if (response.ok && row.ok === true && Object.hasOwn(row, "value")) {
+    const parsed = parseWorkbenchApiResult(method, row.value);
+    if (parsed === null) throw invalidResponse(endpoint);
+    return parsed;
+  }
   if (row.ok === false) throw backendError(row.error, endpoint);
   throw invalidResponse(endpoint);
 }
-
 
 export type WorkbenchStateEvent =
   | { type: "state"; state: WorkbenchState }
@@ -118,7 +122,9 @@ async function* stateEvents(fetchImpl: typeof fetch, signal: AbortSignal): Async
       if (frame.event === "ping") {
         yield { type: "ping" };
       } else if (frame.event === "state") {
-        yield { type: "state", state: frame.data as WorkbenchState };
+        const state = parseWorkbenchState(frame.data);
+        if (!state) throw invalidResponse(EVENTS_ENDPOINT);
+        yield { type: "state", state };
       } else if (frame.event === "error") {
         throw backendError(frame.data, EVENTS_ENDPOINT);
       } else {

@@ -399,8 +399,8 @@ test("DOM: stale rail and adjacent clicks enter once while preserving native DOM
   const js=bundle.outputFiles[0].text;
   let supervisorOrigin="", childOrigin="";
   const calls: string[]=[], viewTargets: string[]=[];
-  const space=(id:string,name:string,isHost=false) => ({ id,displayName:name,isHost,hasWebApp:true,icon:"",status:"running",generation:1,managed:true });
-  const state={ protocolVersion:2,serviceEpoch:EPOCH,revision:REVISION,role:"manager",managerId:"spaces-hub",availability:"ready",writable:true,maintenance:false,reasons:[],spaces:[space("spaces-hub","Manager",true),space("alpha","Alpha")],jobs:[],cliVersion:"0.1.7-alpha.1" };
+  const space=(id:string,name:string,isHost=false) => ({ id,displayName:name,isHost,hasWebApp:true,icon:"",status:"running",generation:1,managed:true,dshVersion:null });
+  const state={ protocolVersion:2,serviceEpoch:EPOCH,revision:REVISION,role:"manager",managerId:"spaces-hub",owner:null,availability:"ready",writable:true,mode:"verified-full",dshVersion:"0.1.7-alpha.1",maintenance:false,reasons:[],spaces:[space("spaces-hub","Manager",true),space("alpha","Alpha")],jobs:[] };
   state.spaces[1].status = "stopped";
   const view=(id:string) => ({serviceEpoch:EPOCH,spaceId:id,generation:1,origin:childOrigin,entryOrigin:supervisorOrigin,entryPath:`/view/${id}/1`,channel:`ch-${id}-1`});
   const hint=(id:string) => ({parentOrigin:supervisorOrigin,spaceId:id,generation:1,channel:`ch-${id}-1`,serviceEpoch:EPOCH});
