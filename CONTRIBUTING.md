@@ -16,6 +16,6 @@ On Windows, run `pnpm run check:all` with an external `--temp-root` outside the 
 
 ## Review Boundaries
 
-- Follow the [let-it-crash fault policy](docs/let-it-crash.md) — surface real failure stages and causes rather than hiding them behind silent retries or automatic repairs.
+- Follow the [let-it-crash fault policy](docs/let-it-crash.md): surface real failure stages and causes rather than hiding them behind silent retries or automatic repairs.
 - Keep `README.md` user-facing and avoid linking to untracked `.sandbox/` or temporary check directories (verified by `node scripts/check-docs.mjs`).
-- See [Architecture](docs/architecture.md) and [Management Contract](tasks/merge-contract-v2.md) before changing Supervisor or Workbench protocols.
+- Do not duplicate code-derivable API lists, flag tables, or module walkthroughs in documentation; read `src/shared/` and `packages/` directly.
