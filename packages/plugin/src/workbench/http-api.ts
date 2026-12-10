@@ -70,7 +70,7 @@ async function callHttp<K extends WorkbenchApiMethod>(
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) throw invalidResponse(endpoint);
   const row = body as { ok?: unknown; value?: unknown; error?: unknown };
-  if (row.ok === true && Object.hasOwn(row, "value")) {
+  if (response.ok && row.ok === true && Object.hasOwn(row, "value")) {
     const parsed = parseWorkbenchApiResult(method, row.value);
     if (parsed === null) throw invalidResponse(endpoint);
     return parsed;

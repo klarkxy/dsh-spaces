@@ -79,6 +79,11 @@ export async function* readWorkbenchEventFrames(response: Response): AsyncGenera
       throw error;
     }
     for (const frame of frameParser.completeFrames()) yield frame;
+    if (buffer.split(/\r?\n/).some((line) => line.length > 0 && !line.startsWith(":"))) {
+      const error = new Error("The event stream ended with an incomplete frame.");
+      error.name = "WorkbenchEventsInvalid";
+      throw error;
+    }
   } finally {
     // Cancellation is best-effort; a cloned or broken body must not keep the
     // invalid-frame failure from reaching the caller.
