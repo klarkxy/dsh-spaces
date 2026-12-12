@@ -18,7 +18,7 @@ import { PatchWriter } from "./profile/patch-writer";
 import { composeMainProfileDump } from "./profile/bound-app-boot";
 import { pluginAdd, pluginLinkDirectory, pluginRemove } from "./products/plugin-ops";
 import { ProcessManager, type KillKind, type ProcessRuntime } from "./runtime/process-manager";
-import { setPackageSource } from "./runtime/toolchain";
+import { nodeForDshCli, setPackageSource } from "./runtime/toolchain";
 import { describeModelSync, prepareMainModelSync, readSpaceModelConfig, syncMainModels, type ModelSyncSummary, type PreparedMainModelSync, type ModelSyncInput } from "./llm/main-model-sync";
 import { ProfileRegistry } from "./profile/profile-registry";
 import type { RuntimeStore } from "./runtime/runtime-store";
@@ -1303,7 +1303,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     const children = new CooperativeChildren();
     const runtime: Partial<ProcessRuntime> = {
       ...injected,
-      spawn: (args, options) => {
+      spawn: (args, options, selectedNode) => {
         const profile = args[args.indexOf("--profile") + 1] ?? "";
         const env: NodeJS.ProcessEnv = {
           ...(options.env as NodeJS.ProcessEnv | undefined),
@@ -1320,7 +1320,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
           phase: "spawning", port, generation: this.runs.generation(profile),
           origin: `http://127.0.0.1:${port}`, startedAt: this.now().toISOString() })}\n`);
         let child;
-        try { child = spawnFn(args, { ...options, env }); }
+        try { child = spawnFn(args, { ...options, env }, selectedNode); }
         catch (error) { this.instances.removeInstanceRecord(profile); throw error; }
         if (child.pid) {
           this.llmOps.attachChild(profile, child, this.runs.generation(profile), this.stateModel.currentServiceEpoch());
@@ -1343,6 +1343,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         });
         return child;
       },
+      selectNode: injected.selectNode ?? (injected.spawn ? undefined : (bin) => nodeForDshCli(bin, this.nodeExe)),
       ensureCli: injected.ensureCli ?? (async (profile) => this.toolchain.resolveCliBin(profile) ?? this.options.bin),
       // Managed profiles are already prepared independently. Even dump-config
       // can materialize files in the user's default web profile.

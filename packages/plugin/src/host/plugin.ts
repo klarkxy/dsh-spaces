@@ -94,6 +94,12 @@ interface HostConnectionAdmission {
   requestRejection?(request: IncomingMessage): 401 | 403 | undefined;
 }
 
+/** New WebServer routes receive an authenticated transport-owned third argument. */
+interface HandoffPeer {
+  principal?: { kind?: string };
+  signal?: AbortSignal;
+}
+
 const DSH_WEB_AUTH_REQUIRED = "dsh web authentication required; reopen the URL printed by dsh web.\n";
 
 function contextService<T>(ctx: Context, name: string): T | undefined {
@@ -103,12 +109,20 @@ function contextService<T>(ctx: Context, name: string): T | undefined {
 
 /**
  * Admit an authenticated DSH browser session. DSH 0.2.2-rc.5 does not
- * enforce the route `auth` field, so the handler must refuse before minting.
+ * enforce the route auth field, so retain its explicit fail-closed check.
+ * Newer carriers authenticate first and supply a scoped, independently
+ * authenticated Peer; only the owner may obtain a Workbench handoff.
  */
-function admitDshBrowserSession(req: IncomingMessage, res: ServerResponse, connection: HostConnectionAdmission | undefined): boolean {
-  const rejection = connection && typeof connection.requestRejection === "function"
-    ? connection.requestRejection(req)
-    : 401;
+function admitDshBrowserSession(
+  req: IncomingMessage, res: ServerResponse, connection: HostConnectionAdmission | undefined, peer?: HandoffPeer,
+): boolean {
+  let rejection: 401 | 403 | undefined;
+  if (peer !== undefined) {
+    if (!peer?.signal || peer.signal.aborted) rejection = 401;
+    else if (peer.principal?.kind !== "owner") rejection = 403;
+  } else {
+    rejection = typeof connection?.requestRejection === "function" ? connection.requestRejection(req) : 401;
+  }
   if (rejection === undefined) return true;
   res.writeHead(rejection, { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" });
   const body = rejection === 401 ? DSH_WEB_AUTH_REQUIRED : "forbidden";
@@ -122,7 +136,7 @@ function installHandoffRoute(ctx: Context, runtime: WorkbenchHostRuntime): void 
       kind: "exact";
       path: string;
       auth?: "anonymous" | "required" | "deny";
-      handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
+      handler: (req: IncomingMessage, res: ServerResponse, peer?: HandoffPeer) => void | Promise<void>;
     }): () => void;
   }>(ctx, "webServer");
   if (!webServer || typeof webServer.register !== "function") return;
@@ -132,9 +146,15 @@ function installHandoffRoute(ctx: Context, runtime: WorkbenchHostRuntime): void 
       kind: "exact",
       path: HANDOFF_PATH,
       auth: "required",
-      handler: async (req, res) => {
-        if (!admitDshBrowserSession(req, res, contextService<HostConnectionAdmission>(ctx, "connection"))) return;
+      handler: async (req, res, peer) => {
+        if (!admitDshBrowserSession(req, res, contextService<HostConnectionAdmission>(ctx, "connection"), peer)) return;
         const target = await runtime.returnTarget();
+        // Do not deliver a one-use URL if the authenticated peer disappeared while minting it.
+        if (res.destroyed) return;
+        if (peer?.signal?.aborted) {
+          admitDshBrowserSession(req, res, undefined, peer);
+          return;
+        }
         const href =
           target.available && target.origin && target.path
             ? authorizedHandoffHref(target.origin, target.path)

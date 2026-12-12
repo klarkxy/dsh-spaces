@@ -89,6 +89,38 @@ test("a default that names a skipped route is not copied", () => {
   assert.equal(snapshot.defaultModelSkipped, "codex");
 });
 
+test("the official DeepSeek API default survives a copy when its route is present", () => {
+  const dump = DUMP.replace("provider: gw", "provider: deepseek-official").replace("model: gw-large", "model: deepseek-v4-flash");
+  const snapshot = readMainModelSnapshot(dump, "H:/home", () => MAIN_CREDENTIALS);
+  assert.deepEqual(snapshot.defaultModel, { provider: "deepseek-official", model: "deepseek-v4-flash", reasoningEffort: "high" });
+});
+
+test("an unavailable default provider does not replace the space default", () => {
+  const dump = DUMP.replace("provider: gw", "provider: main-only");
+  const snapshot = readMainModelSnapshot(dump, "H:/home", () => MAIN_CREDENTIALS);
+  assert.equal(snapshot.defaultModel, undefined);
+  assert.equal(snapshot.defaultModelSkipped, "main-only");
+  const existing = "- id: agent-default-model\n  config: { provider: space-default, model: m }\n";
+  assert.deepEqual(parse(applySnapshotToPatch(existing, snapshot))[0].config, { provider: "space-default", model: "m" });
+});
+
+test("a later independent provider row is reported, not confused with a dictionary route of the same name", () => {
+  const row = `- id: gateway-row
+  name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+  config:
+    provider: gw
+    apiKeyEnv: MAIN_ONLY
+`;
+  const snapshot = readMainModelSnapshot(DUMP + row, "H:/home", () => MAIN_CREDENTIALS);
+  assert.equal(snapshot.defaultModel, undefined);
+  assert.equal(snapshot.defaultModelSkipped, "gw");
+  assert.equal(Object.hasOwn(snapshot.providers, "gw"), false);
+  assert.equal(Object.hasOwn(snapshot.refs, "GW_KEY"), false);
+  assert.deepEqual(snapshot.skipped.at(-1), { route: "gw", reason: "unsupported" });
+  const dictionaryWins = readMainModelSnapshot(row + DUMP, "H:/home", () => MAIN_CREDENTIALS);
+  assert.deepEqual(dictionaryWins.defaultModel, { provider: "gw", model: "gw-large", reasoningEffort: "high" });
+});
+
 test("the patch merge keeps the space's own rows and routes", () => {
   const snapshot = readMainModelSnapshot(DUMP, "H:/home", () => MAIN_CREDENTIALS);
   const before = `- id: credentials

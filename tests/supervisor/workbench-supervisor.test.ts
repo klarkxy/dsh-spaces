@@ -2257,7 +2257,7 @@ test("space.runtime.set pins the new runtime and restarts a running space withou
   const runtimeRoot = join(home, "runtimes");
   const nextDir = join(runtimeRoot, "versions", "0.9.9", "node_modules", "@deepseek-ai", "dsh");
   mkdirSync(join(nextDir, "lib"), { recursive: true });
-  writeFileSync(join(nextDir, "lib", "bin.js"), "console.log('next');\n");
+  writeFileSync(join(nextDir, "lib", "bin.js"), "console.log('0.9.9');\n");
   writeFileSync(join(nextDir, "package.json"), `${JSON.stringify({ name: "@deepseek-ai/dsh", version: "0.9.9" })}\n`);
   const specs: string[] = [];
   const spawned: string[] = [];
@@ -2309,6 +2309,23 @@ test("space.runtime.set pins the new runtime and restarts a running space withou
   assert.equal(meta.meta["space-alpha"]?.dshVersion, "0.9.9");
   assert.equal(specs.filter((spec) => spec.startsWith("@deepseek-ai/")).length, 0);
   assert.equal(spawned.filter((name) => name === "space-alpha").length, 2);
+
+  const bad = join(runtimeRoot, "versions", "0.9.10", "node_modules", "@deepseek-ai", "dsh");
+  mkdirSync(join(bad, "lib"), { recursive: true });
+  writeFileSync(join(bad, "package.json"), JSON.stringify({ name: "@deepseek-ai/dsh", version: "0.9.10" }));
+  writeFileSync(join(bad, "lib", "bin.js"), "console.error('invalid test runtime'); process.exitCode = 1;\n");
+  const incompatible = await mutate(handle.origin, cookie, "preview", {
+    request: { kind: "space.runtime.set", spaceId: "space-alpha", version: "0.9.10" },
+  });
+  assert.equal(incompatible.body.ok, true);
+  await mutate(handle.origin, cookie, "submit", {
+    command: { kind: "plan.execute", planId: (incompatible.body.value as WorkbenchPlan).id },
+    requestId: "runtime-set-invalid",
+  });
+  await assert.rejects(waitJob(handle.origin, cookie, "runtime-set-invalid"), /invalid test runtime/);
+  assert.equal(spawned.filter((name) => name === "space-alpha").length, 2);
+  const retained = JSON.parse(readFileSync(join(home, "hub", "spaces.json"), "utf8"));
+  assert.equal(retained.meta["space-alpha"].dshVersion, "0.9.9");
 });
 
 test("runtime.remove removes an unpinned installed runtime and refuses protected versions", async () => {

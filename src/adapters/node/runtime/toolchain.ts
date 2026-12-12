@@ -6,6 +6,7 @@ import { spawnObserved } from "./owned-process-record";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { extract as extractTarArchive } from "tar";
+import { satisfies, validRange } from "semver";
 import { t } from "../../../shared/i18n";
 import type { PackageSource } from "../../../shared/types";
 import { inferPackageSource } from "../../../shared/types";
@@ -113,26 +114,26 @@ function writeNpmrc(source: PackageSource): void {
   atomicWrite(join(root, ".npmrc"), `registry=${npmRegistry(source)}\n`);
 }
 
-export function findNodeDir(root = toolchainRoot()): string | undefined {
+export function findNodeDir(root = toolchainRoot(), range = SUPPORTED_NODE_RANGE): string | undefined {
   const preferred = join(root, "node", nodeArchiveName().replace(/\.(zip|tar\.gz)$/, ""));
-  if (existsSync(join(preferred, "node.exe")) || existsSync(join(preferred, "bin", "node"))) return preferred;
+  if (satisfies(NODE_VERSION, range) && (existsSync(join(preferred, "node.exe")) || existsSync(join(preferred, "bin", "node")))) return preferred;
   const directWin = join(root, "node", "node.exe");
   const directUnix = join(root, "node", "bin", "node");
-  if (existsSync(directWin)) return join(root, "node");
-  if (existsSync(directUnix)) return join(root, "node");
+  // Legacy unversioned distributions are only candidates for the old host floor.
+  if (range === SUPPORTED_NODE_RANGE && (existsSync(directWin) || existsSync(directUnix))) return join(root, "node");
   const nested = join(root, "node");
   if (!existsSync(nested)) return undefined;
   for (const name of readdirSync(nested)) {
     const version = /^node-v(\d+\.\d+\.\d+)-/.exec(name)?.[1];
-    if (!version || !isSupportedNodeVersion(version)) continue;
+    if (!version || !satisfies(version, range)) continue;
     const dir = join(nested, name);
     if (existsSync(join(dir, "node.exe")) || existsSync(join(dir, "bin", "node"))) return dir;
   }
   return undefined;
 }
 
-export function nodeExecutable(): string | undefined {
-  const dir = findNodeDir();
+export function nodeExecutable(range = SUPPORTED_NODE_RANGE): string | undefined {
+  const dir = findNodeDir(toolchainRoot(), range);
   if (!dir) return undefined;
   const win = join(dir, "node.exe");
   const unix = join(dir, "bin", "node");
@@ -141,8 +142,8 @@ export function nodeExecutable(): string | undefined {
   return undefined;
 }
 
-export function npmCliJs(): string | undefined {
-  const dir = findNodeDir();
+export function npmCliJs(range = SUPPORTED_NODE_RANGE): string | undefined {
+  const dir = findNodeDir(toolchainRoot(), range);
   if (!dir) return undefined;
   const candidates = [
     join(dir, "node_modules", "npm", "bin", "npm-cli.js"),
@@ -160,10 +161,10 @@ export function shimDir(): string {
   return join(toolchainRoot(), "bin");
 }
 
-export function toolchainEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+export function toolchainEnv(extra: Record<string, string | undefined> = {}, selectedNode?: string): NodeJS.ProcessEnv {
   const source = currentPackageSource();
   const nodeDir = findNodeDir();
-  const pathParts = [shimDir(), nodeDir, nodeDir ? join(nodeDir, "bin") : undefined, extra.PATH ?? extra.Path ?? envValue(process.env, "PATH")]
+  const pathParts = [selectedNode ? dirname(selectedNode) : undefined, shimDir(), nodeDir, nodeDir ? join(nodeDir, "bin") : undefined, extra.PATH ?? extra.Path ?? envValue(process.env, "PATH")]
     .filter((part): part is string => Boolean(part));
   const path = pathParts.join(process.platform === "win32" ? ";" : ":");
   const env: NodeJS.ProcessEnv = {
@@ -311,11 +312,14 @@ export async function extractArchiveAsync(archive: string, dest: string): Promis
   }
 }
 
-export async function ensureNode(onLine?: (line: string) => void): Promise<string> {
-  const existing = nodeExecutable();
+export async function ensureNode(onLine?: (line: string) => void, range = SUPPORTED_NODE_RANGE): Promise<string> {
+  const existing = nodeExecutable(range);
   if (existing) {
-    if (!await supportsCliEntry(existing)) throw new Error(`The managed runtime is unavailable or unsupported. DSH Spaces requires Node.js ${SUPPORTED_NODE_RANGE}.`);
+    if (!await supportsCliEntry(existing, range)) throw new Error(`The managed runtime is unavailable or unsupported. This DSH CLI requires Node.js ${range}.`);
     return existing;
+  }
+  if (!satisfies(NODE_VERSION, range)) {
+    throw new Error(`This DSH CLI requires Node.js ${range}; the Spaces-managed version is ${NODE_VERSION}.`);
   }
   const source = currentPackageSource();
   const root = toolchainRoot();
@@ -337,7 +341,7 @@ export async function ensureNode(onLine?: (line: string) => void): Promise<strin
     await extractArchiveAsync(zip, staging);
     const extracted = join(staging, distribution);
     const executable = process.platform === "win32" ? "node.exe" : join("bin", "node");
-    if (!await supportsCliEntry(join(extracted, executable))) {
+    if (!await supportsCliEntry(join(extracted, executable), range)) {
       throw new Error(t("errors.nodeExtractFailed", { dest: staging }));
     }
     // Retain older distributions: a running space may still own their executable.
@@ -348,18 +352,35 @@ export async function ensureNode(onLine?: (line: string) => void): Promise<strin
       throw error;
     }
   } finally { await rmAsync(staging, { recursive: true, force: true }); }
-  const node = nodeExecutable()!;
+  const node = nodeExecutable(range)!;
   writeToolchainConfig({ nodeVersion: NODE_VERSION, packageSource: source });
   writeNpmrc(source);
   return node;
 }
 
+/** Use the engine range declared by the actual CLI, not by the Spaces host.
+ * Electron may run an old host while an ordinary space pins a newer CLI. */
+export async function nodeForDshCli(bin: string, preferred = process.execPath): Promise<string> {
+  const manifest = join(dirname(bin), "..", "package.json");
+  if (!existsSync(manifest)) return preferred;
+  const pkg: { name?: string; engines?: { node?: string } } = JSON.parse(readFileSync(manifest, "utf8"));
+  if (pkg.name !== "@deepseek-ai/dsh" || pkg.engines?.node === undefined) return preferred;
+  const range = pkg.engines.node;
+  if (typeof range !== "string" || !range.trim() || !validRange(range)) {
+    throw new Error("The selected DSH CLI declares an invalid Node.js engine range.");
+  }
+  if (resolve(preferred) === resolve(process.execPath)
+    ? satisfies(process.versions.node, range)
+    : await supportsCliEntry(preferred, range)) return preferred;
+  return ensureNode(undefined, range);
+}
+
 /** Validate the selected distribution; unsupported installations are not repaired. */
-async function supportsCliEntry(node: string): Promise<boolean> {
+async function supportsCliEntry(node: string, range = SUPPORTED_NODE_RANGE): Promise<boolean> {
   if (!existsSync(node)) return false;
   try {
     const result = await runProcess(node, ["--version"], { timeoutMs: 10_000 });
-    return result.code === 0 && isSupportedNodeVersion(result.stdout.trim());
+    return result.code === 0 && isSupportedNodeVersion(result.stdout.trim()) && satisfies(result.stdout.trim(), range);
   } catch (error) {
     if (error instanceof ProcessTerminationError) throw error;
     return false;

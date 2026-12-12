@@ -22,7 +22,8 @@ export type ProcessLogListener = (name: string, stream: "stdout" | "stderr", tex
 export type KillKind = "term" | "kill";
 
 export interface ProcessRuntime {
-  spawn: (args: string[], options: SpawnOptions) => ChildProcess;
+  spawn: (args: string[], options: SpawnOptions, selectedNode?: string) => ChildProcess;
+  selectNode?: (bin: string) => Promise<string>;
   ensureCli: (profile: string) => Promise<string>;
   prepareHome: (home: string) => Promise<void>;
   fetch: typeof fetch;
@@ -443,6 +444,7 @@ export class ProcessManager {
 
       ensureGen();
       const bin = await this.runtime.ensureCli(name);
+      const selectedNode = await this.runtime.selectNode?.(bin);
       ensureGen();
       this.diagnosticLog?.debug("space.runtime-resolved", "Space runtime executable resolved.", { space: name });
 
@@ -462,6 +464,7 @@ export class ProcessManager {
           windowsHide: true,
           detached: process.platform !== "win32",
         },
+        selectedNode,
       );
 
       const instance: RunningInstance = { name, port, child, status: "starting", gen };
