@@ -21,9 +21,11 @@ import { currentDiagnosticLogger } from "../diagnostics/operation-log";
  */
 export const PI_AI_ROW = "llm-pi-ai";
 export const DEEPSEEK_ROW = "llm-deepseek";
+const DEEPSEEK_API_PROVIDER = "deepseek-official";
 export const DEFAULT_MODEL_ROW = "agent-default-model";
 const CREDENTIALS_ROW = "credentials";
 const PI_AI_RECORD_SCOPE = "llm-pi-ai";
+const PI_AI_PROVIDER_ENTRY = "@deepseek-ai/dsh-llm-pi-ai/provider";
 const DEEPSEEK_DEFAULT_KEY_REF = "DEEPSEEK_API_KEY";
 const CREDENTIALS_FILE = ".credentials.yaml";
 const REF_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -176,10 +178,25 @@ export function readMainModelSnapshot(
     else snapshot.refs[ref] = value;
   };
 
-  const providers = configOf(onlyRow(dump, PI_AI_ROW, "main configuration"))?.get("providers", true);
+  const piAi = onlyRow(dump, PI_AI_ROW, "main configuration");
+  const rows = rowsOf(dump, "main configuration");
+  const adapterPosition = piAi ? rows.indexOf(piAi) : -1;
+  // Separate provider rows are not copied into the space's personal dictionary.
+  // A later row also supersedes any same-name dictionary entry (including its credentials).
+  const rowRoutes = new Set<string>();
+  const shadowed = new Set<string>();
+  rows.forEach((row, position) => {
+    if (row.get("name") !== PI_AI_PROVIDER_ENTRY || row.get("disabled") === true) return;
+    const route = plainString(configOf(row)?.get("provider", true));
+    if (!route) return;
+    rowRoutes.add(route);
+    if (position > adapterPosition) shadowed.add(route);
+  });
+  const providers = configOf(piAi)?.get("providers", true);
   if (isMap(providers)) {
     for (const pair of providers.items) {
       const route = keyName(pair.key);
+      if (shadowed.has(route)) continue;
       if (!isMap(pair.value)) { snapshot.skipped.push({ route, reason: "unsupported" }); continue; }
       if (hasExpression(pair.value)) { snapshot.skipped.push({ route, reason: "expression" }); continue; }
       const recordKey = `${PI_AI_RECORD_SCOPE}/${route}`;
@@ -189,6 +206,12 @@ export function readMainModelSnapshot(
       snapshot.providers[route] = profile;
       if (record?.kind === "api-key") snapshot.records[recordKey] = record;
       copyRef(profile.apiKeyEnv);
+    }
+  }
+
+  for (const route of rowRoutes) {
+    if (!Object.hasOwn(snapshot.providers, route) && !snapshot.skipped.some((item) => item.route === route)) {
+      snapshot.skipped.push({ route, reason: "unsupported" });
     }
   }
 
@@ -209,7 +232,8 @@ export function readMainModelSnapshot(
   const provider = plainString(selection?.get("provider", true));
   const model = plainString(selection?.get("model", true));
   if (provider && model) {
-    if (snapshot.skipped.some((skip) => skip.route === provider)) snapshot.defaultModelSkipped = provider;
+    const copied = Object.hasOwn(snapshot.providers, provider) || (provider === DEEPSEEK_API_PROVIDER && snapshot.deepseek);
+    if (!copied || snapshot.skipped.some((skip) => skip.route === provider)) snapshot.defaultModelSkipped = provider;
     else {
       const reasoningEffort = plainString(selection?.get("reasoningEffort", true));
       snapshot.defaultModel = { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };

@@ -58,6 +58,7 @@ export class MaintenanceRuntime {
             : `Switch ${spaceId} from DSH ${pin} to DSH ${version}.`,
         willDownload ? `Download and install DSH ${version}.` : `DSH ${version} is already installed.`,
         `Official plugins come from DSH ${version} itself.`,
+        "The target CLI is verified before the space is stopped.",
         "No snapshot is created. Downgrading later is not allowed.",
         runningSpaceIds.length ? `${spaceId} will be stopped and started again.` : `${spaceId} is stopped and stays stopped.`,
       ],
@@ -92,22 +93,22 @@ export class MaintenanceRuntime {
   ): Promise<WorkbenchJobResult> {
     const { spaceId, version } = command;
     this.rejectUnsupportedRuntimePeers(spaceId, version);
+    ctx.phase("runtime");
+    ctx.cancellable(false);
+    this.ctx.throwIfAborted(ctx);
+    if (!this.ctx.ports.runtimes.installedBin(version)) {
+      ctx.message(`Installing runtime ${version}.`);
+      await this.ctx.ports.runtimes.install(version);
+    }
+    ctx.message(`Verifying runtime ${version}.`);
+    await this.ctx.ports.runtimes.verifyInstalled(version);
+    this.ctx.throwIfAborted(ctx);
+
     const wasRunning = this.ctx.runningOf([spaceId]).length > 0;
     if (wasRunning) {
       ctx.phase("stop");
-      ctx.cancellable(true);
       ctx.message(`Stopping ${spaceId}.`);
-      this.ctx.throwIfAborted(ctx);
       await this.ctx.ports.stopSpace(spaceId);
-    }
-    ctx.cancellable(false);
-    if (!this.ctx.ports.runtimes.installedBin(version)) {
-      ctx.phase("runtime");
-      ctx.message(`Installing runtime ${version}.`);
-      await this.ctx.ports.runtimes.install(version);
-      if (!this.ctx.ports.runtimes.installedBin(version)) {
-        throw new WorkbenchMaintenanceError("workbench/failed", `DSH ${version} is not installed.`);
-      }
     }
     ctx.phase("pin");
     ctx.message(`Pinning ${spaceId} to DSH ${version}.`);

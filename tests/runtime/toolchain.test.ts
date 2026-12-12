@@ -5,8 +5,9 @@ import { crc32, deflateRawSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { extractArchiveAsync, findNodeDir, setToolchainRoot, writeToolchainConfig } from "../../src/adapters/node/runtime/toolchain.ts";
+import { extractArchiveAsync, findNodeDir, nodeForDshCli, setToolchainRoot, writeToolchainConfig } from "../../src/adapters/node/runtime/toolchain.ts";
 import { nodeArchiveName } from "../../src/adapters/node/products/package-source.ts";
+import { MANAGED_NODE_RANGE } from "../../src/shared/node-version.ts";
 import { withChildObservation } from "../../src/adapters/node/runtime/owned-process-record.ts";
 
 const temps: string[] = [];
@@ -61,6 +62,42 @@ test("the supported Node distribution is preferred without removing an older ins
   writeFileSync(join(preferred, "node.exe"), "supported");
   assert.equal(findNodeDir(root), preferred);
   assert.equal(readFileSync(join(older, "node.exe"), "utf8"), "legacy");
+});
+
+test("manager can reuse a legacy distribution for an old profile, but not for 0.3", () => {
+  const root = mkdtempSync(join(tmpdir(), "dsh-toolchain-"));
+  temps.push(root);
+  const old = join(root, "node", "node-v26.10.0-win-x64");
+  const newer = join(root, "node", "node-v24.22.3-win-x64");
+  mkdirSync(old, { recursive: true });
+  writeFileSync(join(old, "node.exe"), "legacy");
+  assert.equal(findNodeDir(root), old);
+  assert.equal(findNodeDir(root, MANAGED_NODE_RANGE), undefined);
+  mkdirSync(newer, { recursive: true });
+  writeFileSync(join(newer, "node.exe"), "new");
+  assert.equal(findNodeDir(root, MANAGED_NODE_RANGE), newer);
+  assert.equal(readFileSync(join(old, "node.exe"), "utf8"), "legacy");
+});
+
+test("the same host uses different Node executables for old and new pinned DSH CLIs", { skip: process.platform === "win32" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "dsh-toolchain-"));
+  temps.push(root);
+  setToolchainRoot(root);
+  const binaries = ["26.10.0", "26.13.1"].map(version => {
+    const dir = join(root, "node", `node-v${version}-linux-x64`, "bin");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "node");
+    writeFileSync(file, `#!/bin/sh\nprintf 'v${version}\\n'\n`, { mode: 0o755 });
+    return file;
+  });
+  const cli = (version: string, range: string) => {
+    const dir = join(root, version);
+    mkdirSync(join(dir, "lib"), { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@deepseek-ai/dsh", version, engines: { node: range } }));
+    return join(dir, "lib", "bin.js");
+  };
+  assert.equal(await nodeForDshCli(cli("0.2.2-rc.5", ">=24.9.0"), binaries[0]), binaries[0]);
+  assert.equal(await nodeForDshCli(cli("0.3.0-rc.1", MANAGED_NODE_RANGE), binaries[0]), binaries[1]);
 });
 
 // A single deflated ZIP entry, including CRC and a fixed DOS date (2000-01-01).
