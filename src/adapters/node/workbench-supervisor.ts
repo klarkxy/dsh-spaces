@@ -15,7 +15,7 @@ import { createDiagnosticLogger, type DiagnosticLogger } from "./diagnostics/rot
 import { currentOperationDetails, diagnosticNested } from "./diagnostics/operation-log";
 import { assertNotRealHome, authorizeProductHome } from "./home/home-guard";
 import { PatchWriter } from "./profile/patch-writer";
-import { composeMainProfileDump } from "./profile/bound-app-boot";
+import { composeMainProfileDump, hasBoundDotenvCredential } from "./profile/bound-app-boot";
 import { pluginAdd, pluginLinkDirectory, pluginRemove } from "./products/plugin-ops";
 import { ProcessManager, type KillKind, type ProcessRuntime } from "./runtime/process-manager";
 import { nodeForDshCli, setPackageSource } from "./runtime/toolchain";
@@ -462,6 +462,17 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
       home: this.home,
       mainProfile,
       spaceId,
+      hasTargetDotenvCredential: async (ref) => {
+        const bin = this.toolchain.resolveCliBin(spaceId);
+        if (!bin) throw new WorkbenchPublicError("workbench/incompatible");
+        try {
+          return await hasBoundDotenvCredential(this.home, bin, ref);
+        } catch (error) {
+          const message = "The target space launch environment could not be read.";
+          this.diagnosticLog.error("models.target-env-failed", message, error, { profile: spaceId });
+          throw new WorkbenchPublicError("workbench/failed", message);
+        }
+      },
       dumpConfig: async (profile) => {
         // The main profile runs the host DSH, so the bound host's app-boot
         // composes it: the official CLI refuses the Electron-owned "desktop"

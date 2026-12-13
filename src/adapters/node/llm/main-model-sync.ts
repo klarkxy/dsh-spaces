@@ -52,6 +52,7 @@ export interface ModelSyncInput {
   mainProfile: string;
   spaceId: string;
   dumpConfig(profile: string): Promise<string>;
+  hasTargetDotenvCredential?(ref: string): Promise<boolean>;
 }
 
 function fail(message: string): never {
@@ -141,6 +142,7 @@ export function parseCredentials(text: string | undefined, source: string): Cred
   const doc = text === undefined || !text.trim() ? new Document({ version: 1 }) : parse(text, source);
   if (doc.contents === null || doc.contents === undefined) doc.contents = doc.createNode({ version: 1 }) as never;
   if (!isMap(doc.contents)) fail(`${source} is not a credentials document.`);
+  if (!doc.contents.items.length) doc.set("version", 1);
   if (doc.get("version") !== 1) fail(`${source} is not a version 1 credentials document.`);
   const refs = new Map<string, string>();
   const refsNode = doc.get("refs", true);
@@ -336,7 +338,7 @@ function needsCredentials(snapshot: MainModelSnapshot): boolean {
   return Object.keys(snapshot.refs).length > 0 || Object.keys(snapshot.records).length > 0;
 }
 
-function hasTargetDeepSeekCredential(input: ModelSyncInput, snapshot: MainModelSnapshot, row: Row | undefined): boolean {
+async function hasTargetDeepSeekCredential(input: ModelSyncInput, snapshot: MainModelSnapshot, row: Row | undefined): Promise<boolean> {
   const config = row?.get("config", true);
   if (config !== undefined && (!isMap(config) || hasExpression(config))) return false;
   const configuredRef = isMap(config) ? config.get("apiKeyEnv", true) : undefined;
@@ -345,7 +347,9 @@ function hasTargetDeepSeekCredential(input: ModelSyncInput, snapshot: MainModelS
   if (Object.hasOwn(snapshot.refs, ref)) return Boolean(snapshot.refs[ref]?.trim());
   const path = join(spaceDataRoot(input.home, input.spaceId), CREDENTIALS_FILE);
   const stored = existsSync(path) ? parseCredentials(readFileSync(path, "utf8"), "space credentials").refs.get(ref) : undefined;
-  return Boolean((stored ?? process.env[ref])?.trim());
+  const known = stored ?? (process.env[ref] || undefined);
+  if (known !== undefined) return Boolean(known.trim());
+  return await input.hasTargetDotenvCredential?.(ref) ?? false;
 }
 
 export interface PreparedMainModelSync {
@@ -365,7 +369,7 @@ export async function prepareMainModelSync(input: ModelSyncInput): Promise<Prepa
     && !Object.hasOwn(snapshot.providers, DEEPSEEK_API_PROVIDER)) {
     const target = parse(await input.dumpConfig(input.spaceId), "target configuration");
     const deepseek = onlyRow(target, DEEPSEEK_ROW, "target configuration");
-    if (!hasEnabledBuiltinDeepSeek(deepseek) || !hasTargetDeepSeekCredential(input, snapshot, deepseek)) {
+    if (!hasEnabledBuiltinDeepSeek(deepseek) || !await hasTargetDeepSeekCredential(input, snapshot, deepseek)) {
       snapshot.defaultModelSkipped = DEEPSEEK_API_PROVIDER;
       snapshot.defaultModelSkipReason = deepseek?.get("name") === DEEPSEEK_API_KEY_ENTRY && deepseek.get("disabled") === true
         ? "target-route-disabled" : "target-route-unavailable";

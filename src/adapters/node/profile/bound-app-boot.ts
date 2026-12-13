@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 import { currentDiagnosticLogger } from "../diagnostics/operation-log";
 
 export interface BoundProfileEntry {
@@ -75,6 +76,28 @@ export async function loadBoundAppBoot(bin: string): Promise<{ appBoot: BoundApp
 const PROFILE_ROOT_FILENAME = "cordis.yml";
 const HOME_PATCH_FILENAME = "cordis.patch.yml";
 const DUMP_BIN_NAME = "dsh";
+
+export async function hasBoundDotenvCredential(home: string, bin: string, ref: string): Promise<boolean> {
+  if (!existsSync(join(process.cwd(), ".env")) && !existsSync(join(home, ".env"))) return false;
+  const appBoot = pathToFileURL(createRequire(bin).resolve("@deepseek-ai/dsh-app-boot")).href;
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(`
+      const { parentPort, workerData } = require("node:worker_threads");
+      import(workerData.appBoot).then(({ loadLayeredEnv }) => {
+        const env = loadLayeredEnv("dsh", process.cwd(), () => {});
+        const value = env.getFrom(workerData.ref, ["project-env", "user-env"])?.value;
+        parentPort.postMessage(Boolean(value?.trim()));
+      });
+    `, {
+      eval: true, execArgv: [], workerData: { appBoot, ref },
+      env: { ...process.env, DSH_HOME: home }, stdout: true, stderr: true,
+    });
+    const fail = () => reject(new Error("The target space launch environment could not be read."));
+    worker.once("message", (present: boolean) => resolve(present));
+    worker.once("error", fail);
+    worker.once("exit", fail);
+  });
+}
 
 async function readRetiredBundles(appBootPath: string, runtimeVersion: string): Promise<ReadonlySet<string>> {
   const [release] = runtimeVersion.split("-", 1);

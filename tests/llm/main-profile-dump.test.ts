@@ -7,7 +7,7 @@ import { join, relative, resolve } from "node:path";
 import { parse } from "yaml";
 import { afterEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { composeMainProfileDump } from "../../src/adapters/node/profile/bound-app-boot.ts";
+import { composeMainProfileDump, hasBoundDotenvCredential } from "../../src/adapters/node/profile/bound-app-boot.ts";
 import { prepareMainModelSync } from "../../src/adapters/node/llm/main-model-sync.ts";
 
 /**
@@ -149,14 +149,14 @@ test("the composed dump matches the official CLI dump for the same profile", asy
 
 test("model sync preserves the target default when composed configuration disables DeepSeek", async (t) => {
   const key = process.env.DEEPSEEK_API_KEY;
-  const targetKey = process.env.DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY;
+  const targetKey = process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY;
   process.env.DEEPSEEK_API_KEY = "test-inherited-key";
-  delete process.env.DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY;
+  delete process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY;
   t.after(() => {
     if (key === undefined) delete process.env.DEEPSEEK_API_KEY;
     else process.env.DEEPSEEK_API_KEY = key;
-    if (targetKey === undefined) delete process.env.DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY;
-    else process.env.DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY = targetKey;
+    if (targetKey === undefined) delete process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY;
+    else process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY = targetKey;
   });
   const home = tempHome();
   const main = writeMainProfile(home, "desktop");
@@ -183,6 +183,7 @@ test("model sync preserves the target default when composed configuration disabl
   const input = {
     home, mainProfile: "desktop", spaceId: "space-a",
     dumpConfig: (profile: string) => composeMainProfileDump({ home, profile, bin: TEST_BIN }),
+    hasTargetDotenvCredential: (ref: string) => hasBoundDotenvCredential(home, TEST_BIN, ref),
   };
   const prepared = await prepareMainModelSync(input);
   assert.deepEqual(readFileSync(targetManifest), manifestBefore);
@@ -198,7 +199,7 @@ test("model sync preserves the target default when composed configuration disabl
   assert.equal(missing.summary.defaultModelSkipped, "deepseek-official");
   assert.equal(missing.summary.defaultModelSkipReason, "target-route-unavailable");
 
-  const customConfig = "  config: { apiKeyEnv: DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY }\n";
+  const customConfig = "  config: { apiKeyEnv: SPACES_TEST_TARGET_DEEPSEEK_KEY }\n";
   for (const config of [customConfig, "  config: { apiKeyEnv: invalid-ref }\n", "  config: { apiKeyEnv: !!js 'computed()' }\n"]) {
     writeFileSync(targetRoot, route + config);
     const unavailable = await prepareMainModelSync(input);
@@ -209,13 +210,22 @@ test("model sync preserves the target default when composed configuration disabl
   }
 
   writeFileSync(targetRoot, route + customConfig);
-  process.env.DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY = "test-target-env";
-  assert.equal((await prepareMainModelSync(input)).summary.defaultModel, "deepseek-official/deepseek-v4-flash");
-  delete process.env.DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY;
   const targetData = join(home, "hub", "space-a");
   mkdirSync(targetData, { recursive: true });
   const targetCredentials = join(targetData, ".credentials.yaml");
-  const stored = "version: 1\nrefs:\n  DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY: test-target-stored\n";
+  writeFileSync(targetCredentials, "{}\n");
+  process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY = "test-target-env";
+  assert.equal((await prepareMainModelSync(input)).summary.defaultModel, "deepseek-official/deepseek-v4-flash");
+  assert.equal(readFileSync(targetCredentials, "utf8"), "{}\n");
+  delete process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY;
+  writeFileSync(join(home, ".env"), "SPACES_TEST_TARGET_DEEPSEEK_KEY=test-target-dotenv\n");
+  const dotenv = await prepareMainModelSync(input);
+  assert.equal(dotenv.summary.defaultModel, "deepseek-official/deepseek-v4-flash");
+  assert.deepEqual(dotenv.summary.credentials, []);
+  assert.equal(process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY, undefined);
+  rmSync(join(home, ".env"));
+
+  const stored = "version: 1\nrefs:\n  SPACES_TEST_TARGET_DEEPSEEK_KEY: test-target-stored\n";
   writeFileSync(targetCredentials, stored);
   const configured = await prepareMainModelSync(input);
   assert.equal(configured.summary.defaultModel, "deepseek-official/deepseek-v4-flash");

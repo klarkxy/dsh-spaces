@@ -189,6 +189,11 @@ test("a non-version-1 main credentials document fails instead of guessing", () =
   assert.throws(() => readMainModelSnapshot(DUMP, "H:/home", () => "GW_KEY: flat\n"), /version 1/);
 });
 
+test("sync accepts an empty credential mapping and writes a versioned document", () => {
+  const snapshot = readMainModelSnapshot(DUMP, "H:/home", () => MAIN_CREDENTIALS);
+  assert.equal(parse(applySnapshotToCredentials("{}\n", snapshot)).version, 1);
+});
+
 test("syncMainModels writes the space patch and its isolated credentials once", async () => {
   const dir = home();
   mkdirSync(join(dir, "profiles", "space-a"), { recursive: true });
