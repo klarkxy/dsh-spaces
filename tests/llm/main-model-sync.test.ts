@@ -95,6 +95,30 @@ test("the official DeepSeek API default survives a copy when its route is presen
   assert.deepEqual(snapshot.defaultModel, { provider: "deepseek-official", model: "deepseek-v4-flash", reasoningEffort: "high" });
 });
 
+test("an enabled built-in DeepSeek route keeps the inherited-key default without copying the key", (t) => {
+  const originalKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "test-inherited-deepseek-key";
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = originalKey;
+  });
+  const dump = DUMP.replace("provider: gw", "provider: deepseek-official")
+    .replace("model: gw-large", "model: deepseek-v4-flash")
+    .replace("  config:\n    apiKeyEnv: DEEPSEEK_API_KEY\n", "");
+  const snapshot = readMainModelSnapshot(dump, "H:/home", () => undefined);
+  assert.deepEqual(snapshot.defaultModel, { provider: "deepseek-official", model: "deepseek-v4-flash", reasoningEffort: "high" });
+  assert.equal(snapshot.deepseek, false);
+  assert.deepEqual(snapshot.refs, {});
+  assert.equal(snapshot.deepseekConfig, undefined);
+
+  const disabled = readMainModelSnapshot(`${dump}  disabled: true\n`, "H:/home", () => undefined);
+  assert.equal(disabled.defaultModel, undefined);
+  assert.equal(disabled.defaultModelSkipped, "deepseek-official");
+
+  delete process.env.DEEPSEEK_API_KEY;
+  assert.equal(readMainModelSnapshot(dump, "H:/home", () => undefined).defaultModelSkipped, "deepseek-official");
+});
+
 test("an unavailable default provider does not replace the space default", () => {
   const dump = DUMP.replace("provider: gw", "provider: main-only");
   const snapshot = readMainModelSnapshot(dump, "H:/home", () => MAIN_CREDENTIALS);

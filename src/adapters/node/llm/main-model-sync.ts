@@ -215,7 +215,8 @@ export function readMainModelSnapshot(
     }
   }
 
-  const deepseekConfig = configOf(onlyRow(dump, DEEPSEEK_ROW, "main configuration"));
+  const deepseekRow = onlyRow(dump, DEEPSEEK_ROW, "main configuration");
+  const deepseekConfig = configOf(deepseekRow);
   if (deepseekConfig && hasExpression(deepseekConfig)) {
     snapshot.skipped.push({ route: DEEPSEEK_ROW, reason: "expression" });
   } else {
@@ -232,8 +233,13 @@ export function readMainModelSnapshot(
   const provider = plainString(selection?.get("provider", true));
   const model = plainString(selection?.get("model", true));
   if (provider && model) {
-    const copied = Object.hasOwn(snapshot.providers, provider) || (provider === DEEPSEEK_API_PROVIDER && snapshot.deepseek);
-    if (!copied || snapshot.skipped.some((skip) => skip.route === provider)) snapshot.defaultModelSkipped = provider;
+    const inheritedDeepSeek = deepseekRow?.get("name") === "@deepseek-ai/dsh-llm-deepseek-api-key"
+      && deepseekRow.get("disabled") !== true
+      && !deepseekConfig?.items.length
+      && Boolean(process.env[DEEPSEEK_DEFAULT_KEY_REF]);
+    const available = Object.hasOwn(snapshot.providers, provider)
+      || (provider === DEEPSEEK_API_PROVIDER && (snapshot.deepseek || inheritedDeepSeek));
+    if (!available || snapshot.skipped.some((skip) => skip.route === provider)) snapshot.defaultModelSkipped = provider;
     else {
       const reasoningEffort = plainString(selection?.get("reasoningEffort", true));
       snapshot.defaultModel = { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
