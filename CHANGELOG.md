@@ -17,11 +17,11 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 
 - Stat-validated read caches now avoid repeated cold-path scans in `ProfileRegistry`, hub settings and Supervisor space plugin/settings reads while invalidating on `(mtimeMs, ctimeMs, size, ino)` changes.
 - The Workbench client no longer issues retired template/share/import/catalog/library/plugin-version reads when opening creation dialogs or space detail pages; deleting the open space now returns the detail page to the list before job handling, avoiding reads against a vanished space.
-- The main host plugin now requires DSH `>=0.2.2-rc.5`; new spaces, the build SDK and CI default to `0.2.2-rc.5`. Existing spaces keep their pinned runtime, with `0.2.0-rc.2` still the minimum for child spaces. Host routes declare explicit `auth: "required"` under the rc.2 route admission rules.
+- The main host now supports DSH `0.2.2-rc.5` and `0.3.0-rc.1`; existing spaces keep their pins. The Workbench uses the authenticated owner from newer DSH routes and retains the older host check. Runtime switches verify the replacement CLI before stopping or repinning a space.
 - The workbench client store is a composition of a shared context and eight collaborators behind the unchanged `WorkbenchController` facade instead of a nine-level class chain (issue #30).
 - Diagnostic log writes no longer re-verify the directory and scan archives on every line; writes remain synchronous so crash/exit records stay durable (issue #30).
 - Cold start no longer runs `npm pack` or downloads a private Node to package the view bridge; the archive ships prebuilt in the plugin package and is still verified against the payload manifest (issue #30).
-- Supported Node.js is now 24.9.0 or later, matching the official DSH host floor; CI tests Node 24.9.0, 25.x and 26.10.0 (issue #30).
+- Older DSH hosts retain the Node 24.9.0 floor. Managed Node now defaults to 26.13.1, and explicitly pinned DSH CLIs select a Node executable that matches their declared engine range.
 - Repository development and CI now use pnpm 10.29.2 with `pnpm-lock.yaml` / `pnpm-workspace.yaml`; published plugin package contents are unchanged.
 - Fault scope and resource release policy (issue #24): a single space's failure no longer becomes a permanent Home-wide refusal.
   - Supervisor shutdown stops ordinary spaces in parallel. After the one 30-second cooperative stop, it terminates the process tree of a child it spawned itself in this run and records `space.stop.terminated`; foreign, leftover and ambiguous processes are never terminated. A shutdown that terminated a process does not write the clean-stop ledger.
@@ -61,6 +61,7 @@ All notable changes to DSH Spaces are recorded here. This project follows Keep a
 
 ### Fixed
 
+- Model copy keeps the target default if the main default relies on a provider that is not copied. Separate pi-ai provider entries are listed as skipped rather than copied with stale dictionary credentials.
 - Desktop shows the Spaces brand and pinned rail avatar without requesting them from the DSH Desktop package server, which serves these images with `no-store` (issue #26). The avatar picker continues to use the Supervisor's immutable asset cache.
 - Exact-source plugin installs accept build approvals only after the space has stopped. Live installs that report pending keys now direct callers to create a fresh stopped-space plan. Invalid, unsafe, or duplicate keys do not count toward the 32-key reporting limit (issue #28).
 - Saving Home settings during background space resume no longer fails with a stale global revision: `settings.update` compares the Home settings digest the draft actually read, so a space status change does not block save while a concurrent settings write still conflicts.

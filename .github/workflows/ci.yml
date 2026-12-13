@@ -15,7 +15,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ["24.9.0", "25", "26.10.0"]
+        include:
+          - { node: "24.9.0", dsh: "0.2.2-rc.5" }
+          - { node: "24.22.3", dsh: "0.3.0-rc.1" }
+          - { node: "26.13.1", dsh: "0.3.0-rc.1" }
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -44,17 +47,17 @@ jobs:
       - run: pnpm run test:llm
       - run: pnpm run test:workbench
       - run: pnpm run test:workbench:recovery
-      - name: Install official DSH CLI (0.2.2-rc.5)
+      - name: Install official DSH CLI (${{ matrix.dsh }})
         run: |
           pnpm --version
-          npm install -g @deepseek-ai/dsh@0.2.2-rc.5
+          npm install -g @deepseek-ai/dsh@${{ matrix.dsh }}
           dsh --version
       - name: Official CLI integration check
         shell: pwsh
         run: |
           $bin = Join-Path ((npm root -g).Trim()) "@deepseek-ai/dsh/lib/bin.js"
           $env:DSH_TEST_CLI_BIN = $bin
-          $testName = "actual official 0.2 web profile dynamic defaults admit current managed bridge bytes"
+          $testName = "actual official DSH web profile dynamic defaults admit current managed bridge bytes"
           $output = node --import tsx --test --test-reporter=tap --test-name-pattern="$testName" tests/profile/profile-02-transition.test.ts
           $output | Write-Output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -84,6 +87,10 @@ jobs:
       DSH_SPACES_BUILD_TARGET: distribution
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        dsh: ["0.2.2-rc.5", "0.3.0-rc.1"]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -101,9 +108,10 @@ jobs:
       - run: pnpm run build:spaces
       - run: pnpm exec playwright install chromium
       - name: Workbench browser
+        if: matrix.dsh == '0.2.2-rc.5'
         run: pnpm run test:workbench:browser
-      - name: Install official DSH 0.2 CLI and package manager for acceptance
-        run: npm install --prefix "${{ runner.temp }}/plugin-tools" @deepseek-ai/dsh@0.2.2-rc.5 pnpm@10.29.2 --no-audit --no-fund
+      - name: Install official DSH CLI (${{ matrix.dsh }}) and package manager for acceptance
+        run: npm install --prefix "${{ runner.temp }}/plugin-tools" @deepseek-ai/dsh@${{ matrix.dsh }} pnpm@10.29.2 --no-audit --no-fund
       - name: Standard plugin installation in a fresh Home
         env:
           DSH_TEST_BIN: ${{ runner.temp }}/plugin-tools/node_modules/@deepseek-ai/dsh/lib/bin.js
@@ -121,7 +129,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: plugin-install-latest
+          name: plugin-install-latest-${{ matrix.dsh }}
           path: |
             ${{ runner.temp }}/plugin-install-latest/*.json
             ${{ runner.temp }}/plugin-install-latest/*.log
@@ -129,7 +137,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: plugin-git-install
+          name: plugin-git-install-${{ matrix.dsh }}
           path: |
             ${{ runner.temp }}/plugin-git-install/*.json
             ${{ runner.temp }}/plugin-git-install/*.log

@@ -1,3 +1,4 @@
+import { nodeForDshCli, toolchainEnv } from "../../runtime/toolchain";
 import { lstatSync, realpathSync } from "../../../../shared/node/filesystem";
 import { type ChildProcess } from "node:child_process";
 import { spawnObserved } from "../../runtime/owned-process-record";
@@ -95,7 +96,7 @@ function desktopHostRuntime(entry: string): { root: string; version: string } | 
   } catch { return null; }
 }
 
-export function spawnBoundCli(
+export async function spawnBoundCli(
   execPath: string,
   bin: string,
   home: string,
@@ -103,9 +104,11 @@ export function spawnBoundCli(
   args: readonly string[],
   timeoutMs = DEFAULT_CLI_TIMEOUT_MS,
 ): Promise<BoundCliResult> {
+  const selectedNode = await nodeForDshCli(bin, execPath);
+  const childEnv = { ...env, DSH_HOME: home };
   return new Promise((resolveRun, reject) => {
-    const child = spawnObserved(execPath, [bin, ...args], {
-      env: { ...env, DSH_HOME: home },
+    const child = spawnObserved(selectedNode, [bin, ...args], {
+      env: selectedNode === execPath ? childEnv : toolchainEnv(childEnv, selectedNode),
       windowsHide: true,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],

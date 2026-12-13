@@ -1,7 +1,9 @@
 import { satisfies } from "semver";
 
-// The floor matches the official DSH host engines (>=24.9.0); official Desktop ships Node 24.21.0.
+// Keep accepting older official Desktop hosts. Managed subprocesses may require more.
 export const SUPPORTED_NODE_RANGE = ">=24.9.0";
+/** Baseline for new managed installs, separate from the plugin host floor. */
+export const MANAGED_NODE_RANGE = "^24.22.3 || >=26.13.1";
 
 export function isSupportedNodeVersion(version: string): boolean {
   return satisfies(version, SUPPORTED_NODE_RANGE);

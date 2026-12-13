@@ -215,8 +215,9 @@ export interface ModelSyncSummary {
   deepseek: boolean;
   defaultModel?: string;
   defaultModelSkipped?: string;
+  defaultModelSkipReason?: 'route-not-copied' | 'target-route-unavailable' | 'target-route-disabled';
   credentials: string[];
-  skipped: Array<{ route: string; reason: 'login-grant' | 'expression' | 'unsupported' }>;
+  skipped: Array<{ route: string; reason: 'login-grant' | 'expression' | 'unsupported' | 'standalone-provider' }>;
   missingCredentials: string[];
 }
 

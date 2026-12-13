@@ -15,10 +15,10 @@ import { createDiagnosticLogger, type DiagnosticLogger } from "./diagnostics/rot
 import { currentOperationDetails, diagnosticNested } from "./diagnostics/operation-log";
 import { assertNotRealHome, authorizeProductHome } from "./home/home-guard";
 import { PatchWriter } from "./profile/patch-writer";
-import { composeMainProfileDump } from "./profile/bound-app-boot";
+import { composeMainProfileDump, hasBoundDotenvCredential } from "./profile/bound-app-boot";
 import { pluginAdd, pluginLinkDirectory, pluginRemove } from "./products/plugin-ops";
 import { ProcessManager, type KillKind, type ProcessRuntime } from "./runtime/process-manager";
-import { setPackageSource } from "./runtime/toolchain";
+import { nodeForDshCli, setPackageSource } from "./runtime/toolchain";
 import { describeModelSync, prepareMainModelSync, readSpaceModelConfig, syncMainModels, type ModelSyncSummary, type PreparedMainModelSync, type ModelSyncInput } from "./llm/main-model-sync";
 import { ProfileRegistry } from "./profile/profile-registry";
 import type { RuntimeStore } from "./runtime/runtime-store";
@@ -457,22 +457,36 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
   }
 
   private modelSyncInput(spaceId: string): ModelSyncInput {
+    const mainProfile = this.mainProfile();
     return {
       home: this.home,
-      mainProfile: this.mainProfile(),
+      mainProfile,
       spaceId,
+      hasTargetDotenvCredential: async (ref) => {
+        const bin = this.toolchain.resolveCliBin(spaceId);
+        if (!bin) throw new WorkbenchPublicError("workbench/incompatible");
+        try {
+          return await hasBoundDotenvCredential(this.home, bin, ref);
+        } catch (error) {
+          const message = "The target space launch environment could not be read.";
+          this.diagnosticLog.error("models.target-env-failed", message, error, { profile: spaceId });
+          throw new WorkbenchPublicError("workbench/failed", message);
+        }
+      },
       dumpConfig: async (profile) => {
         // The main profile runs the host DSH, so the bound host's app-boot
         // composes it: the official CLI refuses the Electron-owned "desktop"
         // profile, and its dump rewrites the profile root.
         if (this.options.dumpConfig) return this.options.dumpConfig(profile);
-        const bin = this.toolchain.resolveCliBin();
+        const main = profile === mainProfile;
+        const bin = this.toolchain.resolveCliBin(main ? undefined : profile);
         if (!bin) throw new WorkbenchPublicError("workbench/incompatible");
         try {
           return await composeMainProfileDump({ home: this.home, profile, bin });
         } catch (error) {
-          this.diagnosticLog.error("models.main-dump-failed", "The main space configuration could not be read.", error, { profile });
-          throw new WorkbenchPublicError("workbench/failed", "The main space configuration could not be read.");
+          const message = main ? "The main space configuration could not be read." : "The target space configuration could not be read.";
+          this.diagnosticLog.error(main ? "models.main-dump-failed" : "models.target-dump-failed", message, error, { profile });
+          throw new WorkbenchPublicError("workbench/failed", message);
         }
       },
     };
@@ -1303,7 +1317,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
     const children = new CooperativeChildren();
     const runtime: Partial<ProcessRuntime> = {
       ...injected,
-      spawn: (args, options) => {
+      spawn: (args, options, selectedNode) => {
         const profile = args[args.indexOf("--profile") + 1] ?? "";
         const env: NodeJS.ProcessEnv = {
           ...(options.env as NodeJS.ProcessEnv | undefined),
@@ -1320,7 +1334,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
           phase: "spawning", port, generation: this.runs.generation(profile),
           origin: `http://127.0.0.1:${port}`, startedAt: this.now().toISOString() })}\n`);
         let child;
-        try { child = spawnFn(args, { ...options, env }); }
+        try { child = spawnFn(args, { ...options, env }, selectedNode); }
         catch (error) { this.instances.removeInstanceRecord(profile); throw error; }
         if (child.pid) {
           this.llmOps.attachChild(profile, child, this.runs.generation(profile), this.stateModel.currentServiceEpoch());
@@ -1343,6 +1357,7 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
         });
         return child;
       },
+      selectNode: injected.selectNode ?? (injected.spawn ? undefined : (bin) => nodeForDshCli(bin, this.nodeExe)),
       ensureCli: injected.ensureCli ?? (async (profile) => this.toolchain.resolveCliBin(profile) ?? this.options.bin),
       // Managed profiles are already prepared independently. Even dump-config
       // can materialize files in the user's default web profile.

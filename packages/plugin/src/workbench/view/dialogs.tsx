@@ -212,7 +212,9 @@ function PlanDialog({
             <dt>{t(locale, "plan.models.summary")}</dt>
             <dd>{plan.modelsSync.mainProfile}</dd>
             <dt>{t(locale, "plan.models.default")}</dt>
-            <dd>{plan.modelsSync.defaultModel ?? (plan.modelsSync.defaultModelSkipped ? t(locale, "plan.models.skippedDefault") : t(locale, "plan.none"))}</dd>
+            <dd>{plan.modelsSync.defaultModel ?? (plan.modelsSync.defaultModelSkipped
+              ? t(locale, `plan.models.skippedDefault.${plan.modelsSync.defaultModelSkipReason ?? "unknown"}`, { provider: plan.modelsSync.defaultModelSkipped })
+              : t(locale, "plan.none"))}</dd>
             <dt>{t(locale, "plan.models.routes")}</dt>
             <dd>{plan.modelsSync.routes.length} · {plan.modelsSync.routes.join(", ") || t(locale, "plan.none")}</dd>
             <dt>{t(locale, "plan.models.keys")}</dt>

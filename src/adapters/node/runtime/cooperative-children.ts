@@ -35,7 +35,7 @@ export class CooperativeChildren {
       ["pid", "port", "generation", "startedAt"].every(key => value[key] === record[key as keyof typeof record]));
   }
 
-  spawn = (args: string[], options: SpawnOptions): ChildProcess => {
+  spawn = (args: string[], options: SpawnOptions, selectedNode?: string): ChildProcess => {
     const profile = args[args.indexOf("--profile") + 1];
     const port = Number(args[args.indexOf("--port") + 1]);
     let recordPath: string | undefined;
@@ -60,7 +60,7 @@ export class CooperativeChildren {
     try {
       child = withoutChildObservation(() => spawnNode(["--import", STOP_IMPORT, ...args], {
         ...options, stdio: ["ignore", "pipe", "pipe", "ipc"],
-      }));
+      }, selectedNode));
     } catch (error) { remove(); throw error; }
     if (child.pid) {
       const pid = child.pid;

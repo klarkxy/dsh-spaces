@@ -8,7 +8,7 @@
 
 ## Install
 
-Requires **Node.js >= 24.9.0** and **DSH `0.2.2-rc.5`** (minimum space runtime `0.2.0-rc.2`).
+Supports **DSH `0.2.2-rc.5`** and **DSH `0.3.0-rc.1`** (minimum space runtime `0.2.0-rc.2`). The older host accepts Node.js 24.9.0 or later. DSH 0.3 requires Node.js 24.22.3 or later in the 24.x series, or 26.13.1 or later. When switching an existing Space, the Workbench verifies the target CLI before stopping it; the switch still creates no snapshot and does not permit downgrades.
 
 ```powershell
 # Recommended: install from Git (or download a tarball from GitHub Releases)

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parse } from "yaml";
 import { afterEach, test } from "node:test";
-import { composeMainProfileDump } from "../../src/adapters/node/profile/bound-app-boot.ts";
+import { pathToFileURL } from "node:url";
+import { composeMainProfileDump, hasBoundDotenvCredential } from "../../src/adapters/node/profile/bound-app-boot.ts";
 import { prepareMainModelSync } from "../../src/adapters/node/llm/main-model-sync.ts";
 
 /**
@@ -145,6 +147,100 @@ test("the composed dump matches the official CLI dump for the same profile", asy
   assert.deepEqual(parse(composed), parse(cli.stdout));
 });
 
+test("model sync preserves the target default when composed configuration disables DeepSeek", async (t) => {
+  const key = process.env.DEEPSEEK_API_KEY;
+  const targetKey = process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY;
+  process.env.DEEPSEEK_API_KEY = "test-inherited-key";
+  delete process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY;
+  t.after(() => {
+    if (key === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = key;
+    if (targetKey === undefined) delete process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY;
+    else process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY = targetKey;
+  });
+  const home = tempHome();
+  const main = writeMainProfile(home, "desktop");
+  writeFileSync(join(main, "cordis.patch.yml"), `- insert:
+    - id: llm-deepseek
+      name: '@deepseek-ai/dsh-llm-deepseek-api-key'
+    - id: agent-default-model
+      config: { provider: deepseek-official, model: deepseek-v4-flash }
+`);
+  const target = writeMainProfile(home, "space-a");
+  const targetManifest = join(target, "package.json");
+  writeFileSync(targetManifest, `{
+    "name": "dsh-profile-space-a",
+    "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-experimental-schedule-bundle"] } }
+  }\n`);
+  const manifestBefore = readFileSync(targetManifest);
+  const targetRoot = join(target, "cordis.yml");
+  const targetPatch = join(target, "cordis.patch.yml");
+  const route = "- id: llm-deepseek\n  name: '@deepseek-ai/dsh-llm-deepseek-api-key'\n";
+  const workingDefault = "- id: agent-default-model\n  config: { provider: gateway, model: working }\n";
+  writeFileSync(targetRoot, `${route}  disabled: true\n`);
+  writeFileSync(targetPatch, workingDefault);
+
+  const input = {
+    home, mainProfile: "desktop", spaceId: "space-a",
+    dumpConfig: (profile: string) => composeMainProfileDump({ home, profile, bin: TEST_BIN }),
+    hasTargetDotenvCredential: (ref: string) => hasBoundDotenvCredential(home, TEST_BIN, ref),
+  };
+  const prepared = await prepareMainModelSync(input);
+  assert.deepEqual(readFileSync(targetManifest), manifestBefore);
+  assert.equal(prepared.summary.defaultModel, undefined);
+  assert.equal(prepared.summary.defaultModelSkipped, "deepseek-official");
+  assert.equal(prepared.summary.defaultModelSkipReason, "target-route-disabled");
+  assert.equal(readFileSync(targetPatch, "utf8"), workingDefault);
+  assert.deepEqual(await prepared.apply(input.spaceId), prepared.summary);
+  assert.deepEqual(parse(readFileSync(targetPatch, "utf8")), parse(workingDefault));
+
+  writeFileSync(targetRoot, "[]\n");
+  const missing = await prepareMainModelSync(input);
+  assert.equal(missing.summary.defaultModelSkipped, "deepseek-official");
+  assert.equal(missing.summary.defaultModelSkipReason, "target-route-unavailable");
+
+  const customConfig = "  config: { apiKeyEnv: SPACES_TEST_TARGET_DEEPSEEK_KEY }\n";
+  for (const config of [customConfig, "  config: { apiKeyEnv: invalid-ref }\n", "  config: { apiKeyEnv: !!js 'computed()' }\n"]) {
+    writeFileSync(targetRoot, route + config);
+    const unavailable = await prepareMainModelSync(input);
+    assert.equal(unavailable.summary.defaultModel, undefined, config);
+    assert.equal(unavailable.summary.defaultModelSkipReason, "target-route-unavailable", config);
+    assert.deepEqual(await unavailable.apply(input.spaceId), unavailable.summary);
+    assert.deepEqual(parse(readFileSync(targetPatch, "utf8")), parse(workingDefault));
+  }
+
+  writeFileSync(targetRoot, route + customConfig);
+  const targetData = join(home, "hub", "space-a");
+  mkdirSync(targetData, { recursive: true });
+  const targetCredentials = join(targetData, ".credentials.yaml");
+  writeFileSync(targetCredentials, "{}\n");
+  process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY = "test-target-env";
+  assert.equal((await prepareMainModelSync(input)).summary.defaultModel, "deepseek-official/deepseek-v4-flash");
+  assert.equal(readFileSync(targetCredentials, "utf8"), "{}\n");
+  delete process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY;
+  writeFileSync(join(home, ".env"), "SPACES_TEST_TARGET_DEEPSEEK_KEY=test-target-dotenv\n");
+  const dotenv = await prepareMainModelSync(input);
+  assert.equal(dotenv.summary.defaultModel, "deepseek-official/deepseek-v4-flash");
+  assert.deepEqual(dotenv.summary.credentials, []);
+  assert.equal(process.env.SPACES_TEST_TARGET_DEEPSEEK_KEY, undefined);
+  rmSync(join(home, ".env"));
+
+  const stored = "version: 1\nrefs:\n  SPACES_TEST_TARGET_DEEPSEEK_KEY: test-target-stored\n";
+  writeFileSync(targetCredentials, stored);
+  const configured = await prepareMainModelSync(input);
+  assert.equal(configured.summary.defaultModel, "deepseek-official/deepseek-v4-flash");
+  assert.deepEqual(configured.summary.credentials, []);
+  assert.equal(readFileSync(targetCredentials, "utf8"), stored);
+
+  writeFileSync(targetRoot, route);
+  const enabled = await prepareMainModelSync(input);
+  assert.equal(enabled.summary.defaultModel, "deepseek-official/deepseek-v4-flash");
+  assert.deepEqual(await enabled.apply(input.spaceId), enabled.summary);
+  assert.deepEqual(parse(readFileSync(targetPatch, "utf8")), [
+    { id: "agent-default-model", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } },
+  ]);
+});
+
 test("the composed dump leaves the profile directory byte-identical", async () => {
   const home = tempHome();
   const dir = writeMainProfile(home, "desktop");
@@ -152,6 +248,43 @@ test("the composed dump leaves the profile directory byte-identical", async () =
   const before = snapshotTree(dir);
   await composeMainProfileDump({ home, profile: "desktop", bin: TEST_BIN });
   assert.deepEqual(snapshotTree(dir), before);
+});
+
+test("a pinned legacy app-boot composes installed bundles without rewriting the manifest", async () => {
+  const home = tempHome();
+  const dir = writeMainProfile(home, "space-a", true);
+  const schedule = "@deepseek-ai/dsh-experimental-schedule-bundle";
+  const scheduleDir = join(dir, "node_modules", schedule);
+  mkdirSync(scheduleDir, { recursive: true });
+  writeFileSync(join(scheduleDir, "package.json"), JSON.stringify({
+    name: schedule, version: "1.0.0", dsh: { bundle: { patch: "cordis.patch.yml" } },
+  }));
+  writeFileSync(join(scheduleDir, "cordis.patch.yml"), "- insert: [{ id: schedule-note, name: schedule-fixture }]\n");
+  const manifest = join(dir, "package.json");
+  writeFileSync(manifest, JSON.stringify({ dsh: { profile: { bundles: ["dump-fixture-bundle", schedule] } } }));
+  const before = readFileSync(manifest);
+  const backing = pathToFileURL(createRequire(TEST_BIN).resolve("@deepseek-ai/dsh-app-boot")).href;
+
+  for (const version of ["0.2.0-rc.2", "0.2.1-rc.2"]) {
+    const cliDir = join(home, version);
+    const bootDir = join(cliDir, "node_modules", "@deepseek-ai", "dsh-app-boot");
+    mkdirSync(bootDir, { recursive: true });
+    writeFileSync(join(bootDir, "package.json"), '{"type":"module","exports":"./index.js"}');
+    writeFileSync(join(bootDir, "index.js"), `
+      export {
+        PROFILE_PATCH_FILENAME, bundlePatchPaths,
+        evaluatePluginCompatibility, loadOptionalPatches, loadOverlayPatches, pluginCompatibilityWarning,
+        readProfileManifest, readProfileVersionExemptions, renderConfigDump, resolveBundleDir, resolveProfileDir,
+      } from ${JSON.stringify(backing)};
+      export const getDshRuntimeVersion = () => ${JSON.stringify(version)};
+    `);
+    writeFileSync(join(cliDir, "package.json"), '{"name":"@deepseek-ai/dsh"}');
+    const dump = await composeMainProfileDump({ home, profile: "space-a", bin: join(cliDir, "bin.js") });
+    const ids = (parse(dump) as Array<{ id: string }>).map((row) => row.id);
+    assert.ok(ids.includes("bundle-note"), version);
+    assert.equal(ids.includes("schedule-note"), version === "0.2.0-rc.2", version);
+    assert.deepEqual(readFileSync(manifest), before);
+  }
 });
 
 test("a missing profile fails instead of being initialized", async () => {

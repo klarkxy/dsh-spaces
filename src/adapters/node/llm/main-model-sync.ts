@@ -21,16 +21,16 @@ import { currentDiagnosticLogger } from "../diagnostics/operation-log";
  */
 export const PI_AI_ROW = "llm-pi-ai";
 export const DEEPSEEK_ROW = "llm-deepseek";
+const DEEPSEEK_API_PROVIDER = "deepseek-official";
+const DEEPSEEK_API_KEY_ENTRY = "@deepseek-ai/dsh-llm-deepseek-api-key";
 export const DEFAULT_MODEL_ROW = "agent-default-model";
 const CREDENTIALS_ROW = "credentials";
 const PI_AI_RECORD_SCOPE = "llm-pi-ai";
+const PI_AI_PROVIDER_ENTRY = "@deepseek-ai/dsh-llm-pi-ai/provider";
 const DEEPSEEK_DEFAULT_KEY_REF = "DEEPSEEK_API_KEY";
 const CREDENTIALS_FILE = ".credentials.yaml";
 const REF_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HOME_PATH_RE = /^dshHomePath\((['"])([^'"\\]+)\1\)$/;
-
-export type ModelSyncSkipReason = "login-grant" | "expression" | "unsupported";
-export interface ModelSyncSkip { route: string; reason: ModelSyncSkipReason }
 
 export interface MainModelSnapshot {
   providers: Record<string, Record<string, unknown>>;
@@ -38,9 +38,10 @@ export interface MainModelSnapshot {
   deepseekConfig?: Record<string, unknown>;
   defaultModel?: { provider: string; model: string; reasoningEffort?: string };
   defaultModelSkipped?: string;
+  defaultModelSkipReason?: ModelSyncSummary["defaultModelSkipReason"];
   refs: Record<string, string>;
   records: Record<string, unknown>;
-  skipped: ModelSyncSkip[];
+  skipped: ModelSyncSummary["skipped"];
   missingCredentials: string[];
 }
 
@@ -51,6 +52,7 @@ export interface ModelSyncInput {
   mainProfile: string;
   spaceId: string;
   dumpConfig(profile: string): Promise<string>;
+  hasTargetDotenvCredential?(ref: string): Promise<boolean>;
 }
 
 function fail(message: string): never {
@@ -76,6 +78,12 @@ function onlyRow(doc: Document, id: string, source: string): Row | undefined {
   const found = rowsOf(doc, source).filter((row) => row.get("id") === id);
   if (found.length > 1) fail(`${source} has more than one ${id} row.`);
   return found[0];
+}
+
+function hasEnabledBuiltinDeepSeek(row: Row | undefined): boolean {
+  const disabled = row?.get("disabled");
+  return row?.get("name") === DEEPSEEK_API_KEY_ENTRY
+    && (disabled === undefined || disabled === false);
 }
 
 const CORE_TAGS = new Set(["str", "int", "float", "bool", "null", "map", "seq", "omap", "pairs", "set", "timestamp", "binary"]
@@ -134,6 +142,7 @@ export function parseCredentials(text: string | undefined, source: string): Cred
   const doc = text === undefined || !text.trim() ? new Document({ version: 1 }) : parse(text, source);
   if (doc.contents === null || doc.contents === undefined) doc.contents = doc.createNode({ version: 1 }) as never;
   if (!isMap(doc.contents)) fail(`${source} is not a credentials document.`);
+  if (!doc.contents.items.length) doc.set("version", 1);
   if (doc.get("version") !== 1) fail(`${source} is not a version 1 credentials document.`);
   const refs = new Map<string, string>();
   const refsNode = doc.get("refs", true);
@@ -176,10 +185,25 @@ export function readMainModelSnapshot(
     else snapshot.refs[ref] = value;
   };
 
-  const providers = configOf(onlyRow(dump, PI_AI_ROW, "main configuration"))?.get("providers", true);
+  const piAi = onlyRow(dump, PI_AI_ROW, "main configuration");
+  const rows = rowsOf(dump, "main configuration");
+  const adapterPosition = piAi ? rows.indexOf(piAi) : -1;
+  // Separate provider rows are not copied into the space's personal dictionary.
+  // A later row also supersedes any same-name dictionary entry (including its credentials).
+  const rowRoutes = new Set<string>();
+  const shadowed = new Set<string>();
+  rows.forEach((row, position) => {
+    if (row.get("name") !== PI_AI_PROVIDER_ENTRY || row.get("disabled") === true) return;
+    const route = plainString(configOf(row)?.get("provider", true));
+    if (!route) return;
+    rowRoutes.add(route);
+    if (position > adapterPosition) shadowed.add(route);
+  });
+  const providers = configOf(piAi)?.get("providers", true);
   if (isMap(providers)) {
     for (const pair of providers.items) {
       const route = keyName(pair.key);
+      if (shadowed.has(route)) continue;
       if (!isMap(pair.value)) { snapshot.skipped.push({ route, reason: "unsupported" }); continue; }
       if (hasExpression(pair.value)) { snapshot.skipped.push({ route, reason: "expression" }); continue; }
       const recordKey = `${PI_AI_RECORD_SCOPE}/${route}`;
@@ -192,7 +216,14 @@ export function readMainModelSnapshot(
     }
   }
 
-  const deepseekConfig = configOf(onlyRow(dump, DEEPSEEK_ROW, "main configuration"));
+  for (const route of rowRoutes) {
+    if (!Object.hasOwn(snapshot.providers, route) && !snapshot.skipped.some((item) => item.route === route)) {
+      snapshot.skipped.push({ route, reason: "standalone-provider" });
+    }
+  }
+
+  const deepseekRow = onlyRow(dump, DEEPSEEK_ROW, "main configuration");
+  const deepseekConfig = configOf(deepseekRow);
   if (deepseekConfig && hasExpression(deepseekConfig)) {
     snapshot.skipped.push({ route: DEEPSEEK_ROW, reason: "expression" });
   } else {
@@ -209,8 +240,15 @@ export function readMainModelSnapshot(
   const provider = plainString(selection?.get("provider", true));
   const model = plainString(selection?.get("model", true));
   if (provider && model) {
-    if (snapshot.skipped.some((skip) => skip.route === provider)) snapshot.defaultModelSkipped = provider;
-    else {
+    const inheritedDeepSeek = hasEnabledBuiltinDeepSeek(deepseekRow)
+      && !deepseekConfig?.items.length
+      && Boolean(process.env[DEEPSEEK_DEFAULT_KEY_REF]);
+    const available = Object.hasOwn(snapshot.providers, provider)
+      || (provider === DEEPSEEK_API_PROVIDER && (snapshot.deepseek || inheritedDeepSeek));
+    if (!available || snapshot.skipped.some((skip) => skip.route === provider)) {
+      snapshot.defaultModelSkipped = provider;
+      snapshot.defaultModelSkipReason = "route-not-copied";
+    } else {
       const reasoningEffort = plainString(selection?.get("reasoningEffort", true));
       snapshot.defaultModel = { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
     }
@@ -227,6 +265,7 @@ export function summarizeSnapshot(mainProfile: string, snapshot: MainModelSnapsh
     deepseek: snapshot.deepseek,
     ...(snapshot.defaultModel ? { defaultModel: `${snapshot.defaultModel.provider}/${snapshot.defaultModel.model}` } : {}),
     ...(snapshot.defaultModelSkipped ? { defaultModelSkipped: snapshot.defaultModelSkipped } : {}),
+    ...(snapshot.defaultModelSkipReason ? { defaultModelSkipReason: snapshot.defaultModelSkipReason } : {}),
     credentials: [...Object.keys(snapshot.refs), ...Object.keys(snapshot.records)].sort(),
     skipped: snapshot.skipped,
     missingCredentials: snapshot.missingCredentials,
@@ -299,6 +338,20 @@ function needsCredentials(snapshot: MainModelSnapshot): boolean {
   return Object.keys(snapshot.refs).length > 0 || Object.keys(snapshot.records).length > 0;
 }
 
+async function hasTargetDeepSeekCredential(input: ModelSyncInput, snapshot: MainModelSnapshot, row: Row | undefined): Promise<boolean> {
+  const config = row?.get("config", true);
+  if (config !== undefined && (!isMap(config) || hasExpression(config))) return false;
+  const configuredRef = isMap(config) ? config.get("apiKeyEnv", true) : undefined;
+  const ref = configuredRef === undefined ? DEEPSEEK_DEFAULT_KEY_REF : plainString(configuredRef);
+  if (!ref || !REF_RE.test(ref)) return false;
+  if (Object.hasOwn(snapshot.refs, ref)) return Boolean(snapshot.refs[ref]?.trim());
+  const path = join(spaceDataRoot(input.home, input.spaceId), CREDENTIALS_FILE);
+  const stored = existsSync(path) ? parseCredentials(readFileSync(path, "utf8"), "space credentials").refs.get(ref) : undefined;
+  const known = stored ?? (process.env[ref] || undefined);
+  if (known !== undefined) return Boolean(known.trim());
+  return await input.hasTargetDotenvCredential?.(ref) ?? false;
+}
+
 export interface PreparedMainModelSync {
   readonly summary: ModelSyncSummary;
   /** Supervisor memory only: never serialize this snapshot into plans, jobs or logs. */
@@ -311,6 +364,18 @@ export interface PreparedMainModelSync {
 export async function prepareMainModelSync(input: ModelSyncInput): Promise<PreparedMainModelSync> {
   if (input.spaceId === "web" || input.spaceId === input.mainProfile) fail("The main space cannot be a sync target.");
   const snapshot = readMainModelSnapshot(await input.dumpConfig(input.mainProfile), input.home);
+  if (snapshot.defaultModel?.provider === DEEPSEEK_API_PROVIDER
+    && !snapshot.deepseek
+    && !Object.hasOwn(snapshot.providers, DEEPSEEK_API_PROVIDER)) {
+    const target = parse(await input.dumpConfig(input.spaceId), "target configuration");
+    const deepseek = onlyRow(target, DEEPSEEK_ROW, "target configuration");
+    if (!hasEnabledBuiltinDeepSeek(deepseek) || !await hasTargetDeepSeekCredential(input, snapshot, deepseek)) {
+      snapshot.defaultModelSkipped = DEEPSEEK_API_PROVIDER;
+      snapshot.defaultModelSkipReason = deepseek?.get("name") === DEEPSEEK_API_KEY_ENTRY && deepseek.get("disabled") === true
+        ? "target-route-disabled" : "target-route-unavailable";
+      delete snapshot.defaultModel;
+    }
+  }
   const summary: ModelSyncSummary = summarizeSnapshot(input.mainProfile, snapshot);
   currentDiagnosticLogger()?.info("models.snapshot-read", "The main-space model snapshot was read.", {
     main: input.mainProfile,
@@ -432,6 +497,10 @@ export function describeModelSync(summary: ModelSyncSummary): string {
     else parts.push(fold >= 1 ? `routes: ${summary.routes.length}` : `routes: ${summary.routes.join(", ")}`);
     if (summary.deepseek) parts.push("deepseek");
     if (summary.defaultModel) parts.push(`default: ${summary.defaultModel}`);
+    else if (summary.defaultModelSkipped) {
+      const reason = summary.defaultModelSkipReason;
+      parts.push(`default skipped: ${summary.defaultModelSkipped}${reason ? ` (${reason})` : ""}`);
+    }
     if (summary.credentials.length) parts.push(`credentials: ${summary.credentials.length}`);
     if (summary.skipped.length) {
       parts.push(fold >= 2

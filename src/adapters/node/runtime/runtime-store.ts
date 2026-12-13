@@ -1,3 +1,4 @@
+import { MANAGED_NODE_RANGE } from "../../../shared/node-version";
 import { lstatSync, realpathSync } from "../../../shared/node/filesystem";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rename, rm } from "node:fs/promises";
@@ -21,6 +22,7 @@ import { runRuntimeInstallWorker } from "./runtime-install-worker-client";
 import { npmPackumentUrl, npmRegistry, sourceEnv } from "../products/package-source";
 import {
   nodeExecutable,
+  nodeForDshCli,
   ensureNode,
   npmCliJs,
   runProcess,
@@ -188,6 +190,14 @@ export class RuntimeStore {
     return this.readInstalled(version)?.bin;
   }
 
+  /** Verify the selected CLI and its Node before a live space is disturbed. */
+  async verifyInstalled(version: string): Promise<void> {
+    const installed = this.readInstalled(this.requireVersion(version));
+    if (!installed) throw new Error(`DSH ${version} is not installed.`);
+    const actual = await this.probeVersion(installed.bin);
+    if (actual !== version) throw new Error(`DSH ${version} reported version ${actual}.`);
+  }
+
   /** Removes `versions/<version>` after proving it is a real directory inside the store. */
   remove(version: string): void {
     const exact = this.requireVersion(version);
@@ -238,11 +248,11 @@ export class RuntimeStore {
   }
 
   private nodeBin(): string {
-    return nodeExecutable() ?? process.execPath;
+    return nodeExecutable(MANAGED_NODE_RANGE) ?? process.execPath;
   }
 
   private npmJs(): string {
-    const found = npmCliJs() ?? npmNear(this.nodeBin());
+    const found = npmCliJs(MANAGED_NODE_RANGE) ?? npmNear(this.nodeBin());
     if (found) return found;
     if (this.customRun) return join("npm", "bin", "npm-cli.js");
     throw new Error(t("errors.npmMissing"));
@@ -250,14 +260,14 @@ export class RuntimeStore {
 
   private async probeVersion(bin: string): Promise<string> {
     const log = currentDiagnosticLogger();
-    if (!this.customRun && !nodeExecutable()) await ensureNode();
-    const initialNode = this.nodeBin();
-    const probe = (node: string) => this.run(node, [bin, "--version"], {
+    const node = this.customRun ? this.nodeBin() : await nodeForDshCli(bin, this.nodeBin());
+    const env = toolchainEnv({}, node);
+    if (resolve(node) === resolve(process.execPath) && process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
+    const result = await this.run(node, [bin, "--version"], {
       timeoutMs: VERSION_TIMEOUT_MS,
-      env: toolchainEnv(),
+      env,
       shell: false,
     });
-    const result = await probe(initialNode);
     const detail = `${result.stdout}\n${result.stderr}`;
     const parsed = parseVersionText(detail);
     log?.write({ level: result.code === 0 && parsed ? "debug" : "error", event: "runtime.version-probe", message: "Runtime version probe exited.", context: { exitCode: result.code, version: parsed ?? null } });
@@ -274,7 +284,7 @@ export class RuntimeStore {
       log?.debug("runtime.install-present", "The requested runtime is already installed.", { version });
       return present;
     }
-    if (!this.customRun) await ensureNode();
+    if (!this.customRun) await ensureNode(undefined, MANAGED_NODE_RANGE);
 
     const staging = join(this.root, `.tmp-dsh-${version}-${process.pid}`);
     await rmTree(staging);
@@ -296,7 +306,7 @@ export class RuntimeStore {
         [this.npmJs(), "install", "--prefix", staging, "--no-audit", "--no-fund", "--legacy-peer-deps=false", "--include=peer", spec],
         {
           timeoutMs: INSTALL_TIMEOUT_MS,
-          env: toolchainEnv(sourceEnv(source)),
+          env: toolchainEnv(sourceEnv(source), this.nodeBin()),
           shell: false,
         },
       );

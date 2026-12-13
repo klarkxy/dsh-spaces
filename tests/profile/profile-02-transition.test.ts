@@ -216,7 +216,7 @@ test("a disabled ordinary group does not admit its inactive incompatible child",
 });
 
 const officialBin = process.env.DSH_TEST_CLI_BIN;
-test("actual official 0.2 web profile dynamic defaults admit current managed bridge bytes", {
+test("actual official DSH web profile dynamic defaults admit current managed bridge bytes", {
   skip: !officialBin && "Set DSH_TEST_CLI_BIN to run the optional official CLI integration test",
 }, async () => {
   assert.ok(officialBin && statSync(officialBin, { throwIfNoEntry: false })?.isFile(), `DSH_TEST_CLI_BIN must point to the official CLI file: ${officialBin}`);

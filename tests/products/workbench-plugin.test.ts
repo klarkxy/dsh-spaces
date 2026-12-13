@@ -380,9 +380,10 @@ test("handoff route admits a DSH browser session before minting a bootstrap URL"
     kind: string;
     path: string;
     auth?: string;
-    handler: (req: HandoffReq, res: HandoffRes) => void | Promise<void>;
+    handler: (req: HandoffReq, res: HandoffRes, peer?: TestPeer) => void | Promise<void>;
   };
-  const install = (options: { rejection: 401 | 403 | undefined | "missing"; available?: boolean }) => {
+  type TestPeer = { principal: { kind: string }; signal: AbortSignal };
+  const install = (options: { rejection: 401 | 403 | undefined | "missing"; available?: boolean; duringMint?: () => void }) => {
     const routes: HandoffRoute[] = [];
     const seen: unknown[] = [];
     let returnTargetCalls = 0;
@@ -406,6 +407,7 @@ test("handoff route admits a DSH browser session before minting a bootstrap URL"
     const runtime = new WorkbenchHostRuntime(identityInput(home, "notes"));
     runtime.returnTarget = async () => {
       returnTargetCalls += 1;
+      options.duringMint?.();
       if (options.available === false) {
         return { available: false, origin: null, path: null, unavailable: true, reasons: [] };
       }
@@ -419,10 +421,10 @@ test("handoff route admits a DSH browser session before minting a bootstrap URL"
     return { route, seen, returnTargetCalls: () => returnTargetCalls };
   };
 
-  const invoke = async (route: HandoffRoute, method: string) => {
+  const invoke = async (route: HandoffRoute, method: string, peer?: TestPeer) => {
     const { captured, res } = captureResponse();
     const req = { method, headers: {} };
-    await route.handler(req, res);
+    await route.handler(req, res, peer);
     return { captured, req };
   };
 
@@ -445,6 +447,24 @@ test("handoff route admits a DSH browser session before minting a bootstrap URL"
   assert.equal(missingGet.captured.status, 401);
   assert.match(missingGet.captured.body, /authentication required/i);
   assert.equal(missing.returnTargetCalls(), 0);
+
+  const ownerSignal = new AbortController().signal;
+  const remotePeer = { principal: { kind: "remote-access" }, signal: ownerSignal };
+  const restricted = await invoke(missing.route, "GET", remotePeer);
+  assert.equal(restricted.captured.status, 403);
+  assert.equal("location" in restricted.captured.headers, false);
+  assert.equal(missing.returnTargetCalls(), 0);
+  const owner = { principal: { kind: "owner" }, signal: ownerSignal };
+  const carrierAdmitted = await invoke(missing.route, "GET", owner);
+  assert.equal(carrierAdmitted.captured.status, 303);
+  assert.equal(carrierAdmitted.captured.headers.location, `${origin}${path}`);
+  assert.equal(missing.returnTargetCalls(), 1);
+
+  const disposable = new AbortController();
+  const closing = install({ rejection: "missing", duringMint: () => disposable.abort() });
+  const closed = await invoke(closing.route, "GET", { principal: owner.principal, signal: disposable.signal });
+  assert.equal(closed.captured.status, 401);
+  assert.equal("location" in closed.captured.headers, false);
 
   const admitted = install({ rejection: undefined });
   const allowed = await invoke(admitted.route, "GET");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setImmediate as tick } from "node:timers/promises";
@@ -362,8 +362,9 @@ function installedClientThemeTokens(): Set<string> {
   const root = fileURLToPath(new URL("../../node_modules/@deepseek-ai", import.meta.url));
   const tokens = new Set<string>();
   const pending = readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && /^(dsh-client-ui-|dsh-experimental-client-ui-|dsh-brand)/.test(entry.name))
-    .map((entry) => join(root, entry.name));
+    .filter((entry) => /^(dsh-client-ui-|dsh-experimental-client-ui-|dsh-brand)/.test(entry.name))
+    .map((entry) => join(root, entry.name))
+    .filter((path) => statSync(path).isDirectory());
   while (pending.length) {
     const dir = pending.pop()!;
     for (const entry of readdirSync(dir, { withFileTypes: true })) {

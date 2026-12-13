@@ -65,9 +65,14 @@ test("engine precedence starts at alpha.4 and component constraints cannot overw
 test("distributed components admit the runtime versions they serve with npm's normal peer semantics", () => {
   // The host plugin runs inside the host and requires the host floor; the view
   // bridge runs inside child spaces and keeps admitting the space minimum.
-  const admitted = { plugin: [DSH_DEFAULT_VERSION], "view-bridge": [DSH_DEFAULT_VERSION, SPACES_MIN_DSH_VERSION] };
-  for (const component of ["plugin", "view-bridge"] as const) {
-    const manifest = JSON.parse(readFileSync(new URL(`../../packages/${component}/package.json`, import.meta.url), "utf8"));
+  const admitted = {
+    root: [DSH_DEFAULT_VERSION, "0.3.0-rc.1"],
+    plugin: [DSH_DEFAULT_VERSION, "0.3.0-rc.1"],
+    "view-bridge": [DSH_DEFAULT_VERSION, SPACES_MIN_DSH_VERSION, "0.3.0-rc.1"],
+  };
+  for (const component of ["root", "plugin", "view-bridge"] as const) {
+    const location = component === "root" ? "../../package.json" : `../../packages/${component}/package.json`;
+    const manifest = JSON.parse(readFileSync(new URL(location, import.meta.url), "utf8"));
     for (const [name, range] of Object.entries(manifest.peerDependencies) as [string, string][]) {
       if (!name.startsWith("@deepseek-ai/dsh-")) continue;
       for (const version of admitted[component]) {

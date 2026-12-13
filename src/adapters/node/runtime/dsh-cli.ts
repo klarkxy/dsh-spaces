@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { terminateProcessTree } from "./terminate-process";
 import {
   nodeExecutable,
+  nodeForDshCli,
   toolchainEnv,
 } from "./toolchain";
 
@@ -115,10 +116,10 @@ export function ensureDshCli(profile?: string): Promise<string> {
 }
 
 /** An explicitly bound Host runtime wins, including Electron's ASAR-capable Node. */
-export function spawnNode(args: string[], options: SpawnOptions = {}): ChildProcess {
-  const managed = managedNodeOverride ?? nodeExecutable();
+export function spawnNode(args: string[], options: SpawnOptions = {}, selectedNode?: string): ChildProcess {
+  const managed = selectedNode ?? managedNodeOverride ?? nodeExecutable();
   const exe = managed ?? process.execPath;
-  const env = toolchainEnv({ ...(options.env as Record<string, string | undefined> | undefined) });
+  const env = toolchainEnv({ ...(options.env as Record<string, string | undefined> | undefined) }, selectedNode);
   if (exe === process.execPath && isElectronProcess()) env.ELECTRON_RUN_AS_NODE = "1";
   else delete env.ELECTRON_RUN_AS_NODE;
   return spawnObserved(exe, args, {
@@ -135,6 +136,7 @@ export async function runDsh(
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   const timeoutMs = options.timeoutMs ?? 180_000;
   const bin = await ensureDshCli(options.profile);
+  const selectedNode = await nodeForDshCli(bin, managedNodeOverride ?? nodeExecutable());
   return new Promise((resolvePromise, reject) => {
     const child = spawnNode([bin, ...args], {
       env: {
@@ -144,7 +146,7 @@ export async function runDsh(
       windowsHide: true,
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
-    });
+    }, selectedNode);
     let stdout = "";
     let stderr = "";
     let timedOut = false;

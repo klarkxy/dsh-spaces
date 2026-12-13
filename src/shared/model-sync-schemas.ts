@@ -26,10 +26,11 @@ export const modelSyncSummarySchema = z.object({
   deepseek: z.boolean(),
   defaultModel: z.string().max(500).optional(),
   defaultModelSkipped: z.string().max(200).optional(),
+  defaultModelSkipReason: z.enum(["route-not-copied", "target-route-unavailable", "target-route-disabled"]).optional(),
   credentials: z.array(z.string().max(200)).max(256),
   skipped: z.array(z.object({
     route: z.string().max(200),
-    reason: z.enum(["login-grant", "expression", "unsupported"]),
+    reason: z.enum(["login-grant", "expression", "unsupported", "standalone-provider"]),
   }).strict()).max(256),
   missingCredentials: z.array(z.string().max(200)).max(256),
   cleanup: modelSyncCleanupSchema.optional(),

@@ -4,7 +4,7 @@ Multi-space workbench plugin for compatible DeepSeek Harness (DSH) Web and Deskt
 
 Fault policy: [let it crash](https://github.com/klarkxy/dsh-spaces/blob/main/docs/let-it-crash.md). Plugin combinations may fail; this package reports the real failure stage and cause without silent retries, hidden rollbacks, or automatic recovery.
 
-Requires **Node.js >= 24.9.0** and **DSH `>= 0.2.2-rc.5`** (new installations pin `0.2.2-rc.5`; minimum space runtime `0.2.0-rc.2`). Migrating from the old package name `@dsh-spaces/plugin` requires stopping the service and explicitly replacing the package; see [migration steps](https://github.com/klarkxy/dsh-spaces/blob/main/docs/plugin-standard-install.md#first-change-from-the-old-package-name).
+Supports **DSH `0.2.2-rc.5`** and **DSH `0.3.0-rc.1`** (minimum space runtime `0.2.0-rc.2`). For DSH 0.3, use Node.js 24.22.3 or later in the 24.x series, or 26.13.1 or later. Migrating from the old package name `@dsh-spaces/plugin` requires stopping the service and explicitly replacing the package; see [migration steps](https://github.com/klarkxy/dsh-spaces/blob/main/docs/plugin-standard-install.md#first-change-from-the-old-package-name).
 
 ## Install from Git source
 

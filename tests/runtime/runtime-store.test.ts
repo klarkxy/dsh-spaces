@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { npmPackumentUrl, npmRegistry } from "../../src/adapters/node/products/package-source.ts";
@@ -317,6 +317,34 @@ test("probe non-zero exit is rejected even when stdout contains the version", as
   await assert.rejects(() => runtime.install("0.1.1-rc.2"), /Could not parse|无法解析/);
   assert.deepEqual(runtime.inventory().installed, []);
   assert.deepEqual(leftoverStaging(root), []);
+});
+
+test("verifying an installed CLI runs the current Electron executable as Node", async (t) => {
+  const root = tempDir("dsh-runtime-");
+  const version = "0.2.2-rc.5";
+  const electron = Object.getOwnPropertyDescriptor(process.versions, "electron");
+  const toolchain = process.env.DSH_SPACES_TOOLCHAIN;
+  Object.defineProperty(process.versions, "electron", { configurable: true, value: "1.0.0" });
+  process.env.DSH_SPACES_TOOLCHAIN = join(root, "toolchain");
+  t.after(() => {
+    if (electron) Object.defineProperty(process.versions, "electron", electron);
+    else Reflect.deleteProperty(process.versions, "electron");
+    if (toolchain === undefined) delete process.env.DSH_SPACES_TOOLCHAIN;
+    else process.env.DSH_SPACES_TOOLCHAIN = toolchain;
+  });
+  const bin = writeFakeCli(join(root, "versions", version), version);
+  writeFileSync(join(dirname(bin), "..", "package.json"), JSON.stringify({
+    name: "@deepseek-ai/dsh", version, engines: { node: process.versions.node },
+  }));
+  writeFileSync(bin, `
+    if (process.env.ELECTRON_RUN_AS_NODE !== "1" ||
+        process.env.PATH.split(${JSON.stringify(delimiter)})[0] !== ${JSON.stringify(dirname(process.execPath))}) {
+      process.exit(1);
+    }
+    console.log("dsh ${version}");
+  `);
+
+  await new RuntimeStore({ root, source: () => "official" }).verifyInstalled(version);
 });
 
 test("remove deletes an installed runtime directory and refuses invalid or linked paths", () => {
