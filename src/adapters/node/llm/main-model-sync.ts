@@ -80,6 +80,12 @@ function onlyRow(doc: Document, id: string, source: string): Row | undefined {
   return found[0];
 }
 
+function hasEnabledBuiltinDeepSeek(row: Row | undefined): boolean {
+  const disabled = row?.get("disabled");
+  return row?.get("name") === "@deepseek-ai/dsh-llm-deepseek-api-key"
+    && (disabled === undefined || disabled === false);
+}
+
 const CORE_TAGS = new Set(["str", "int", "float", "bool", "null", "map", "seq", "omap", "pairs", "set", "timestamp", "binary"]
   .map((name) => `tag:yaml.org,2002:${name}`));
 
@@ -233,8 +239,7 @@ export function readMainModelSnapshot(
   const provider = plainString(selection?.get("provider", true));
   const model = plainString(selection?.get("model", true));
   if (provider && model) {
-    const inheritedDeepSeek = deepseekRow?.get("name") === "@deepseek-ai/dsh-llm-deepseek-api-key"
-      && deepseekRow.get("disabled") !== true
+    const inheritedDeepSeek = hasEnabledBuiltinDeepSeek(deepseekRow)
       && !deepseekConfig?.items.length
       && Boolean(process.env[DEEPSEEK_DEFAULT_KEY_REF]);
     const available = Object.hasOwn(snapshot.providers, provider)
@@ -341,6 +346,15 @@ export interface PreparedMainModelSync {
 export async function prepareMainModelSync(input: ModelSyncInput): Promise<PreparedMainModelSync> {
   if (input.spaceId === "web" || input.spaceId === input.mainProfile) fail("The main space cannot be a sync target.");
   const snapshot = readMainModelSnapshot(await input.dumpConfig(input.mainProfile), input.home);
+  if (snapshot.defaultModel?.provider === DEEPSEEK_API_PROVIDER
+    && !snapshot.deepseek
+    && !Object.hasOwn(snapshot.providers, DEEPSEEK_API_PROVIDER)) {
+    const target = parse(await input.dumpConfig(input.spaceId), "target configuration");
+    if (!hasEnabledBuiltinDeepSeek(onlyRow(target, DEEPSEEK_ROW, "target configuration"))) {
+      snapshot.defaultModelSkipped = DEEPSEEK_API_PROVIDER;
+      delete snapshot.defaultModel;
+    }
+  }
   const summary: ModelSyncSummary = summarizeSnapshot(input.mainProfile, snapshot);
   currentDiagnosticLogger()?.info("models.snapshot-read", "The main-space model snapshot was read.", {
     main: input.mainProfile,

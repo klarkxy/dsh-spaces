@@ -457,22 +457,25 @@ export class WorkbenchSupervisorRuntime implements WorkbenchHttpRuntime, Workben
   }
 
   private modelSyncInput(spaceId: string): ModelSyncInput {
+    const mainProfile = this.mainProfile();
     return {
       home: this.home,
-      mainProfile: this.mainProfile(),
+      mainProfile,
       spaceId,
       dumpConfig: async (profile) => {
         // The main profile runs the host DSH, so the bound host's app-boot
         // composes it: the official CLI refuses the Electron-owned "desktop"
         // profile, and its dump rewrites the profile root.
         if (this.options.dumpConfig) return this.options.dumpConfig(profile);
-        const bin = this.toolchain.resolveCliBin();
+        const main = profile === mainProfile;
+        const bin = this.toolchain.resolveCliBin(main ? undefined : profile);
         if (!bin) throw new WorkbenchPublicError("workbench/incompatible");
         try {
           return await composeMainProfileDump({ home: this.home, profile, bin });
         } catch (error) {
-          this.diagnosticLog.error("models.main-dump-failed", "The main space configuration could not be read.", error, { profile });
-          throw new WorkbenchPublicError("workbench/failed", "The main space configuration could not be read.");
+          const message = main ? "The main space configuration could not be read." : "The target space configuration could not be read.";
+          this.diagnosticLog.error(main ? "models.main-dump-failed" : "models.target-dump-failed", message, error, { profile });
+          throw new WorkbenchPublicError("workbench/failed", message);
         }
       },
     };

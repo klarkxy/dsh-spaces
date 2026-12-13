@@ -145,6 +145,49 @@ test("the composed dump matches the official CLI dump for the same profile", asy
   assert.deepEqual(parse(composed), parse(cli.stdout));
 });
 
+test("model sync preserves the target default when composed configuration disables DeepSeek", async (t) => {
+  const key = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "test-inherited-key";
+  t.after(() => {
+    if (key === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = key;
+  });
+  const home = tempHome();
+  const main = writeMainProfile(home, "desktop");
+  writeFileSync(join(main, "cordis.patch.yml"), `- insert:
+    - id: llm-deepseek
+      name: '@deepseek-ai/dsh-llm-deepseek-api-key'
+    - id: agent-default-model
+      config: { provider: deepseek-official, model: deepseek-v4-flash }
+`);
+  const target = writeMainProfile(home, "space-a");
+  const targetRoot = join(target, "cordis.yml");
+  const targetPatch = join(target, "cordis.patch.yml");
+  const route = "- id: llm-deepseek\n  name: '@deepseek-ai/dsh-llm-deepseek-api-key'\n";
+  const workingDefault = "- id: agent-default-model\n  config: { provider: gateway, model: working }\n";
+  writeFileSync(targetRoot, `${route}  disabled: true\n`);
+  writeFileSync(targetPatch, workingDefault);
+
+  const input = {
+    home, mainProfile: "desktop", spaceId: "space-a",
+    dumpConfig: (profile: string) => composeMainProfileDump({ home, profile, bin: TEST_BIN }),
+  };
+  const prepared = await prepareMainModelSync(input);
+  assert.equal(prepared.summary.defaultModel, undefined);
+  assert.equal(prepared.summary.defaultModelSkipped, "deepseek-official");
+  assert.equal(readFileSync(targetPatch, "utf8"), workingDefault);
+  assert.deepEqual(await prepared.apply(input.spaceId), prepared.summary);
+  assert.deepEqual(parse(readFileSync(targetPatch, "utf8")), parse(workingDefault));
+
+  writeFileSync(targetRoot, route);
+  const enabled = await prepareMainModelSync(input);
+  assert.equal(enabled.summary.defaultModel, "deepseek-official/deepseek-v4-flash");
+  assert.deepEqual(await enabled.apply(input.spaceId), enabled.summary);
+  assert.deepEqual(parse(readFileSync(targetPatch, "utf8")), [
+    { id: "agent-default-model", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } },
+  ]);
+});
+
 test("the composed dump leaves the profile directory byte-identical", async () => {
   const home = tempHome();
   const dir = writeMainProfile(home, "desktop");
