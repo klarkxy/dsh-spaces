@@ -149,10 +149,14 @@ test("the composed dump matches the official CLI dump for the same profile", asy
 
 test("model sync preserves the target default when composed configuration disables DeepSeek", async (t) => {
   const key = process.env.DEEPSEEK_API_KEY;
+  const targetKey = process.env.DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY;
   process.env.DEEPSEEK_API_KEY = "test-inherited-key";
+  delete process.env.DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY;
   t.after(() => {
     if (key === undefined) delete process.env.DEEPSEEK_API_KEY;
     else process.env.DEEPSEEK_API_KEY = key;
+    if (targetKey === undefined) delete process.env.DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY;
+    else process.env.DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY = targetKey;
   });
   const home = tempHome();
   const main = writeMainProfile(home, "desktop");
@@ -193,6 +197,30 @@ test("model sync preserves the target default when composed configuration disabl
   const missing = await prepareMainModelSync(input);
   assert.equal(missing.summary.defaultModelSkipped, "deepseek-official");
   assert.equal(missing.summary.defaultModelSkipReason, "target-route-unavailable");
+
+  const customConfig = "  config: { apiKeyEnv: DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY }\n";
+  for (const config of [customConfig, "  config: { apiKeyEnv: invalid-ref }\n", "  config: { apiKeyEnv: !!js 'computed()' }\n"]) {
+    writeFileSync(targetRoot, route + config);
+    const unavailable = await prepareMainModelSync(input);
+    assert.equal(unavailable.summary.defaultModel, undefined, config);
+    assert.equal(unavailable.summary.defaultModelSkipReason, "target-route-unavailable", config);
+    assert.deepEqual(await unavailable.apply(input.spaceId), unavailable.summary);
+    assert.deepEqual(parse(readFileSync(targetPatch, "utf8")), parse(workingDefault));
+  }
+
+  writeFileSync(targetRoot, route + customConfig);
+  process.env.DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY = "test-target-env";
+  assert.equal((await prepareMainModelSync(input)).summary.defaultModel, "deepseek-official/deepseek-v4-flash");
+  delete process.env.DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY;
+  const targetData = join(home, "hub", "space-a");
+  mkdirSync(targetData, { recursive: true });
+  const targetCredentials = join(targetData, ".credentials.yaml");
+  const stored = "version: 1\nrefs:\n  DSH_SPACES_TEST_TARGET_DEEPSEEK_KEY: test-target-stored\n";
+  writeFileSync(targetCredentials, stored);
+  const configured = await prepareMainModelSync(input);
+  assert.equal(configured.summary.defaultModel, "deepseek-official/deepseek-v4-flash");
+  assert.deepEqual(configured.summary.credentials, []);
+  assert.equal(readFileSync(targetCredentials, "utf8"), stored);
 
   writeFileSync(targetRoot, route);
   const enabled = await prepareMainModelSync(input);

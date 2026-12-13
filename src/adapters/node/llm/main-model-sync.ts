@@ -336,6 +336,18 @@ function needsCredentials(snapshot: MainModelSnapshot): boolean {
   return Object.keys(snapshot.refs).length > 0 || Object.keys(snapshot.records).length > 0;
 }
 
+function hasTargetDeepSeekCredential(input: ModelSyncInput, snapshot: MainModelSnapshot, row: Row | undefined): boolean {
+  const config = row?.get("config", true);
+  if (config !== undefined && (!isMap(config) || hasExpression(config))) return false;
+  const configuredRef = isMap(config) ? config.get("apiKeyEnv", true) : undefined;
+  const ref = configuredRef === undefined ? DEEPSEEK_DEFAULT_KEY_REF : plainString(configuredRef);
+  if (!ref || !REF_RE.test(ref)) return false;
+  if (Object.hasOwn(snapshot.refs, ref)) return Boolean(snapshot.refs[ref]?.trim());
+  const path = join(spaceDataRoot(input.home, input.spaceId), CREDENTIALS_FILE);
+  const stored = existsSync(path) ? parseCredentials(readFileSync(path, "utf8"), "space credentials").refs.get(ref) : undefined;
+  return Boolean((stored ?? process.env[ref])?.trim());
+}
+
 export interface PreparedMainModelSync {
   readonly summary: ModelSyncSummary;
   /** Supervisor memory only: never serialize this snapshot into plans, jobs or logs. */
@@ -353,7 +365,7 @@ export async function prepareMainModelSync(input: ModelSyncInput): Promise<Prepa
     && !Object.hasOwn(snapshot.providers, DEEPSEEK_API_PROVIDER)) {
     const target = parse(await input.dumpConfig(input.spaceId), "target configuration");
     const deepseek = onlyRow(target, DEEPSEEK_ROW, "target configuration");
-    if (!hasEnabledBuiltinDeepSeek(deepseek)) {
+    if (!hasEnabledBuiltinDeepSeek(deepseek) || !hasTargetDeepSeekCredential(input, snapshot, deepseek)) {
       snapshot.defaultModelSkipped = DEEPSEEK_API_PROVIDER;
       snapshot.defaultModelSkipReason = deepseek?.get("name") === DEEPSEEK_API_KEY_ENTRY && deepseek.get("disabled") === true
         ? "target-route-disabled" : "target-route-unavailable";
