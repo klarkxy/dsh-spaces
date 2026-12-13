@@ -161,6 +161,12 @@ test("model sync preserves the target default when composed configuration disabl
       config: { provider: deepseek-official, model: deepseek-v4-flash }
 `);
   const target = writeMainProfile(home, "space-a");
+  const targetManifest = join(target, "package.json");
+  writeFileSync(targetManifest, `{
+    "name": "dsh-profile-space-a",
+    "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-experimental-schedule-bundle"] } }
+  }\n`);
+  const manifestBefore = readFileSync(targetManifest);
   const targetRoot = join(target, "cordis.yml");
   const targetPatch = join(target, "cordis.patch.yml");
   const route = "- id: llm-deepseek\n  name: '@deepseek-ai/dsh-llm-deepseek-api-key'\n";
@@ -173,6 +179,7 @@ test("model sync preserves the target default when composed configuration disabl
     dumpConfig: (profile: string) => composeMainProfileDump({ home, profile, bin: TEST_BIN }),
   };
   const prepared = await prepareMainModelSync(input);
+  assert.deepEqual(readFileSync(targetManifest), manifestBefore);
   assert.equal(prepared.summary.defaultModel, undefined);
   assert.equal(prepared.summary.defaultModelSkipped, "deepseek-official");
   assert.equal(readFileSync(targetPatch, "utf8"), workingDefault);
