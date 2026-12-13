@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parse } from "yaml";
 import { afterEach, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { composeMainProfileDump } from "../../src/adapters/node/profile/bound-app-boot.ts";
 import { prepareMainModelSync } from "../../src/adapters/node/llm/main-model-sync.ts";
 
@@ -202,6 +204,43 @@ test("the composed dump leaves the profile directory byte-identical", async () =
   const before = snapshotTree(dir);
   await composeMainProfileDump({ home, profile: "desktop", bin: TEST_BIN });
   assert.deepEqual(snapshotTree(dir), before);
+});
+
+test("a pinned legacy app-boot composes installed bundles without rewriting the manifest", async () => {
+  const home = tempHome();
+  const dir = writeMainProfile(home, "space-a", true);
+  const schedule = "@deepseek-ai/dsh-experimental-schedule-bundle";
+  const scheduleDir = join(dir, "node_modules", schedule);
+  mkdirSync(scheduleDir, { recursive: true });
+  writeFileSync(join(scheduleDir, "package.json"), JSON.stringify({
+    name: schedule, version: "1.0.0", dsh: { bundle: { patch: "cordis.patch.yml" } },
+  }));
+  writeFileSync(join(scheduleDir, "cordis.patch.yml"), "- insert: [{ id: schedule-note, name: schedule-fixture }]\n");
+  const manifest = join(dir, "package.json");
+  writeFileSync(manifest, JSON.stringify({ dsh: { profile: { bundles: ["dump-fixture-bundle", schedule] } } }));
+  const before = readFileSync(manifest);
+  const backing = pathToFileURL(createRequire(TEST_BIN).resolve("@deepseek-ai/dsh-app-boot")).href;
+
+  for (const version of ["0.2.0-rc.2", "0.2.1-rc.2"]) {
+    const cliDir = join(home, version);
+    const bootDir = join(cliDir, "node_modules", "@deepseek-ai", "dsh-app-boot");
+    mkdirSync(bootDir, { recursive: true });
+    writeFileSync(join(bootDir, "package.json"), '{"type":"module","exports":"./index.js"}');
+    writeFileSync(join(bootDir, "index.js"), `
+      export {
+        PROFILE_PATCH_FILENAME, bundlePatchPaths,
+        evaluatePluginCompatibility, loadOptionalPatches, loadOverlayPatches, pluginCompatibilityWarning,
+        readProfileManifest, readProfileVersionExemptions, renderConfigDump, resolveBundleDir, resolveProfileDir,
+      } from ${JSON.stringify(backing)};
+      export const getDshRuntimeVersion = () => ${JSON.stringify(version)};
+    `);
+    writeFileSync(join(cliDir, "package.json"), '{"name":"@deepseek-ai/dsh"}');
+    const dump = await composeMainProfileDump({ home, profile: "space-a", bin: join(cliDir, "bin.js") });
+    const ids = (parse(dump) as Array<{ id: string }>).map((row) => row.id);
+    assert.ok(ids.includes("bundle-note"), version);
+    assert.equal(ids.includes("schedule-note"), version === "0.2.0-rc.2", version);
+    assert.deepEqual(readFileSync(manifest), before);
+  }
 });
 
 test("a missing profile fails instead of being initialized", async () => {

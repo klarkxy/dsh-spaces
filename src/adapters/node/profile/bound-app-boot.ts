@@ -36,7 +36,7 @@ export interface BoundAppBoot {
   loadOptionalPatches: (binName: string, path: string) => unknown[] | undefined;
   readProfileManifest: (binName: string, dir: string) => ProfileManifest;
   readProfileVersionExemptions: (dir: string) => Record<string, string[]>;
-  assertBundlePlatform: (platforms: unknown, platform: string) => void;
+  assertBundlePlatform?: (platforms: unknown, platform: string) => void;
   bundlePatchPaths: (packageDir: string, bundle: BundleDeclaration) => string[];
   pluginCompatibilityWarning: (issue: BoundCompatibilityIssue) => string;
   composeEntries: (layers: unknown[][], warn?: (line: string) => void) => BoundProfileEntry[];
@@ -76,10 +76,20 @@ const PROFILE_ROOT_FILENAME = "cordis.yml";
 const HOME_PATCH_FILENAME = "cordis.patch.yml";
 const DUMP_BIN_NAME = "dsh";
 
+async function readRetiredBundles(appBootPath: string, runtimeVersion: string): Promise<ReadonlySet<string>> {
+  const [release] = runtimeVersion.split("-", 1);
+  if (release === "0.2.0") return new Set();
+  if (release === "0.2.1") return new Set(["@deepseek-ai/dsh-experimental-schedule-bundle"]);
+  const path = createRequire(appBootPath).resolve("@deepseek-ai/dsh-official-bundles");
+  const { RETIRED_BUNDLES } = (await import(pathToFileURL(path).href)) as { RETIRED_BUNDLES: ReadonlySet<string> };
+  return RETIRED_BUNDLES;
+}
+
 function readBundleLayers(
   appBoot: BoundAppBoot,
   dir: string,
   installAnchor: string,
+  runtimeVersion: string,
   retiredBundles: ReadonlySet<string>,
   warnings: string[],
 ): Array<{ label: string; patches: unknown[] }> {
@@ -93,8 +103,8 @@ function readBundleLayers(
       const pkg = appBoot.readProfileManifest(DUMP_BIN_NAME, packageDir);
       const bundle = pkg.dsh?.bundle;
       if (bundle === undefined) throw new Error(`dsh: profile bundle ${JSON.stringify(name)} declares no dsh.bundle in its package.json`);
-      appBoot.assertBundlePlatform(bundle.platforms, process.platform);
-      const issue = appBoot.evaluatePluginCompatibility(pkg, exemptions, appBoot.getDshRuntimeVersion());
+      appBoot.assertBundlePlatform?.(bundle.platforms, process.platform);
+      const issue = appBoot.evaluatePluginCompatibility(pkg, exemptions, runtimeVersion);
       if (issue !== undefined && !issue.exempted) throw new Error(appBoot.pluginCompatibilityWarning(issue));
       const patches = appBoot.bundlePatchPaths(packageDir, bundle)
         .flatMap((path) => appBoot.loadOverlayPatches(DUMP_BIN_NAME, path));
@@ -121,10 +131,10 @@ export async function composeMainProfileDump(input: { home: string; profile: str
   if (!existsSync(join(dir, "package.json"))) {
     throw new Error(`The main space profile ${JSON.stringify(input.profile)} is not installed.`);
   }
-  const officialBundlesPath = createRequire(appBootPath).resolve("@deepseek-ai/dsh-official-bundles");
-  const { RETIRED_BUNDLES } = (await import(pathToFileURL(officialBundlesPath).href)) as { RETIRED_BUNDLES: ReadonlySet<string> };
+  const runtimeVersion = appBoot.getDshRuntimeVersion();
+  const retiredBundles = await readRetiredBundles(appBootPath, runtimeVersion);
   const warnings: string[] = [];
-  const layers = readBundleLayers(appBoot, dir, installAnchor, RETIRED_BUNDLES, warnings);
+  const layers = readBundleLayers(appBoot, dir, installAnchor, runtimeVersion, retiredBundles, warnings);
   const profilePatchFile = join(dir, appBoot.PROFILE_PATCH_FILENAME);
   if (existsSync(profilePatchFile)) {
     layers.push({ label: profilePatchFile, patches: appBoot.loadOverlayPatches(DUMP_BIN_NAME, profilePatchFile) });
