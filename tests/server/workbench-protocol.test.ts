@@ -84,6 +84,15 @@ test("the host plugin accepts the models sync plan the Supervisor previews", () 
     stateRevision: "b".repeat(64),
   };
   assert.equal(workbenchPlanSchema.safeParse(plan).success, true);
+  const skips = {
+    ...plan.modelsSync,
+    defaultModel: undefined,
+    defaultModelSkipped: "deepseek-official",
+    defaultModelSkipReason: "target-route-disabled",
+    skipped: [{ route: "external", reason: "standalone-provider" }],
+  };
+  assert.deepEqual(workbenchPlanSchema.parse({ ...plan, modelsSync: skips }).modelsSync, skips);
+  assert.equal(workbenchPlanSchema.safeParse({ ...plan, modelsSync: { ...skips, defaultModelSkipReason: "unknown" } }).success, false);
   assert.equal(workbenchPlanSchema.safeParse({ ...plan, modelsSync: { ...plan.modelsSync, secret: "credential-value" } }).success, false);
   assert.equal(workbenchPlanSchema.safeParse({ ...plan, modelsSync: { ...plan.modelsSync, skipped: [{ route: "x", reason: "unknown" }] } }).success, false);
   const cleanup = {

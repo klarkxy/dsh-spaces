@@ -184,9 +184,15 @@ test("model sync preserves the target default when composed configuration disabl
   assert.deepEqual(readFileSync(targetManifest), manifestBefore);
   assert.equal(prepared.summary.defaultModel, undefined);
   assert.equal(prepared.summary.defaultModelSkipped, "deepseek-official");
+  assert.equal(prepared.summary.defaultModelSkipReason, "target-route-disabled");
   assert.equal(readFileSync(targetPatch, "utf8"), workingDefault);
   assert.deepEqual(await prepared.apply(input.spaceId), prepared.summary);
   assert.deepEqual(parse(readFileSync(targetPatch, "utf8")), parse(workingDefault));
+
+  writeFileSync(targetRoot, "[]\n");
+  const missing = await prepareMainModelSync(input);
+  assert.equal(missing.summary.defaultModelSkipped, "deepseek-official");
+  assert.equal(missing.summary.defaultModelSkipReason, "target-route-unavailable");
 
   writeFileSync(targetRoot, route);
   const enabled = await prepareMainModelSync(input);

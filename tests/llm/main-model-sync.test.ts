@@ -13,6 +13,7 @@ import {
   describeModelSync,
   MODEL_SYNC_DETAIL_MAX,
   readMainModelSnapshot,
+  summarizeSnapshot,
   syncMainModels,
 } from "../../src/adapters/node/llm/main-model-sync.ts";
 
@@ -124,6 +125,8 @@ test("an unavailable default provider does not replace the space default", () =>
   const snapshot = readMainModelSnapshot(dump, "H:/home", () => MAIN_CREDENTIALS);
   assert.equal(snapshot.defaultModel, undefined);
   assert.equal(snapshot.defaultModelSkipped, "main-only");
+  assert.equal(snapshot.defaultModelSkipReason, "route-not-copied");
+  assert.match(describeModelSync(summarizeSnapshot("desktop", snapshot)), /default skipped: main-only \(route-not-copied\)/);
   const existing = "- id: agent-default-model\n  config: { provider: space-default, model: m }\n";
   assert.deepEqual(parse(applySnapshotToPatch(existing, snapshot))[0].config, { provider: "space-default", model: "m" });
 });
@@ -140,7 +143,7 @@ test("a later independent provider row is reported, not confused with a dictiona
   assert.equal(snapshot.defaultModelSkipped, "gw");
   assert.equal(Object.hasOwn(snapshot.providers, "gw"), false);
   assert.equal(Object.hasOwn(snapshot.refs, "GW_KEY"), false);
-  assert.deepEqual(snapshot.skipped.at(-1), { route: "gw", reason: "unsupported" });
+  assert.deepEqual(snapshot.skipped.at(-1), { route: "gw", reason: "standalone-provider" });
   const dictionaryWins = readMainModelSnapshot(row + DUMP, "H:/home", () => MAIN_CREDENTIALS);
   assert.deepEqual(dictionaryWins.defaultModel, { provider: "gw", model: "gw-large", reasoningEffort: "high" });
 });
