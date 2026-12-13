@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import type { ChildProcess } from "node:child_process";
 import { crc32, deflateRawSync } from "node:zlib";
 import { tmpdir } from "node:os";
@@ -94,10 +94,16 @@ test("the same host uses different Node executables for old and new pinned DSH C
     const dir = join(root, version);
     mkdirSync(join(dir, "lib"), { recursive: true });
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@deepseek-ai/dsh", version, engines: { node: range } }));
-    return join(dir, "lib", "bin.js");
+    const bin = join(dir, "lib", "bin.js");
+    writeFileSync(bin, "");
+    return bin;
   };
   assert.equal(await nodeForDshCli(cli("0.2.2-rc.5", ">=24.9.0"), binaries[0]), binaries[0]);
   assert.equal(await nodeForDshCli(cli("0.3.0-rc.1", MANAGED_NODE_RANGE), binaries[0]), binaries[1]);
+  const linkedCli = join(root, "bin", "dsh");
+  mkdirSync(join(root, "bin"));
+  symlinkSync(join("..", "0.3.0-rc.1", "lib", "bin.js"), linkedCli);
+  assert.equal(await nodeForDshCli(linkedCli, binaries[0]), binaries[1]);
 });
 
 // A single deflated ZIP entry, including CRC and a fixed DOS date (2000-01-01).

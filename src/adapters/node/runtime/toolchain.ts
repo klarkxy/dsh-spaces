@@ -11,6 +11,7 @@ import { t } from "../../../shared/i18n";
 import type { PackageSource } from "../../../shared/types";
 import { inferPackageSource } from "../../../shared/types";
 import { isSupportedNodeVersion, SUPPORTED_NODE_RANGE } from "../../../shared/node-version";
+import { realpathSync } from "../../../shared/node/filesystem";
 import { atomicWrite, renameDirectoryAsync } from "../atomic";
 import { ProcessTerminationError, terminateProcessTree } from "./terminate-process";
 import {
@@ -361,7 +362,7 @@ export async function ensureNode(onLine?: (line: string) => void, range = SUPPOR
 /** Use the engine range declared by the actual CLI, not by the Spaces host.
  * Electron may run an old host while an ordinary space pins a newer CLI. */
 export async function nodeForDshCli(bin: string, preferred = process.execPath): Promise<string> {
-  const manifest = join(dirname(bin), "..", "package.json");
+  const manifest = join(dirname(existsSync(bin) ? realpathSync(bin) : bin), "..", "package.json");
   if (!existsSync(manifest)) return preferred;
   const pkg: { name?: string; engines?: { node?: string } } = JSON.parse(readFileSync(manifest, "utf8"));
   if (pkg.name !== "@deepseek-ai/dsh" || pkg.engines?.node === undefined) return preferred;

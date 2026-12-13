@@ -260,13 +260,14 @@ export class RuntimeStore {
 
   private async probeVersion(bin: string): Promise<string> {
     const log = currentDiagnosticLogger();
-    const initialNode = this.customRun ? this.nodeBin() : await nodeForDshCli(bin, this.nodeBin());
-    const probe = (node: string) => this.run(node, [bin, "--version"], {
+    const node = this.customRun ? this.nodeBin() : await nodeForDshCli(bin, this.nodeBin());
+    const env = toolchainEnv({}, node);
+    if (resolve(node) === resolve(process.execPath) && process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
+    const result = await this.run(node, [bin, "--version"], {
       timeoutMs: VERSION_TIMEOUT_MS,
-      env: toolchainEnv({}, initialNode),
+      env,
       shell: false,
     });
-    const result = await probe(initialNode);
     const detail = `${result.stdout}\n${result.stderr}`;
     const parsed = parseVersionText(detail);
     log?.write({ level: result.code === 0 && parsed ? "debug" : "error", event: "runtime.version-probe", message: "Runtime version probe exited.", context: { exitCode: result.code, version: parsed ?? null } });
